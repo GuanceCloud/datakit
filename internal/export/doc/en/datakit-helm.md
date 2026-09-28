@@ -1,546 +1,299 @@
 # Helm Installation
 
-This document describes how to install and upgrade DataKit with Helm, and how to manage DataKit environment variables and collection configurations. Helm installation is a container installation method for deploying DataKit in Kubernetes clusters. In Kubernetes, DataKit is mainly configured through environment variables and mounted configuration files. Helm configuration is centralized in *values.yaml*.
+This document describes how to install, configure, and upgrade DataKit in Kubernetes with Helm. Custom settings go in *values.yaml*, which the Chart uses to configure container environment variables and mounted files.
 
 ## Installation and Configuration {#install-config}
 
 ### Prerequisites {#helm-prerequisites}
 
-- Kubernetes >= 1.14
-- Helm >= 3.0
-- DataWay URL and token
+- Helm 3 or later and kubectl installed, with access to the target Kubernetes cluster.
+- Permissions to create the DataKit workload and its required resources.
+- A complete DataWay URL, including the token, or a Kubernetes Secret containing that URL.
 
-### Download DataKit Charts Package with Helm {#download-config}
+The examples use `datakit` as both the Helm release name and namespace. Run commands from the directory containing *values.yaml*.
+
+### Choose Versions {#version-install}
+
+The Helm Chart version controls the installation templates; the DataKit image version controls the running program:
+
+- `--version` selects the Chart version. The commands below use `2.14.1` as an example; replace it with the published version you need.
+- `image.tag` selects the DataKit image version. If unset, it defaults to the Chart's `appVersion`. To keep the same image when upgrading only the Chart, set `image.tag` in *values.yaml* to your current image version.
 
 ```shell
-helm pull datakit --repo https://pubrepo.<<<custom_key.brand_main_domain>>>/chartrepo/datakit --untar
+CHART_VERSION=2.14.1
 ```
 
-### Modify values.yaml {#values-configuration}
+### View Default Values {#download-config}
 
-<!-- markdownlint-disable MD046 -->
-???+ info
+View the complete defaults for the selected version:
 
-     `values.yaml` is located in the `datakit` directory.
-<!-- markdownlint-enable MD046 -->
-
-#### Modify `dataway url`  {#helm-dataway}
-
-```yaml
-...
-datakit:
-  # DataKit will send the indicator data to dataway. Please be sure to change the parameters
-  # @param dataway_url - string - optional - default: 'https://<<<custom_key.brand_main_domain>>>'
-  # The host of the DataKit intake server to send Agent data to, only set this option
-  dataway_url: https://openway.<<<custom_key.brand_main_domain>>>?token=tkn_xxxxxxxxxx
-...
+```shell
+helm show values datakit \
+  --repo https://pubrepo.<<<custom_key.brand_main_domain>>>/chartrepo/datakit \
+  --version "$CHART_VERSION"
 ```
 
-#### Add Default Collectors  {#helm-default-config}
-  
-Add `rum` by appending the parameter to the end of `default_enabled_inputs`.
+### Prepare values.yaml {#values-configuration}
 
-```yaml
-..
-datakit:
-  ...
-  # @param default_enabled_inputs - string
-  # The default open collector list, format example: input1, input2, input3
-  default_enabled_inputs: cpu,disk,diskio,mem,swap,system,hostobject,net,host_processes,rum
-....
-```
+Create *values.yaml* in the current directory and add one of the DataWay configurations from the next section. Add other settings as needed. Omitted settings use Chart defaults, so you do not need to copy the entire default configuration.
 
-#### Add Global Tags {#helm-tag}
+When combining examples, merge settings under their existing keys. For example, keep one top-level `datakit` entry containing both `dataway_url` and `global_tags`.
 
-Add `cluster_name_k8s` global tag.
+### Configure DataWay {#helm-dataway}
+
+All three options configure the container's `ENV_DATAWAY` environment variable and work with both DaemonSet and Deployment. Choose one:
+
+| Configuration                | `dataway_secret_enabled` | `dataway_secret_create` | Credential source                       |
+| ---------------------------- | ------------------------ | ----------------------- | --------------------------------------- |
+| Literal URL (default)        | `false`                  | Ignored                 | Helm values                             |
+| Secret created by the Chart  | `true`                   | `true` (default)        | Helm values                             |
+| Reference an existing Secret | `true`                   | `false`                 | Secret managed by you or another system |
+
+#### Literal URL {#literal-dataway}
+
+Replace the example URL and token with your actual values:
 
 ```yaml
 datakit:
-  ...
-  # @param global_tags - string - optional - default: 'host=__datakit_hostname,host_ip=__datakit_ip'
-  # It supports filling in global tags in the installation phase. The format example is: Project = ABC, owner = Zhang San (multiple tags are separated by English commas)
-  global_tags: host=__datakit_hostname,host_ip=__datakit_ip,cluster_name_k8s=prod  
+  dataway_url: "https://openway.<<<custom_key.brand_main_domain>>>?token=<YOUR-TOKEN>"
 ```
 
-#### Add DataKit Environment Variables {#helm-env}
+#### Chart-Managed Secret {#create-dataway-secret}
 
-For more environment variables, refer to [Container Environment Variables](datakit-daemonset-deploy.md#using-k8-env)
+The Chart creates a Secret from `dataway_url` and configures the container to obtain `ENV_DATAWAY` from that Secret:
 
 ```yaml
-# @param extraEnvs - array - optional
-# extra env Add env for customization
-# more, see: https://docs.<<<custom_key.brand_main_domain>>>/datakit/datakit-daemonset-deploy/#using-k8-env
-# You can add more than one parameter  
-extraEnvs:
- - name: ENV_NAMESPACE
-   value: government-prod
- - name: ENV_GLOBAL_ELECTION_TAGS
-   value: cluster_name_k8s=government-prod
+datakit:
+  dataway_url: "https://openway.<<<custom_key.brand_main_domain>>>?token=<YOUR-TOKEN>"
+  dataway_secret_enabled: true
+  dataway_secret_create: true
+  dataway_secret_name: datakit-dataway-secret
+  dataway_secret_key: ENV_DATAWAY
 ```
 
-#### Mount Collector Configurations {#helm-config}
-  
-Taking container host system log collection as an example, `path` is the container path and must be under `/usr/local/datakit/conf.d/`. `name` is the configuration name. `value` is the collection configuration content. You can obtain the collector's sample files by entering the `/usr/local/datakit/conf.d/` directory in the container.
+`dataway_secret_create` defaults to `true`, so existing Secret configurations continue to work. This mode still requires the complete URL in Helm values. Base64 encoding in a Secret is not encryption. If credentials must stay out of Helm values, use the next option.
+
+#### Existing Secret {#external-dataway-secret}
+
+Helm Chart **2.14.1 and later** supports referencing a Secret managed by you or another system. Helm values need only the Secret name and key, without credentials. This is a Chart capability and does not require a DataKit image upgrade.
+
+For example, prepare a Secret named `datakit-dataway` in the same namespace as the DataKit Pod. Its `url` key must contain the complete DataWay URL, including the token. Configure *values.yaml* as follows:
 
 ```yaml
-dkconfig:   
- - path: "/usr/local/datakit/conf.d/logging.conf"
-   name: logging.conf
-   value: |-
-     [[inputs.logging]]
-       logfiles = [
-         "/var/log/syslog",
-         "/var/log/message",
-       ]
-       ignore = [""]
-       source = ""
-       service = ""
-       pipeline = ""
-       ignore_status = []
-       character_encoding = ""
-       auto_multiline_detection = true
-       auto_multiline_extra_patterns = []
-       remove_ansi_escape_codes = true
-       blocking_mode = true
-       ignore_dead_log = "1h"
-       [inputs.logging.tags]
+datakit:
+  dataway_url: ""
+  dataway_secret_enabled: true
+  dataway_secret_create: false
+  dataway_secret_name: datakit-dataway
+  dataway_secret_key: url
 ```
 
-#### Mount Pipeline  {#helm-pipeline}
+- `dataway_secret_name`: the Secret to reference, in the same namespace as the DataKit Pod.
+- `dataway_secret_key`: the key containing the complete URL. It can be `url` or another name; it does not have to be `ENV_DATAWAY`.
+- The container environment variable is always named `ENV_DATAWAY`. Do not also define it in `extraEnvs`.
 
-Taking `test.p` as an example, `path` is the absolute path of the configuration file and must be under */usr/local/datakit/pipeline/*. `name` is the Pipeline name. `value` is the Pipeline content.
+The Chart only creates the reference. It does not create or read the Secret, and it ignores `dataway_url`. The name and key must be nonempty. Rendering does not require the Secret to exist. If the Secret or key is missing at startup, Kubernetes waits and retries, without falling back to a literal URL.
 
-```yaml
-dkconfig:
- - path: "/usr/local/datakit/pipeline/test.p"
-   name: test.p
-   value: |-
-     # access log
-     grok(_,"%{GREEDYDATA:ip_or_host} - - \\[%{HTTPDATE:time}\\] \"%{DATA:http_method} %{GREEDYDATA:http_url} HTTP/%{NUMBER:http_version}\" %{NUMBER:http_code} ")
-     grok(_,"%{GREEDYDATA:ip_or_host} - - \\[%{HTTPDATE:time}\\] \"-\" %{NUMBER:http_code} ")
-     default_time(time)
-     cast(http_code,"int")
+**Updating credentials**: Secret updates do not change environment variables in running containers. After confirming that the Secret has been updated, restart the workload using the appropriate command below. Adjust the resource name and namespace for your deployment:
 
-     # error log
-     grok(_,"\\[%{HTTPDERROR_DATE:time}\\] \\[%{GREEDYDATA:type}:%{GREEDYDATA:status}\\] \\[pid %{GREEDYDATA:pid}:tid %{GREEDYDATA:tid}\\] ")
-     grok(_,"\\[%{HTTPDERROR_DATE:time}\\] \\[%{GREEDYDATA:type}:%{GREEDYDATA:status}\\] \\[pid %{INT:pid}\\] ")
-     default_time(time)
+```shell
+# DaemonSet
+kubectl rollout restart daemonset/datakit -n datakit
+
+# Deployment
+kubectl rollout restart deployment/datakit -n datakit
 ```
+
+**Migrating from a Chart-managed Secret**: Prepare the external Secret under a new name and confirm it is ready before changing values and upgrading. Helm may delete the previously Chart-managed Secret during the upgrade; using a new name keeps the new reference unaffected. The external Secret's lifecycle remains the responsibility of its manager.
 
 ### Install DataKit {#datakit-install}
 
-You can install DataKit directly from the remote chart repository:
-
 ```shell
 helm install datakit datakit \
-         --repo  https://pubrepo.<<<custom_key.brand_main_domain>>>/chartrepo/datakit \
-         -n datakit --create-namespace \
-         -f values.yaml
+  --repo https://pubrepo.<<<custom_key.brand_main_domain>>>/chartrepo/datakit \
+  --version "$CHART_VERSION" \
+  -n datakit --create-namespace \
+  -f values.yaml
 ```
 
-Output:
+### Check Workload Status {#helm-status}
 
 ```shell
-NAME: datakit
-LAST DEPLOYED: Tue Apr  4 19:13:29 2023
-NAMESPACE: datakit
-STATUS: deployed
-REVISION: 1
-NOTES:
-1. Get the application URL by running these commands:
-  export POD_NAME=$(kubectl get pods --namespace datakit -l "app.kubernetes.io/name=datakit,app.kubernetes.io/instance=datakit" -o jsonpath="{.items[0].metadata.name}")
-  export CONTAINER_PORT=$(kubectl get pod --namespace datakit $POD_NAME -o jsonpath="{.spec.containers[0].ports[0].containerPort}")
-  echo "Visit http://127.0.0.1:9527 to use your application"
-  kubectl --namespace datakit port-forward $POD_NAME 9527:$CONTAINER_PORT
+helm list -n datakit
+kubectl get daemonset,deployment,pod -n datakit -l app.kubernetes.io/instance=datakit
 ```
 
-After installation, check the Helm release and Pod status:
+The default workload is a DaemonSet. Once the workload is ready, check the collected data in <<<custom_key.brand_name>>>.
 
-```shell
-helm -n datakit list
-kubectl -n datakit get ds,pod -l app.kubernetes.io/instance=datakit
+## Common Configuration {#common-configuration}
+
+Merge these optional settings into *values.yaml* before installation, or apply them to an existing deployment with [Helm upgrade](datakit-helm.md#datakit-upgrade).
+
+### Enable Collectors {#helm-default-config}
+
+`datakit.default_enabled_inputs` is a comma-separated collector list. Setting it replaces the entire list. When adding a collector, retain the collectors you need from the selected Chart version's defaults.
+
+The following example appends `rum` to the default list:
+
+```yaml
+datakit:
+  default_enabled_inputs: statsd,dk,cpu,disk,diskio,mem,swap,system,hostobject,net,host_processes,container,kubernetesprometheus,rum
 ```
 
-## Install Specific Version {#version-install}
+### Configure Collector Election {#helm-election}
 
-There are two common version concepts in Helm installation:
+Collector election prevents multiple DataKit instances from collecting the same shared data. The Chart defaults are:
 
-- `--version`: specifies the Helm chart version.
-- `image.tag`: specifies the DataKit container image version. If not set, the chart `appVersion` is used by default.
-
-Specify the chart version:
-
-```shell
-helm install datakit datakit \
-         --repo  https://pubrepo.<<<custom_key.brand_main_domain>>>/chartrepo/datakit \
-         -n datakit --create-namespace \
-         -f values.yaml \
-         --version 1.5.x
+```yaml
+datakit:
+  enabled_election: true
+  election_operator_url: ""
 ```
 
-Specify the DataKit image version:
+With an empty `election_operator_url`, DataWay/Kodo coordinates the election. To use DataKit Operator, set this field to its HTTPS URL. For version and permission requirements and provider selection rules, see [DataKit Operator election](election.md#operator-election).
 
-```shell
-helm install datakit datakit \
-         --repo  https://pubrepo.<<<custom_key.brand_main_domain>>>/chartrepo/datakit \
-         -n datakit --create-namespace \
-         -f values.yaml \
-         --set image.tag="<DATAKIT-IMAGE-TAG>"
+### Set Global Tags {#helm-tag}
+
+This example retains the default host tags and adds `env=prod`. Separate tags with commas:
+
+```yaml
+datakit:
+  global_tags: host=__datakit_hostname,host_ip=__datakit_ip,env=prod
 ```
+
+### Set Environment Variables {#helm-env}
+
+Add environment variables through `extraEnvs`. For example, set the DataKit self-monitoring collection interval to 30 seconds:
+
+```yaml
+extraEnvs:
+  - name: ENV_INPUT_DK_INTERVAL
+    value: "30s"
+```
+
+If `extraEnvs` already exists, append entries to that list. Use the dedicated DataWay settings described above. For other variables, see [Container Environment Variables](datakit-daemonset-deploy.md#using-k8-env) and the relevant collector documentation.
+
+### Mount Collector Configuration {#helm-config}
+
+Use `dkconfig` to mount collector configuration files. `path` is the file path inside the container, under */usr/local/datakit/conf.d/*; `name` is the file name; `value` contains its configuration.
+
+The standard Chart mounts the host root directory at */rootfs* inside the container. This example collects the host's */var/log/syslog* through */rootfs/var/log/syslog* in the container. Adjust the path to match your log file:
+
+```yaml
+dkconfig:
+  - path: "/usr/local/datakit/conf.d/logging.conf"
+    name: logging.conf
+    value: |-
+      [[inputs.logging]]
+        logfiles = ["/rootfs/var/log/syslog"]
+        source = "syslog"
+```
+
+For complete settings, see the [Logging Collector](../integrations/logging.md), or the corresponding sample file under */usr/local/datakit/conf.d/* in the container.
+
+### Mount Pipeline {#helm-pipeline}
+
+Pipeline files also use `dkconfig`, with paths under */usr/local/datakit/pipeline/*. This example adds an `env` field to logs:
+
+```yaml
+dkconfig:
+  - path: "/usr/local/datakit/pipeline/test.p"
+    name: test.p
+    value: |-
+      add_key(env, "prod")
+```
+
+To mount both a collector configuration and a Pipeline, put both entries in the same `dkconfig` list. To use this script in the logging collector above, add `pipeline = "test.p"` to its `[[inputs.logging]]` configuration. For more details, see the [Pipeline documentation](../pipeline/index.md).
 
 ## Upgrade {#datakit-upgrade}
 
-<!-- markdownlint-disable MD046 -->
-???+ info
-
-     If *values.yaml* is lost, you can execute `helm -n datakit get values datakit -o yaml > values.yaml` to retrieve it.
-<!-- markdownlint-enable MD046 -->
+Keep your existing *values.yaml*, review the target Chart's defaults, and adjust settings as needed. If the original file is unavailable, export the current release's custom values:
 
 ```shell
-helm upgrade datakit datakit \
-         --repo  https://pubrepo.<<<custom_key.brand_main_domain>>>/chartrepo/datakit \
-         -n datakit \
-         -f values.yaml
+helm get values datakit -n datakit -o yaml > values.yaml
 ```
 
-To pin both chart and image versions:
+Select the target Chart version and upgrade:
 
 ```shell
+CHART_VERSION=2.14.1
 helm upgrade datakit datakit \
-         --repo  https://pubrepo.<<<custom_key.brand_main_domain>>>/chartrepo/datakit \
-         -n datakit \
-         -f values.yaml \
-         --version <CHART-VERSION> \
-         --set image.tag="<DATAKIT-IMAGE-TAG>"
+  --repo https://pubrepo.<<<custom_key.brand_main_domain>>>/chartrepo/datakit \
+  --version "$CHART_VERSION" \
+  -n datakit \
+  -f values.yaml
 ```
+
+To keep the current DataKit image version, explicitly set `image.tag` in *values.yaml*. After upgrading, [check workload status](datakit-helm.md#helm-status).
 
 ## Uninstall {#datakit-uninstall}
 
 ```shell
-helm uninstall datakit -n datakit 
+helm uninstall datakit -n datakit
 ```
 
-## GKE Autopilot {#gke-autopilot}
+Uninstalling deletes resources managed by this release, including a DataWay Secret created by the Chart. A Secret that is independently managed outside the release and only referenced by the Chart is retained.
 
-For Partner DaemonSet and Cloud API Deployment modes, chart selection, and Helm/YAML installation, see the [GCP GKE Autopilot deployment guide](gcp-gke-autopilot.md).
+## Special Environments {#special-environments}
+
+### GKE Autopilot {#gke-autopilot}
+
+For Google Kubernetes Engine Autopilot clusters, follow the [GCP GKE Autopilot deployment guide](gcp-gke-autopilot.md) to choose the collection mode, Chart, and required permissions.
+
+## Common Parameters {#config-reference}
+
+The table lists common parameters for the standard DataKit Chart. For the complete configuration and defaults of your selected version, use `helm show values` as described in [View Default Values](datakit-helm.md#download-config).
+
+| Parameter                        | Default                         | Description                                                    |
+| -------------------------------- | ------------------------------- | -------------------------------------------------------------- |
+| `datakit.dataway_url`            | Set the actual URL              | Complete DataWay URL; unused with an existing Secret           |
+| `datakit.dataway_secret_enabled` | `false`                         | Read `ENV_DATAWAY` from a Secret                               |
+| `datakit.dataway_secret_create`  | `true`                          | Create the Secret in Secret mode; available since Chart 2.14.1 |
+| `datakit.dataway_secret_name`    | `datakit-dataway-secret`        | Secret name                                                    |
+| `datakit.dataway_secret_key`     | `ENV_DATAWAY`                   | Key holding the complete DataWay URL                           |
+| `datakit.default_enabled_inputs` | See selected version's defaults | Collector list; setting it replaces the entire list            |
+| `datakit.global_tags`            | See selected version's defaults | Comma-separated global tags                                    |
+| `datakit.log_level`              | `info`                          | DataKit log level                                              |
+| `datakit.http_listen`            | `0.0.0.0:9529`                  | DataKit HTTP listen address                                    |
+| `workload.kind`                  | `DaemonSet`                     | Workload type; also supports `Deployment`                      |
+| `workload.replicas`              | `1`                             | Number of Deployment replicas                                  |
+| `image.tag`                      | Empty; uses Chart `appVersion`  | DataKit image version                                          |
+| `extraEnvs`                      | No extra environment variables  | Additional environment variable list                           |
+| `dkconfig`                       | `[]`                            | Collector configuration and Pipeline files                     |
+| `resources`                      | See selected version's defaults | Container CPU and memory requests and limits                   |
+| `iploc.enable`                   | `false`                         | Install the IP location database                               |
+| `kubeStateMetricsEnabled`        | `false`                         | Deploy the bundled `kube-state-metrics`                        |
+| `MetricsServerEnabled`           | `false`                         | Deploy the bundled `metrics-server`                            |
+
+## Troubleshooting {#faq}
+
+### DataWay Secret Configuration {#secure-dataway}
+
+For Helm Secret settings, see [Configure DataWay](datakit-helm.md#helm-dataway). If a container cannot start after enabling Secret mode, check that the Secret is in the Pod's namespace and that its name and key match the values.
+
+For installation with native Kubernetes YAML, see [Configure DataWay with a Secret](datakit-daemonset-deploy.md#env-dataway-secret).
+
+### Legacy PodSecurityPolicy {#pod-security-policy}
+
+Kubernetes 1.25 removed `PodSecurityPolicy`. After a cluster upgrade, an old Helm release that still records this resource, such as a previously enabled `kube-state-metrics` dependency, may fail to upgrade with:
+
+```text
+no matches for kind "PodSecurityPolicy" in version "policy/v1beta1"
+```
+
+#### Back Up Configuration {#get-values}
 
 ```shell
-helm repo add datakit-gke https://pubrepo.truewatch.com/chartrepo/truewatch
+helm get values datakit -n datakit -o yaml > values.yaml
+helm get manifest datakit -n datakit > release-manifest.yaml
 ```
 
-```shell
-helm install my-datakit datakit-gke/datakit-gke-autopilot \
-         -n datakit --create-namespace \
-         --set datakit.dataway_url="https://openway.<<<custom_key.brand_main_domain>>>?token=<YOUR-TOKEN>" \
-         --set serviceAccountAnnotations."iam\\.gke\\.io/gcp-service-account"="datakit-cloud-monitor@my-project.iam.gserviceaccount.com"
-```
+These files help inspect and recover configuration; they are not a complete Helm release backup. They may contain credentials and must be stored securely.
 
-## Configuration File Reference {#config-reference}
+#### Migrate Release Records {#delete-values}
 
-<!-- markdownlint-disable MD046 -->
-???- info "values.yaml"
+Choose a Chart compatible with the current Kubernetes version, then follow the [Helm deprecated API migration guide](https://helm.sh/docs/topics/kubernetes_apis/#updating-api-versions-of-a-release-manifest){:target="_blank"} to back up and migrate the release records stored in the cluster. Do not clear history by deleting `sh.helm.release.v1.*` Secrets: Helm would lose the original release's management records.
 
-    ```yaml
-    # Default values for datakit.
-    # This is a YAML-formatted file.
-    # Declare variables to be passed into your templates.
+#### Upgrade After Migration {#reinstall}
 
-    datakit:
-      # DataKit will send the indicator data to dataway. Please be sure to change the parameters
-      # @param dataway_url - string - optional - default: 'https://<<<custom_key.brand_main_domain>>>'
-      # The host of the DataKit intake server to send Agent data to, only set this option
-      dataway_url: https://openway.<<<custom_key.brand_main_domain>>>?token=tkn_xxxxxxxxxx
-
-      # @param global_tags - string - optional - default: 'host=__datakit_hostname,host_ip=__datakit_ip'
-      # It supports filling in global tags in the installation phase. The format example is: Project = ABC, owner = Zhang San (multiple tags are separated by English commas)
-      global_tags: host=__datakit_hostname,host_ip=__datakit_ip,cluster_name_k8s=government-prod
-
-      # @param default_enabled_inputs - string
-      # The default open collector list, format example: input1, input2, input3
-      default_enabled_inputs: cpu,disk,diskio,mem,swap,system,hostobject,net,host_processes,rum
-
-      # @param enabled_election - boolean
-      # When the election is enabled, it is enabled by default. If it needs to be enabled, you can give any non empty string value to the environment variable. (e.g. true / false)
-      enabled_election: true
-
-      # @param election_operator_url - string - optional - default: ""
-      # DataKit Operator URL used only for central election. Empty keeps the existing DataWay/Kodo provider.
-      election_operator_url: ""
-
-      # @param log - string
-      # Set logging verbosity, valid log levels are:
-      # info, debug, stdout, warn, error, critical, and off
-      log_level: info
-
-      # @param http_listen - string
-      # It supports specifying the network card bound to the DataKit HTTP service in the installation phase (default localhost)
-      http_listen: 0.0.0.0:9529
-
-    image:
-      # @param repository - string - required
-      # Define the repository to use:
-      #
-      repository:  pubrepo.<<<custom_key.brand_main_domain>>>/datakit/datakit
-
-      # @param tag - string - required
-      # Define the Cluster-Agent version to use.
-      #
-      tag: ""
-
-      # @param pullPolicy - string - optional
-      # The Kubernetes [imagePullPolicy][] value
-      #
-      pullPolicy: Always
-
-    # https://docs.<<<custom_key.brand_main_domain>>>/datakit/datakit-daemonset-deploy/
-
-    git_repos:
-      # use git management DataKit input
-      enable: false
-
-      # @param git_url - string - required
-      # You Can Set git@github.com:path/to/repository.git or http://username:password@github.com/path/to/repository.git.
-      # see https://docs.<<<custom_key.brand_main_domain>>>/best-practices/insight/datakit-daemonset/#git
-      git_url: "-"
-
-      # @param git_key_path - string - optional
-      # The Git Ssh Key Content,
-      # For details,
-      # -----BEGIN OPENSSH PRIVATE KEY--
-      # ---xxxxx---
-      #--END OPENSSH PRIVATE KEY-----
-      git_key_path: "-"
-
-      # @param git_key_pw - string - optional
-      # The ssh Key Password
-      git_key_pw: "-"
-
-      # @param git_url - string - required
-      # Specifies the branch to pull. If it is blank, it is the default. The default is the main branch specified remotely, usually the master.
-      git_branch: "master"
-
-      # @param git_url - string - required
-      # Timed pull interval. (e.g. 1m)
-      git_interval: "1m"
-      is_use_key: false
-
-    # If true, DataKit install ipdb.
-    # ref: https://docs.<<<custom_key.brand_main_domain>>>/datakit/datakit-tools-how-to/#install-ipdb
-    iploc:
-      enable: true
-      image:
-        # @param repository - string - required
-        # Define the repository to use:
-        #
-        repository: "pubrepo.<<<custom_key.brand_main_domain>>>/datakit/iploc"
-
-        # @param tag - string - required
-        # Define the Cluster-Agent version to use.
-        #
-        tag: "1.0"
-
-    # @param extraEnvs - array - optional
-    # extra env Add env for customization
-    # more, see: https://docs.<<<custom_key.brand_main_domain>>>/datakit/datakit-daemonset-deploy/#using-k8-env
-    # You can add more than one parameter
-    extraEnvs:
-     - name: ENV_NAMESPACE
-       value: government-prod
-     - name: ENV_GLOBAL_ELECTION_TAGS
-       value: cluster_name_k8s=government-prod
-     # - name: ENV_NAMESPACE # electoral
-     #   value: k8s
-     # - name: "NODE_OPTIONS"
-     #   value: "--max-old-space-size=1800"
-
-
-    resources:
-      requests:
-        cpu: "200m"
-        memory: "128Mi" 
-      limits:
-        cpu: "2000m"
-        memory: "4Gi"
-
-    # @param nameOverride - string - optional
-    # Override name of app.
-    #
-    nameOverride: ""
-
-    # @param fullnameOverride - string - optional
-    # Override name of app.
-    #
-    fullnameOverride: ""
-
-    podAnnotations:
-      datakit/logs: |
-        [{"disable": true}]
-
-    # @param tolerations - array - optional
-    # Allow the DaemonSet to schedule on tainted nodes (requires Kubernetes >= 1.6)
-    #
-    tolerations:
-      - operator: Exists
-
-    service:
-      type: ClusterIP
-      port: 9529
-
-    # @param dkconfig - array - optional
-    # Configure DataKit custom input
-    #
-    dkconfig: 
-     - path: "/usr/local/datakit/conf.d/logging.conf"
-       name: logging.conf
-       value: |-
-         [[inputs.logging]]
-           logfiles = [
-             "/var/log/syslog",
-             "/var/log/message",
-           ]
-           ignore = [""]
-           source = ""
-           service = ""
-           pipeline = ""
-           ignore_status = []
-           character_encoding = ""
-           auto_multiline_detection = true
-           auto_multiline_extra_patterns = []
-           remove_ansi_escape_codes = true
-           blocking_mode = true
-           ignore_dead_log = "1h"
-           [inputs.logging.tags]
-     - path: "/usr/local/datakit/pipeline/test.p"
-       name: test.p
-       value: |-
-         # access log
-         grok(_,"%{GREEDYDATA:ip_or_host} - - \\[%{HTTPDATE:time}\\] \"%{DATA:http_method} %{GREEDYDATA:http_url} HTTP/%{NUMBER:http_version}\" %{NUMBER:http_code} ")
-         grok(_,"%{GREEDYDATA:ip_or_host} - - \\[%{HTTPDATE:time}\\] \"-\" %{NUMBER:http_code} ")
-         default_time(time)
-         cast(http_code,"int")
-
-         # error log
-         grok(_,"\\[%{HTTPDERROR_DATE:time}\\] \\[%{GREEDYDATA:type}:%{GREEDYDATA:status}\\] \\[pid %{GREEDYDATA:pid}:tid %{GREEDYDATA:tid}\\] ")
-         grok(_,"\\[%{HTTPDERROR_DATE:time}\\] \\[%{GREEDYDATA:type}:%{GREEDYDATA:status}\\] \\[pid %{INT:pid}\\] ")
-
-    # If true, deploys the kube-state-metrics deployment.
-    # ref: https://github.com/kubernetes/charts/tree/master/stable/kube-state-metrics
-    kubeStateMetricsEnabled: true
-
-    # If true, deploys the metrics-server deployment.
-    # ref: https://github.com/kubernetes-sigs/metrics-server/tree/master/charts/metrics-server
-    MetricsServerEnabled: false
-    ```
-<!-- markdownlint-enable MD046 -->
-
-## FAQ {#faq}
-
-### Securing Dataway Token with Kubernetes Secret {#secure-dataway}
-
-DataKit supports two methods to secure `dataway_token` in Kubernetes configuration.
-
-- When installing DataKit with Helm, you can hide `dataway_token` by configuring Secret:
-
-    **Install with Helm command, enable Secret mode**
-
-    ```bash
-    helm install datakit charts/datakit \
-      --set datakit.dataway_url="https://openway.example.com?token=tkn_xxxxxxxxxxxx" \
-      --set datakit.dataway_secret_enabled=true
-    ```
-
-    With this approach:
-    - Helm automatically creates a Kubernetes Secret to store the encrypted `dataway_url`
-    - The `ENV_DATAWAY` environment variable in the Pod references the Secret
-
-- When installing with native YAML files, you need to manually create the Secret and modify environment variable references:
-
-    1. **Create Secret**
-        Create a Secret containing ENV_DATAWAY:
-
-        ```yaml
-        apiVersion: v1
-        kind: Secret
-        metadata:
-          name: datakit-dataway-secret
-          namespace: datakit
-        type: Opaque
-        data:
-          ENV_DATAWAY: <base64-encoded-dataway-url>
-        ```
-
-        Base64 encode your `dataway_url`:
-
-        ```bash
-        echo -n "https://openway.example.com?token=tkn_xxxxxxxxxxxx" | base64
-        ```
-
-    2. **Modify Environment Variable Reference**
-        In `datakit.template.yaml` or `datakit-deployment.template.yaml`, change the `ENV_DATAWAY` environment variable definition from:
-
-        ```yaml
-        - name: ENV_DATAWAY
-          value: "https://openway.example.com?token=tkn_xxxxxxxxxxxx"
-        ```
-
-        to:
-
-        ```yaml
-        - name: ENV_DATAWAY
-          valueFrom:
-            secretKeyRef:
-              name: datakit-dataway-secret
-              key: ENV_DATAWAY
-        ```
-
-    3. **Apply Configuration**
-
-       ```bash
-       kubectl apply -f datakit.yaml
-       ```
-
-### PodSecurityPolicy Issue {#pod-security-policy}
-
-`PodSecurityPolicy` was deprecated in [Kubernetes`1.21`](https://kubernetes.io/blog/2021/04/06/podsecuritypolicy-deprecation-past-present-and-future/){:target="_blank"} and removed in Kubernetes`1.25`.
-If you forcibly upgrade the cluster version, Helm deployment of `kube-state-metrics` will report an error:
-
-```shell
-Error: UPGRADE FAILED: current release manifest 
-contains removed kubernetes api(s) for this kubernetes
-version and it is therefore unable to build the
-kubernetes objects for performing the diff. error from
-kubernetes: unable to recognize "": no matches for kind
-"PodSecurityPolicy" in version "policy/v1beta1"
-```
-
-#### Backup Helm Values {#get-values}
-
-```shell
-helm get values -n datakit datakit -o yaml > values.yaml
-```
-
-#### Clear Helm Information {#delete-values}
-
-Delete Helm information secrets in the DataKit namespace.
-
-- Get secrets
-
-  ```shell
-  $ kubectl get secrets -n datakit
-  NAME                            TYPE                 DATA   AGE
-  sh.helm.release.v1.datakit.v1   helm.sh/release.v1   1      4h17m
-  sh.helm.release.v1.datakit.v2   helm.sh/release.v1   1      4h17m
-  sh.helm.release.v1.datakit.v3   helm.sh/release.v1   1      4h16m
-  ```
-
-- Delete secrets with `sh.helm.release.v1.datakit`
-
-  ```shell
-  kubectl delete  secrets sh.helm.release.v1.datakit.v1 sh.helm.release.v1.datakit.v2 sh.helm.release.v1.datakit.v3   -n datakit
-  ```
-
-#### Re-upgrade or Install {#reinstall}
-
-```shell
-helm upgrade -i -n datakit datakit  --repo  https://pubrepo.<<<custom_key.brand_main_domain>>>/chartrepo/datakit  -f values.yaml
-```
+After migration, deploy the compatible version with the [upgrade command](datakit-helm.md#datakit-upgrade) above. Before future Kubernetes upgrades, check and update Charts and deployed releases that still use deprecated APIs.

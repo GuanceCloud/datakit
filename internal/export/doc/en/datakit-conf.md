@@ -654,30 +654,6 @@ It can be configured in two ways:
 
 - Container deployment, you can use the environment variable, `ENV_PIPELINE_DEFAULT_PIPELINE`, its value is, for example, `{"logging":"abc.p","metric":"xyz.p"}`
 
-### Pipeline JIT acceleration (optional) {#pipeline-jit}
-
-Pipeline JIT accelerates script execution and is **disabled by default**. It requires a DataKit package that includes the JIT component. Supported platforms are Linux amd64/arm64 with glibc. Other platforms continue to use the Go executor.
-
-Add the following configuration to the main configuration file *datakit.conf*. If `[pipeline.jit]` already exists, update that section instead of adding it again:
-
-```toml
-[pipeline.jit]
-  enabled = true
-```
-
-Restart DataKit after saving the configuration. Existing collector configurations and Pipeline scripts do not need to change. JIT uses the shared library included in the installation package, so a custom library path is normally unnecessary.
-
-| Setting | Default | Description |
-| --- | --- | --- |
-| `enabled` | `false` | Enable JIT acceleration |
-| `mode` | `"auto"` | Automatically select the execution method; unsupported scripts use the Go executor before execution starts |
-| `on_init_error` | `"go"` | Continue with the Go executor if initial JIT setup fails; use `"error"` to return an initialization error instead |
-| `max_cached_programs` | `256` | Maximum number of cached compiled scripts; `0` also uses the default, and the maximum is `4096` |
-
-Omitting `on_init_error` is equivalent to setting it to `"go"`. Initial fallback is logged. This policy does not ignore invalid configuration or automatically rerun scripts with Go after an execution error.
-
-To disable JIT, set `enabled` to `false` and restart DataKit. Existing scripts and collector configurations remain unchanged.
-
 ### Set the Maximum Value of Open File Descriptor {#enable-max-fd}
 
 In a Linux environment, you can configure the ulimit entry in the DataKit main configuration file to set the maximum number of open files for DataKit, as follows:

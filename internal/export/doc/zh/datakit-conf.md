@@ -595,30 +595,6 @@ WAL 磁盘队列有默认的磁盘大小限制，当缓存数据量超过该限�
 
 - 容器方式部署，可使用环境变量，`ENV_PIPELINE_DEFAULT_PIPELINE`，其值例如 `{"logging":"abc.p","metric":"xyz.p"}`
 
-### Pipeline JIT 加速（可选） {#pipeline-jit}
-
-Pipeline JIT 用于加速脚本执行，**默认关闭**。启用前需安装包含 JIT 组件的 DataKit 安装包，目前支持 Linux amd64/arm64 的 glibc 环境。其他平台继续使用 Go 执行器。
-
-在主配置文件 *datakit.conf* 中添加以下配置；已有 `[pipeline.jit]` 时修改原配置，不要重复添加：
-
-```toml
-[pipeline.jit]
-  enabled = true
-```
-
-保存后重启 DataKit 生效，无需修改采集器配置或现有 Pipeline 脚本。JIT 使用安装包自带的动态库，通常无需另行配置库路径。
-
-| 配置项 | 默认值 | 说明 |
-| --- | --- | --- |
-| `enabled` | `false` | 是否启用 JIT 加速 |
-| `mode` | `"auto"` | 自动选择执行方式，不支持的脚本在执行前选择 Go 执行器 |
-| `on_init_error` | `"go"` | 首次 JIT 初始化失败时使用 Go 执行器继续运行；设为 `"error"` 时返回初始化错误 |
-| `max_cached_programs` | `256` | 已编译脚本的缓存数量上限；设为 `0` 也使用默认值，最大为 `4096` |
-
-`on_init_error` 未填写时等同于 `"go"`。初始化降级会记录日志；此策略不忽略非法配置，也不表示脚本执行过程中发生错误后会自动用 Go 重新执行。
-
-如需关闭 JIT，将 `enabled` 改为 `false` 并重启 DataKit，原有脚本和采集器配置保持不变。
-
 ### 设置打开的文件描述符的最大值 {#enable-max-fd}
 
 Linux 环境下，可以在 DataKit 主配置文件中配置 `ulimit` 项，以设置 DataKit 的最大可打开文件数，如下：

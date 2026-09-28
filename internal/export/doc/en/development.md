@@ -167,7 +167,6 @@ datakit monitor --verbose   # Check the operation of all collectors
     # Debian/Ubuntu
     sudo apt-get install -y gcc-multilib
     sudo apt-get install -y linux-headers-$(uname -r)
-    # Centos: TODO
     ```
 
     - IBM Db2 ODBC/CLI driver (Linux only). The guide is in [IBM Db2 integration document](../integrations/db2.md#reqirement){:target="_blank"}。
@@ -182,9 +181,9 @@ datakit monitor --verbose   # Check the operation of all collectors
 <!-- markdownlint-enable MD046 -->
 ## Install, Upgrade and Test {#install-upgrade-testing}
 
-After DataKit released new features, we had better do a full set of testing, including installation, upgrade and other processes. All existing DataKit installation files are stored on OSS. Let's use another isolated OSS bucket to do installation and upgrade tests.
+Before releasing new features, verify the DataKit installation and upgrade workflows. Upload test artifacts to a separate OSS bucket to keep them isolated from production releases.
 
-Try this *default OSS path*：`oss://df-storage-dev/` (East China region). The following AK/SK can be obtained if necessary:
+The test OSS path is `oss://df-storage-dev/` (East China region). Request the required access key and secret key separately:
 
 > Available for download [OSS Browser](https://help.aliyun.com/document_detail/209974.htm?spm=a2c4g.11186623.2.4.2f643d3bbtPfN8#task-2065478){:target="_blank"} client tool to view files in OSS.
 

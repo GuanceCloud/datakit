@@ -1,74 +1,32 @@
-# DataKit Security Statement
+# DataKit Security
 
-As a system-level observability agent deployed on your nodes, DataKit's core mission is to provide you with the deepest and most comprehensive insights into your infrastructure. To achieve this goal—such as collecting host process metadata, tracing network flows, utilizing eBPF to capture kernel events, and accessing protected system files—DataKit inevitably requires higher privileges than ordinary stateless applications.
-
-We fully acknowledge that powerful privileges come with significant security responsibilities. This document aims to transparently explain the purpose of each privilege, clarify its direct link to specific collection capabilities, and provide suggestions for adjustments based on your security baseline.
-
----
+Some DataKit collectors need to read host files, access host networks, or load eBPF programs. Required permissions depend on the enabled collectors and deployment mode. This document explains common permissions for Kubernetes node deployments and how to adjust them.
 
 ## Privilege Details {#permission-details}
 
-The following are common alert items triggered by security scanning tools, along with explanations of their necessity for DataKit's core functionality.
-
 ### Pod-Level Privileges {#pod-permissions}
 
-These privileges breach the Pod isolation boundary and are crucial for DataKit to collect host information as a node agent.
-
-1. **Shared Host PID Namespace (`hostPID: true`)**
-    * **Purpose**: Allows DataKit to view all processes on the node, not just its own.
-    * **Dependent Features**:
-        * **eBPF Network Tracing**: Needs to associate network traffic (TCP/UDP connections) with specific processes (PIDs), thereby solving critical questions like "Which Pod of which service initiated this network connection."
-
-1. **Shared Host Network Namespace (`hostNetwork: true`)**
-    * **Purpose**: Allows DataKit to directly access and listen on the node's network interfaces.
-    * **Dependent Features**:
-        * **eBPF Network Tracing (`netflow`, `bpf`)**: Must operate under the host network to capture all incoming and outgoing traffic on the node.
-        * **Convenient Data Reception**: Allows services like StatsD and OpenTelemetry to send data directly to `NodeIP:Port`, simplifying service discovery and network configuration.
-
-1. **Privileged Mode (`securityContext.privileged: true`)**
-    * **Purpose**: This is the most powerful privilege, granting the container kernel access capabilities almost equivalent to the host root user.
-    * **Dependent Features**:
-        * **eBPF Monitoring**: Loading and running eBPF programs is a privileged operation requiring direct interaction with the kernel. This is a mandatory requirement for enabling eBPF functionality.
-        * **Accessing Debug Filesystem**: Accessing paths like `/sys/kernel/debug` to obtain deep kernel and hardware metrics.
+| Setting | Purpose and impact |
+| --- | --- |
+| `hostPID: true` | Uses the host process namespace so the container can see host processes. Disabling it affects collectors that depend on this process view. |
+| `hostNetwork: true` | Uses the host network namespace, allowing DataKit to access host interfaces and listen on node addresses. When disabling it, check data senders' destination addresses against the new network configuration. |
 
 ### Container-Level Privileges {#container-permissions}
 
-These privileges define the behavior and capabilities within the DataKit container itself.
+| Setting | Purpose and impact |
+| --- | --- |
+| `securityContext.privileged: true` | Grants broad kernel and device access. Standard node deployment templates enable it for collection features such as eBPF that need these permissions. |
+| Running as root | Provides access to protected files and directories. Before switching to a non-root user, check access to collection and runtime directories. |
+| `ports.hostPort` | Maps a container port to a node port for incoming data. A Kubernetes Service can provide a data endpoint after this mapping is removed. |
+| `securityContext.readOnlyRootFilesystem: false` | Allows writes to the container root filesystem. Before setting it to `true`, provide writable volumes for runtime paths such as caches and logs. |
 
-1. **Start Container as Root User**
-    * **Purpose**: Run with `root` privileges to read protected system files and directories.
-    * **Dependent Features**: Accessing process information under `/proc`, kernel parameters under `/sys`, and various log files under `/var/log`. This is the foundation for most node-level metric and log collection.
+Permissions and host directory mounts together determine which resources a container can access. Existing `hostPath` mounts require a separate check when disabling a permission. See [Kubernetes security contexts](https://kubernetes.io/docs/tasks/configure-pod-container/security-context/){:target="_blank"} for field definitions.
 
-1. **Listen on Node Host Port (`ports.hostPort`)**
-    * **Purpose**: Expose the container's port directly on the node's IP address.
-    * **Dependent Features**: Consistent with the goal of `hostNetwork: true`, providing a stable and easily accessible entry point for external services to report data.
+## Adjust Configuration {#recommends}
 
-1. **Writable Filesystem (`readOnlyRootFilesystem: false`)**
-    * **Purpose**: Allows DataKit to write data within its container filesystem.
-    * **Dependent Features**:
-        * **Data Caching**: Write permissions are required for cache paths specified in `volumeMounts` (e.g., `/usr/local/datakit/cache`).
-        * **Dynamic Content**: Plugins downloaded at runtime (such as Python collection scripts) or generated temporary configuration files.
-        * **Internal Logs**: Recording logs regarding DataKit's own operational status.
+1. Identify the collectors to retain and the host directories, networks, and devices they access before changing permissions. Disabling one collector does not remove another collector's need for the same permission.
+2. When switching data reception to a Kubernetes Service, update application destination addresses and ports, and check connectivity.
+3. Use `nodeSelector` or node affinity to select deployment nodes. Configure `tolerations` as needed for tainted nodes.
+4. After making changes, check collector startup logs and reported data to confirm that the required collection features still work.
 
----
-
-## Configuration Recommendations {#recommends}
-
-We fully understand and respect your organization's security policies. DataKit is designed to be modular; you can disable specific high-privilege settings according to your needs, though this will directly impact the corresponding data collection capabilities.
-
-To help you make informed decisions, the table below summarizes the correspondence between major features and required privileges:
-
-| If you do not need this feature | You can safely modify the DaemonSet YAML as follows |
-| :--- | :--- |
-| **Host Process Metrics (`host_processes`)** | Set `hostPID: false` |
-| **eBPF Monitoring (Network, Security)** | Set `securityContext.privileged: false` and `hostPID: false`, and remove `ebpf`-related collectors from `ENV_DEFAULT_ENABLED_INPUTS`. |
-| **Host Network Metrics (`net`)** | Set `hostNetwork: false` and remove the `ports.hostPort` definition. |
-| **Receive data directly on the Node (StatsD, OpenTelemetry)** | Set `hostNetwork: false` and remove `ports.hostPort`. You can still expose ports via Kubernetes `Service`. |
-
-**Recommendations**:
-
-* **Configure on Demand**: Please refer to the table above and trim DataKit's privileges based on your actual monitoring requirements before deployment.
-* **Environment Isolation**: We recommend deploying DataKit in a trusted environment. Using Kubernetes `Tolerations` and `NodeSelector`, you can restrict its deployment to specific node pools rather than the entire cluster.
-* **Stay Updated**: Please keep an eye on our official releases for the latest security updates and best practices.
-
-We are committed to maximizing respect for your security needs while providing powerful functionality. If you have any further questions, please feel free to contact us.
+GKE Autopilot uses dedicated deployment settings. See the [GCP GKE Autopilot deployment guide](gcp-gke-autopilot.md).

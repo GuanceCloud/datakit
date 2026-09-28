@@ -1,7 +1,5 @@
 # DataKit CLI 全量迁移到 Cobra 实施计划
 
-> **面向执行代理：** 本计划是当前分支的主计划。执行时以本文件为进度事实来源，使用复选框 `- [ ]` 跟踪进度。
-
 **目标：** 将 `datakit` CLI 的主入口、帮助系统和顶层命令分发彻底收口到 Cobra，保留主要命令能力，统一为 `--help` 风格，并对明显适合的命令做子命令化规范。
 
 **架构：** `cmd/datakit/cmd/root.go` 作为唯一 CLI 根入口；`cmd/datakit/main.go` 只负责设置构建信息并执行 Cobra；旧 `internal/cmds/parse_flags.go` 不再承担主分发职责；`internal/cmds` 中保留可复用执行逻辑；首批对子命令化价值最高的 `service` 做结构规范。

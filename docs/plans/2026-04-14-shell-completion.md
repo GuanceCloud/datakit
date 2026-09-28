@@ -1,7 +1,5 @@
 # DataKit Shell Completion 实施计划
 
-> **面向执行代理：** 实施本计划时，必须使用 `superpowers:subagent-driven-development`（推荐）或 `superpowers:executing-plans` 逐项执行任务，并使用复选框 `- [ ]` 跟踪进度。
-
 **目标：** 统一采用 `datakit completion` / `datakit completion <bash|powershell|fish|zsh>` 作为补全入口，默认自动识别当前 shell 并安装到本机，同时允许用户显式指定 shell 覆盖自动识别结果；安装完成后打印实际安装路径，并移除对 `tool` completer flags 与手写静态补全脚本的依赖。除宿主机场景外，还要覆盖 DataKit 运行在 Docker 容器中的 completion 安装。
 
 **架构：** 以 Cobra root command 作为 completion 生成的唯一事实来源，在 `completion` 子命令中统一处理 shell 自动识别、显式覆盖、四种 shell 的脚本生成、安装路径选择、文件写入和成功提示。安装路径选择需要同时覆盖宿主机与 Docker 容器场景，并根据运行环境选择合适的默认目标。遗留 completer 入口与静态脚本直接删除，不保留兼容层，通过 breaking change changelog 通知用户迁移。

@@ -1,57 +1,55 @@
-<!-- This file required to translate to EN. -->
-# DataKit 支持的数据类型
----
+# Data Types Supported by DataKit
 
-本文档是 DataKit 以及<<<custom_key.brand_name>>>所采集到的各种数据类型的描述，主要涉及如下几类：
+This document describes DataKit metric, logging, and object data:
 
 - Metric
 - Object
 - Logging
 
-## 指标类型 {#M}
+## Metrics {#M}
 
-TODO
+Metrics record numerical values over time, such as CPU usage and memory usage. Each data point contains a measurement name, tags, fields, and a timestamp.
 
-## 日志类型 {#L}
+See the relevant collector documentation for field names, types, and units, such as the [CPU collector](inputs/cpu.md).
 
-### measurement {#l-measurement}
+## Logging {#L}
 
-使用采集器配置文件中的 `source` 字段，如果此字段为空，则使用默认值 `default`。
+### Measurement {#l-measurement}
 
-### 标签（tag） {#l-tag}
+The measurement name uses the collector's `source` setting. If it is empty, the default is `default`.
 
-| 名称       | 描述                                                                          |
-| :--------- | ----------------------------------------------------------------------------- |
-| `filename` | 日志文件名（不带绝对路径文件名）                                              |
-| `service`  | 使用采集器配置文件中的 `service` 字段，如果此字段为空，则默认跟 `source` 相同 |
+### Tags {#l-tag}
 
-### 指标列表（field） {#l-field}
+| Name | Description |
+| --- | --- |
+| `filename` | File name without the absolute path |
+| `service` | Value of the collector's `service` setting; defaults to `source` when empty |
 
-| 指标名称 | 描述                                       | 数据类型 |
-| :------- | ------------------------------------------ | -------- |
-| status   | 日志状态，分 9 级，默认为 `info`，详情见下 | String   |
-| message  | 基础日志数据，存放有效的单行或多行数据     | String   |
+### Fields {#l-field}
 
-为保证 `status` 字段内容的规范，会被部分值进行转换，最终所有的 `status` 字段值为下表的【结果值】。如果转换失败，则使用默认值 `info`。
+| Name | Description | Type |
+| --- | --- | --- |
+| `status` | Log status; defaults to `info`. See the mapping below. | String |
+| `message` | Original log content, including single-line or multiline entries | String |
 
-| status 有效字段值       | 结果值     |
-| ----------------------- | ---------- |
-| `f/emerg`               | `emerg`    |
-| `a/alert`               | `alert`    |
-| `c/critical`            | `critical` |
-| `e/error`               | `error`    |
-| `w/warning`             | `warning`  |
-| `n/notice`              | `notice`   |
-| `i/info`                | `info`     |
-| `d/debug/trace/verbose` | `debug`    |
-| `o/s/OK`                | `OK`       |
+Log status values are normalized as follows. Unrecognized values use `info`.
 
-### time {#time}
+| Input status | Result |
+| --- | --- |
+| `f/emerg` | `emerg` |
+| `a/alert` | `alert` |
+| `c/critical` | `critical` |
+| `e/error` | `error` |
+| `w/warning` | `warning` |
+| `n/notice` | `notice` |
+| `i/info` | `info` |
+| `d/debug/trace/verbose` | `debug` |
+| `o/s/OK` | `OK` |
 
-默认使用此条日志采集到的时间。
+### Time {#time}
 
-如果使用 Pipeline 对日志文本进行切割，且切割后的 `time` 字段符合转换规则，会将 `time` 字段转换为标准时间应用在此。
+By default, the timestamp is the time DataKit collects the log. If a Pipeline extracts a valid `time` field, that value is converted to a timestamp and used instead.
 
-## 对象类型（object） {#O}
+## Objects {#O}
 
-TODO
+Object data describes the properties and state of resources such as hosts. For example, the [host object collector](inputs/hostobject.md) reports host names, operating systems, and hardware information. See the relevant collector documentation for its fields and tags.

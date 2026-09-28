@@ -189,7 +189,7 @@ One-shot batch queue `status` values:
 		# 返回 body 长度，单位字节。如无 body，则无此指标，或者填 0
 		"response_body_size": 1024,
 
-		# 只有 1/-1 两种状态, 1 表示成功, -1 表示失败, 便于 UI 绘制状态跃迁图（TODO: 现在前端图标支持负数么）
+		# 只有 1/-1 两种状态，1 表示成功，-1 表示失败，用于 UI 绘制状态变化图
 		"success": 1,
 
 		# 其它指标可再增加...

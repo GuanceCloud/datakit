@@ -360,7 +360,6 @@ datakit monitor --verbose   # 检查所有采集器的运行情况
     # Debian/Ubuntu
     sudo apt-get install -y gcc-multilib
     sudo apt-get install -y linux-headers-$(uname -r)
-    # Centos: TODO
     ```
 
     - IBM Db2 ODBC/CLI driver（仅限 Linux 操作系统）。方法参见 [IBM Db2 的集成文档](../integrations/db2.md#reqirement){:target="_blank"}。
@@ -376,9 +375,9 @@ datakit monitor --verbose   # 检查所有采集器的运行情况
 
 ## 安装、升级测试 {#install-upgrade-testing}
 
-DataKit 新功能发布，大家最好做全套测试，包括安装、升级等流程。现有的所有 DataKit 安装文件，全部存储在 OSS 上，下面我们用另一个隔离的 OSS bucket 来做安装、升级测试。
+发布新功能前，需要验证 DataKit 的安装和升级流程。测试制品应上传到独立的 OSS 存储桶，与正式发布制品隔离。
 
-大家试用下这个*预设 OSS 路径*：`oss://df-storage-dev/`（华东区域），以下 AK/SK 有需要可申请获取：
+测试 OSS 路径为 `oss://df-storage-dev/`（华东区域）。访问所需的 AK/SK 需单独申请：
 
 > 可下载 [OSS Browser](https://help.aliyun.com/document_detail/209974.htm?spm=a2c4g.11186623.2.4.2f643d3bbtPfN8#task-2065478){:target="_blank"} 客户端工具来查看 OSS 中的文件。
 

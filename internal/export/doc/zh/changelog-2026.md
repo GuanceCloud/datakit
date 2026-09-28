@@ -1,5 +1,13 @@
 # 更新日志
 
+## 2.14.1(2026/09/28) {#cl-2.14.1}
+
+### 功能优化 {#cl-2.14.1-opt}
+
+- Helm Chart 支持通过外部管理的 Secret 配置 `ENV_DATAWAY`（#3246）
+
+---
+
 ## 2.14.0(2026/09/23) {#cl-2.14.0}
 
 本次发布属于迭代发布，主要有如下更新：
@@ -54,7 +62,6 @@
 
 ### 新加功能 {#cl-2.12.0-new}
 
-- Pipeline 新增可选的 Rust JIT 执行引擎，用于加速脚本处理。默认关闭，支持 Linux amd64/arm64 的 glibc 环境，需使用包含 JIT 组件的安装包（#3204）
 - 新增 Datakit Operator 中心选举后端，支持在 Kubernetes 集群内完成选举，并通过租约控制采集启停；需配合 Datakit Operator v1.9.1 及以上版本使用（#3210）
 - DDTrace 支持通过 `customer_tags` 将 `span.metrics` 中的数值提取为字段，同时保留原有 `meta` 标签提取行为（#3206）
 - DDTrace 新增采样优先级决策指标和 `sampling_priority_drop_excludes` 配置，可按需跳过指定优先级的早期丢弃判断。默认行为不变，放行数据仍会经过后续过滤和采样（#3208）

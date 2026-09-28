@@ -422,6 +422,41 @@ DataKit 启动时会根据 `ENV_K8S_NODE_NAME` 查询当前 Node，并将上述�
 {{ CodeBlock .NonInputENVSampleZh.envDataway 0}}
 <!-- markdownlint-enable MD046 -->
 
+#### 通过 Secret 配置 DataWay {#env-dataway-secret}
+
+使用 Kubernetes YAML 安装时，可以让容器从同一 namespace 的 Secret 获取 `ENV_DATAWAY`。使用 Helm 安装时，请参见 [Helm 的 DataWay 配置](datakit-helm.md#helm-dataway)。
+
+先确认 DataKit 使用的 namespace 已创建。如果尚未准备 Secret，可将以下内容保存为 *dataway-secret.yaml*，替换 namespace、地址和 token 后创建。`stringData` 接受原始字符串，无需手动做 Base64 编码；该文件包含凭证，请妥善保管。
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: datakit-dataway
+  namespace: datakit
+type: Opaque
+stringData:
+  url: "https://openway.<<<custom_key.brand_main_domain>>>?token=<YOUR-TOKEN>"
+```
+
+```shell
+kubectl apply -f dataway-secret.yaml
+```
+
+在下载的 *datakit.yaml* 中，将 DataKit 容器原有的 `ENV_DATAWAY` 条目替换为以下引用，保留其他环境变量：
+
+```yaml
+- name: ENV_DATAWAY
+  valueFrom:
+    secretKeyRef:
+      name: datakit-dataway
+      key: url
+```
+
+如果 Secret 已由其他系统维护，直接引用其名称和键名即可。键名可自定义，但键值必须是包含 token 的完整 DataWay URL。Secret 或键缺失时，容器会等待其就绪后再启动。
+
+修改后执行 `kubectl apply -f datakit.yaml`。后续更新 Secret 后，需滚动重启对应工作负载，已运行容器的环境变量才会更新。
+
 ### 日志配置 {#env-log}
 
 <!-- markdownlint-disable MD046 -->

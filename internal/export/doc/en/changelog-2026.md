@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.14.1(2026/09/28) {#cl-2.14.1}
+
+### Improvements {#cl-2.14.1-opt}
+
+- The Helm Chart now supports configuring `ENV_DATAWAY` through an externally managed Secret (#3246)
+
+---
+
 ## 2.14.0(2026/09/23) {#cl-2.14.0}
 
 This release is an iterative release, with the following main updates:
@@ -54,7 +62,6 @@ This release is an iterative release, with the following main updates:
 
 ### New Features {#cl-2.12.0-new}
 
-- Added an optional Rust JIT engine to accelerate Pipeline script processing. It is disabled by default and requires a DataKit package with JIT components on Linux amd64/arm64 with glibc (#3204)
 - Added a Datakit Operator election backend for elections within Kubernetes clusters, with leases controlling collection activity; requires Datakit Operator v1.9.1 or later (#3210)
 - DDTrace now supports extracting numeric values from `span.metrics` into fields through `customer_tags`, while preserving existing `meta` tag extraction (#3206)
 - Added DDTrace sampling-priority decision metrics and the `sampling_priority_drop_excludes` setting to bypass early drops for selected priorities. Default behavior remains unchanged, and bypassed data still passes through subsequent filtering and sampling (#3208)

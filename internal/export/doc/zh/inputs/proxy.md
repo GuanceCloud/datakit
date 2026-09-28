@@ -18,8 +18,6 @@ monitor   :
 
 代理 DataKit 的请求，将其数据从内网发送到公网。
 
-<!-- TODO: 此处缺一个代理的网络流量拓扑图 -->
-
 ## 配置 {#config}
 
 ### 采集器配置 {#input-config}

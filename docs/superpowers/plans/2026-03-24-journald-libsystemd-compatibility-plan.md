@@ -1,7 +1,5 @@
 # Journald libsystemd 兼容性检测实施计划
 
-> **For agentic workers:** 必须使用 `superpowers:subagent-driven-development`（推荐）或 `superpowers:executing-plans` 按任务逐步执行本计划。步骤使用复选框（`- [ ]`）语法跟踪。
-
 **目标：** 为 journald external collector 增加启动期兼容性检测，使主机 journal 文件与当前运行时不兼容时，collector 会明确告警并保持 inactive，而不是静默零采集。
 
 **架构：** 变更主要位于 `internal/plugins/externals/journald/collect/` 和 `internal/plugins/inputs/journald/`。在现有诊断层之外，再引入一段启动前 host library prepare 逻辑：当显式配置项开启时，DataKit 在启动 journald external collector 前，无条件从 `/rootfs` 的候选系统库目录复制配置指定的动态库文件列表到 DataKit 自己的 `external-libs` 目录，并自动把 `LD_LIBRARY_PATH` 优先指向该目录。之后仍然通过 probe 决定 collector 是否继续启动。

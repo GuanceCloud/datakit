@@ -1,548 +1,299 @@
-
 # Helm 安装
----
 
-本文介绍如何使用 Helm 安装、升级 DataKit，并管理 DataKit 的环境变量和采集配置。Helm 安装属于容器安装方式，适用于 Kubernetes 集群中的 DataKit 部署。Kubernetes 中的 DataKit 主要通过环境变量和挂载配置文件来调整行为，Helm 的配置入口集中在 *values.yaml* 中。
+本文介绍如何通过 Helm 在 Kubernetes 中安装、配置和升级 DataKit。自定义配置统一写入 *values.yaml*，由 Chart 转换为容器环境变量和挂载文件。
 
 ## 安装和配置 {#instal-config}
 
 ### 前置条件 {#helm-prerequisites}
 
-- Kubernetes >= 1.14
-- Helm >= 3.0
-- 已获取 DataWay 地址和 token
+- 已安装 Helm 3 及以上版本和 kubectl，并可访问目标 Kubernetes 集群。
+- 具有创建 DataKit 工作负载及其所需资源的权限。
+- 已准备完整的 DataWay URL（包括 token），或保存该 URL 的 Kubernetes Secret。
 
-### helm 下载 DataKit Charts 包 {#dowbload-config}
+本文使用 `datakit` 作为 Helm release 名称和 namespace，命令均在保存 *values.yaml* 的目录中执行。
+
+### 选择版本 {#version-install}
+
+Helm Chart 版本和 DataKit 镜像版本分别控制安装模板与运行程序：
+
+- `--version` 指定 Chart 版本。下面的命令以 `2.14.1` 为例，可替换为需要安装的已发布版本。
+- `image.tag` 指定 DataKit 镜像版本。未设置时使用 Chart 的 `appVersion`。只升级 Chart、希望保持镜像版本时，请在 *values.yaml* 中将 `image.tag` 设为当前使用的镜像版本。
 
 ```shell
-helm pull datakit --repo https://pubrepo.<<<custom_key.brand_main_domain>>>/chartrepo/datakit --untar
+CHART_VERSION=2.14.1
 ```
 
-### 修改 values.yaml {#values-configuration}
+### 查看默认配置 {#dowbload-config}
 
-<!-- markdownlint-disable MD046 -->
-???+ info
+查看所选版本的完整默认配置：
 
-     `values.yaml` 在 `datakit` 目录下。
-<!-- markdownlint-enable MD046 -->
-
-#### 修改 `dataway url`  {#helm-dataway}
-
-```yaml
-...
-datakit:
-  # DataKit will send the indicator data to dataway. Please be sure to change the parameters
-  # @param dataway_url - string - optional - default: 'https://<<<custom_key.brand_main_domain>>>'
-  # The host of the DataKit intake server to send Agent data to, only set this option
-  dataway_url: https://openway.<<<custom_key.brand_main_domain>>>?token=tkn_xxxxxxxxxx
-...
+```shell
+helm show values datakit \
+  --repo https://pubrepo.<<<custom_key.brand_main_domain>>>/chartrepo/datakit \
+  --version "$CHART_VERSION"
 ```
 
-#### 添加默认采集器  {#helm-default-config}
-  
-添加 `rum`，在 `default_enabled_inputs` 最后追加参数。
+### 准备 values.yaml {#values-configuration}
 
-```yaml
-..
-datakit:
-  ...
-  # @param default_enabled_inputs - string
-  # The default open collector list, format example: input1, input2, input3
-  default_enabled_inputs: cpu,disk,diskio,mem,swap,system,hostobject,net,host_processes,rum
-....
-```
+在当前目录创建 *values.yaml*，填入下一节中选择的一种 DataWay 配置。其余参数按需添加，未填写的参数使用 Chart 默认值，无需复制整份默认配置。
 
-#### 添加全局 tag {#helm-tag}
+合并本文的配置示例时，将同一层级的参数放在一起。例如，一个文件中只保留一个顶层 `datakit`，其下可以同时配置 `dataway_url` 和 `global_tags`。
 
-添加 `cluster_name_k8s` 全局 tag。
+### 配置 DataWay {#helm-dataway}
+
+以下三种方式均用于设置容器的 `ENV_DATAWAY` 环境变量，适用于 DaemonSet 和 Deployment。请选择其中一种：
+
+| 配置方式             | `dataway_secret_enabled` | `dataway_secret_create` | 凭证来源                    |
+| -------------------- | ------------------------ | ----------------------- | --------------------------- |
+| 直接填写 URL（默认） | `false`                  | 不生效                  | Helm values                 |
+| 由 Chart 创建 Secret | `true`                   | `true`（默认）          | Helm values                 |
+| 引用已有 Secret      | `true`                   | `false`                 | 用户或其他系统维护的 Secret |
+
+#### 直接填写 URL {#literal-dataway}
+
+将示例地址和 token 替换为实际值：
 
 ```yaml
 datakit:
-  ...
-  # @param global_tags - string - optional - default: 'host=__datakit_hostname,host_ip=__datakit_ip'
-  # It supports filling in global tags in the installation phase. The format example is: Project = ABC, owner = Zhang San (multiple tags are separated by English commas)
-  global_tags: host=__datakit_hostname,host_ip=__datakit_ip,cluster_name_k8s=prod  
+  dataway_url: "https://openway.<<<custom_key.brand_main_domain>>>?token=<YOUR-TOKEN>"
 ```
 
-#### 添加 DataKit 环境变量 {#helm-env}
+#### 由 Chart 创建 Secret {#create-dataway-secret}
 
-更多环境变量可参考[容器环境变量](datakit-daemonset-deploy.md#using-k8-env)
+Chart 使用 `dataway_url` 创建 Secret，并让容器从该 Secret 获取 `ENV_DATAWAY`：
 
 ```yaml
-# @param extraEnvs - array - optional
-# extra env Add env for customization
-# more, see: https://docs.<<<custom_key.brand_main_domain>>>/datakit/datakit-daemonset-deploy/#using-k8-env
-# You can add more than one parameter  
+datakit:
+  dataway_url: "https://openway.<<<custom_key.brand_main_domain>>>?token=<YOUR-TOKEN>"
+  dataway_secret_enabled: true
+  dataway_secret_create: true
+  dataway_secret_name: datakit-dataway-secret
+  dataway_secret_key: ENV_DATAWAY
+```
+
+`dataway_secret_create` 默认值为 `true`，已有 Secret 模式的配置无需修改。此方式仍需在 Helm values 中提供完整 URL；Secret 中的 Base64 编码不等同于加密。凭证不能进入 Helm values 时，请使用下一种方式。
+
+#### 引用已有 Secret {#external-dataway-secret}
+
+Helm Chart **2.14.1 及以上版本**支持引用由用户或其他系统维护的 Secret。Helm values 中只需填写 Secret 的名称和键名，无需提供凭证。此能力由 Chart 提供，无需为此升级 DataKit 镜像。
+
+例如，在 DataKit Pod 所在的 namespace 中准备名为 `datakit-dataway` 的 Secret，其中的 `url` 键保存完整的 DataWay URL（包括 token）。在 *values.yaml* 中配置：
+
+```yaml
+datakit:
+  dataway_url: ""
+  dataway_secret_enabled: true
+  dataway_secret_create: false
+  dataway_secret_name: datakit-dataway
+  dataway_secret_key: url
+```
+
+- `dataway_secret_name`：要引用的 Secret 名称，必须与 DataKit Pod 位于同一 namespace。
+- `dataway_secret_key`：Secret 中保存完整 URL 的键名，可以是 `url` 或其他名称，不必是 `ENV_DATAWAY`。
+- 容器中的环境变量始终为 `ENV_DATAWAY`，不要在 `extraEnvs` 中重复定义。
+
+Chart 只生成引用，不创建或读取该 Secret，也不使用 `dataway_url`。名称和键名必须非空。渲染时不要求 Secret 已存在；启动时若 Secret 或键缺失，Kubernetes 会等待并重试，不会回退到直接配置的 URL。
+
+**更新凭证**：Secret 更新不会改变已运行容器中的环境变量。确认 Secret 已更新后，滚动重启对应工作负载。按实际资源名称和 namespace 调整命令，并选择其中一种：
+
+```shell
+# DaemonSet
+kubectl rollout restart daemonset/datakit -n datakit
+
+# Deployment
+kubectl rollout restart deployment/datakit -n datakit
+```
+
+**从 Chart 管理的 Secret 迁移**：先用新名称准备外部 Secret，确认就绪后，再修改 values 并升级。切换后，Helm 升级可能删除原先由 Chart 创建的 Secret；使用新名称可以避免影响新引用。外部 Secret 的生命周期由其管理方负责。
+
+### 执行安装 {#datakit-install}
+
+```shell
+helm install datakit datakit \
+  --repo https://pubrepo.<<<custom_key.brand_main_domain>>>/chartrepo/datakit \
+  --version "$CHART_VERSION" \
+  -n datakit --create-namespace \
+  -f values.yaml
+```
+
+### 检查运行状态 {#helm-status}
+
+```shell
+helm list -n datakit
+kubectl get daemonset,deployment,pod -n datakit -l app.kubernetes.io/instance=datakit
+```
+
+默认使用 DaemonSet 部署。等待工作负载就绪后，可在<<<custom_key.brand_name>>>中检查采集数据。
+
+## 常用配置 {#common-configuration}
+
+以下配置可按需合并到 *values.yaml*，安装前添加，或通过 [Helm 升级](datakit-helm.md#datakit-upgrade)应用到已有部署。
+
+### 启用采集器 {#helm-default-config}
+
+`datakit.default_enabled_inputs` 是逗号分隔的采集器列表。设置该参数会替换整个列表；添加采集器时，应保留所选 Chart 版本中需要继续启用的采集器。
+
+以下示例在默认列表末尾添加 `rum`：
+
+```yaml
+datakit:
+  default_enabled_inputs: statsd,dk,cpu,disk,diskio,mem,swap,system,hostobject,net,host_processes,container,kubernetesprometheus,rum
+```
+
+### 配置采集选举 {#helm-election}
+
+采集选举用于避免多个 DataKit 重复采集共享数据。Chart 的默认配置如下：
+
+```yaml
+datakit:
+  enabled_election: true
+  election_operator_url: ""
+```
+
+`election_operator_url` 为空时，由 DataWay/Kodo 协调选举。使用 DataKit Operator 时，将其设为 Operator 的 HTTPS 地址；版本、权限要求和后端选择规则见 [DataKit Operator 选举](election.md#operator-election)。
+
+### 设置全局标签 {#helm-tag}
+
+以下示例保留默认主机标签，并添加 `env=prod`。多个标签使用英文逗号分隔：
+
+```yaml
+datakit:
+  global_tags: host=__datakit_hostname,host_ip=__datakit_ip,env=prod
+```
+
+### 设置环境变量 {#helm-env}
+
+通过 `extraEnvs` 添加环境变量。例如，将 DataKit 自身指标的采集间隔设为 30 秒：
+
+```yaml
 extraEnvs:
- - name: ENV_NAMESPACE
-   value: government-prod
- - name: ENV_GLOBAL_ELECTION_TAGS
-   value: cluster_name_k8s=government-prod
+  - name: ENV_INPUT_DK_INTERVAL
+    value: "30s"
 ```
 
-#### 挂载采集器配置 {#helm-config}
-  
-以采集容器主机系统日志为例，`path` 为容器路径，必须在 `/usr/local/datakit/conf.d/` 下。`name` 为配置名称。`value` 为采集配置内容。采集器的 sample 文件，您可以进入容器的 `/usr/local/datakit/conf.d/` 目录下获取。
+已有 `extraEnvs` 时，将新条目追加到该列表。DataWay 使用前述专用配置；其他变量参见[容器环境变量](datakit-daemonset-deploy.md#using-k8-env)和相应采集器文档。
 
-```yaml
-dkconfig:   
- - path: "/usr/local/datakit/conf.d/logging.conf"
-   name: logging.conf
-   value: |-
-     [[inputs.logging]]
-       logfiles = [
-         "/var/log/syslog",
-         "/var/log/message",
-       ]
-       ignore = [""]
-       source = ""
-       service = ""
-       pipeline = ""
-       ignore_status = []
-       character_encoding = ""
-       auto_multiline_detection = true
-       auto_multiline_extra_patterns = []
-       remove_ansi_escape_codes = true
-       blocking_mode = true
-       ignore_dead_log = "1h"
-       [inputs.logging.tags]
-```
+### 挂载采集器配置 {#helm-config}
 
-#### 挂载 Pipeline  {#helm-pipeline}
+通过 `dkconfig` 挂载采集器配置文件。`path` 是容器内的文件路径，需位于 */usr/local/datakit/conf.d/* 下；`name` 是文件名称；`value` 是配置内容。
 
-以 `test.p` 为例，`path` 为配置文件绝对路径，必须在 */usr/local/datakit/pipeline/* 下。`name` 为 Pipeline 名称。`value` 为 Pipeline 内容。
+普通 Chart 将主机根目录挂载到容器的 */rootfs*。以下示例采集主机上的 */var/log/syslog*，容器内路径为 */rootfs/var/log/syslog*；请按实际日志文件位置调整：
 
 ```yaml
 dkconfig:
- - path: "/usr/local/datakit/pipeline/test.p"
-   name: test.p
-   value: |-
-     # access log
-     grok(_,"%{GREEDYDATA:ip_or_host} - - \\[%{HTTPDATE:time}\\] \"%{DATA:http_method} %{GREEDYDATA:http_url} HTTP/%{NUMBER:http_version}\" %{NUMBER:http_code} ")
-     grok(_,"%{GREEDYDATA:ip_or_host} - - \\[%{HTTPDATE:time}\\] \"-\" %{NUMBER:http_code} ")
-     default_time(time)
-     cast(http_code,"int")
-
-     # error log
-     grok(_,"\\[%{HTTPDERROR_DATE:time}\\] \\[%{GREEDYDATA:type}:%{GREEDYDATA:status}\\] \\[pid %{GREEDYDATA:pid}:tid %{GREEDYDATA:tid}\\] ")
-     grok(_,"\\[%{HTTPDERROR_DATE:time}\\] \\[%{GREEDYDATA:type}:%{GREEDYDATA:status}\\] \\[pid %{INT:pid}\\] ")
-     default_time(time)
+  - path: "/usr/local/datakit/conf.d/logging.conf"
+    name: logging.conf
+    value: |-
+      [[inputs.logging]]
+        logfiles = ["/rootfs/var/log/syslog"]
+        source = "syslog"
 ```
 
-### 安装 DataKit {#datakit-install}
+完整采集配置参见[日志采集器](../integrations/logging.md)，也可参考容器中 */usr/local/datakit/conf.d/* 下的对应 sample 文件。
 
-可以直接通过远程 chart 仓库安装：
+### 挂载 Pipeline {#helm-pipeline}
 
-```shell
-helm install datakit datakit \
-         --repo  https://pubrepo.<<<custom_key.brand_main_domain>>>/chartrepo/datakit \
-         -n datakit --create-namespace \
-         -f values.yaml
+Pipeline 文件也通过 `dkconfig` 挂载，路径需位于 */usr/local/datakit/pipeline/* 下。以下示例为日志添加 `env` 字段：
+
+```yaml
+dkconfig:
+  - path: "/usr/local/datakit/pipeline/test.p"
+    name: test.p
+    value: |-
+      add_key(env, "prod")
 ```
 
-输出结果：
-
-```shell
-NAME: datakit
-LAST DEPLOYED: Tue Apr  4 19:13:29 2023
-NAMESPACE: datakit
-STATUS: deployed
-REVISION: 1
-NOTES:
-1. Get the application URL by running these commands:
-  export POD_NAME=$(kubectl get pods --namespace datakit -l "app.kubernetes.io/name=datakit,app.kubernetes.io/instance=datakit" -o jsonpath="{.items[0].metadata.name}")
-  export CONTAINER_PORT=$(kubectl get pod --namespace datakit $POD_NAME -o jsonpath="{.spec.containers[0].ports[0].containerPort}")
-  echo "Visit http://127.0.0.1:9527 to use your application"
-  kubectl --namespace datakit port-forward $POD_NAME 9527:$CONTAINER_PORT
-```
-
-安装完成后，可通过如下命令查看 DataKit 的 Helm release 和 Pod 状态：
-
-```shell
-helm -n datakit list
-kubectl -n datakit get ds,pod -l app.kubernetes.io/instance=datakit
-```
-
-## 指定版本安装 {#version-install}
-
-Helm 安装时有两个常用版本概念：
-
-- `--version`：指定 Helm chart 版本。
-- `image.tag`：指定 DataKit 容器镜像版本。未设置时，默认使用 chart 中的 `appVersion`。
-
-指定 chart 版本：
-
-```shell
-helm install datakit datakit \
-         --repo  https://pubrepo.<<<custom_key.brand_main_domain>>>/chartrepo/datakit \
-         -n datakit --create-namespace \
-         -f values.yaml \
-         --version 1.5.x
-```
-
-指定 DataKit 镜像版本：
-
-```shell
-helm install datakit datakit \
-         --repo  https://pubrepo.<<<custom_key.brand_main_domain>>>/chartrepo/datakit \
-         -n datakit --create-namespace \
-         -f values.yaml \
-         --set image.tag="<DATAKIT-IMAGE-TAG>"
-```
+同时挂载采集器配置和 Pipeline 时，将两项放入同一个 `dkconfig` 列表。要让前述日志采集器使用该脚本，在其 `[[inputs.logging]]` 配置中增加 `pipeline = "test.p"`。更多用法参见 [Pipeline 文档](../pipeline/index.md)。
 
 ## 升级 {#datakit-upgrade}
 
-<!-- markdownlint-disable MD046 -->
-???+ info
-
-    如果 *values.yaml* 丢失，可执行 `helm -n datakit get values datakit -o yaml > values.yaml` 获取。
-<!-- markdownlint-enable MD046 -->
+保留现有 *values.yaml*，查看目标 Chart 的默认配置并按需调整。若原文件丢失，可导出当前 release 的自定义值：
 
 ```shell
-helm upgrade datakit datakit \
-         --repo  https://pubrepo.<<<custom_key.brand_main_domain>>>/chartrepo/datakit \
-         -n datakit \
-         -f values.yaml
+helm get values datakit -n datakit -o yaml > values.yaml
 ```
 
-如需同时固定 chart 和镜像版本：
+指定目标 Chart 版本并升级：
 
 ```shell
+CHART_VERSION=2.14.1
 helm upgrade datakit datakit \
-         --repo  https://pubrepo.<<<custom_key.brand_main_domain>>>/chartrepo/datakit \
-         -n datakit \
-         -f values.yaml \
-         --version <CHART-VERSION> \
-         --set image.tag="<DATAKIT-IMAGE-TAG>"
+  --repo https://pubrepo.<<<custom_key.brand_main_domain>>>/chartrepo/datakit \
+  --version "$CHART_VERSION" \
+  -n datakit \
+  -f values.yaml
 ```
+
+如需保持 DataKit 镜像版本，在 *values.yaml* 中显式设置 `image.tag`。升级后按[检查运行状态](datakit-helm.md#helm-status)确认部署结果。
 
 ## 卸载 {#datakit-uninstall}
 
 ```shell
-helm uninstall datakit -n datakit 
+helm uninstall datakit -n datakit
 ```
 
-## GKE Autopilot {#gke-autopilot}
+卸载会删除该 release 管理的资源，包括由 Chart 创建的 DataWay Secret。仅被 Chart 引用、由外部独立管理的 Secret 不会随此 release 删除。
 
-GKE Autopilot 的 Partner DaemonSet 和 Cloud API Deployment 部署方式、Chart 选择及 Helm/YAML 安装步骤，统一参见 [GCP GKE Autopilot 部署](gcp-gke-autopilot.md)。
+## 特殊环境部署 {#special-environments}
+
+### GKE Autopilot {#gke-autopilot}
+
+在 Google Kubernetes Engine 的 Autopilot 集群中部署时，请参见 [GCP GKE Autopilot 部署](gcp-gke-autopilot.md)，按该文档选择采集方式、Chart 和权限配置。
+
+## 常用参数参考 {#config-reference}
+
+下表列出普通 DataKit Chart 的常用参数。完整配置和所选版本的默认值以 `helm show values` 的输出为准，见[查看默认配置](datakit-helm.md#dowbload-config)。
+
+| 参数                             | 默认值                         | 说明                                                       |
+| -------------------------------- | ------------------------------ | ---------------------------------------------------------- |
+| `datakit.dataway_url`            | 需填写实际地址                 | 完整 DataWay URL；引用已有 Secret 时不使用                 |
+| `datakit.dataway_secret_enabled` | `false`                        | 是否从 Secret 获取 `ENV_DATAWAY`                           |
+| `datakit.dataway_secret_create`  | `true`                         | Secret 模式下是否由 Chart 创建 Secret，Chart 2.14.1 起支持 |
+| `datakit.dataway_secret_name`    | `datakit-dataway-secret`       | Secret 名称                                                |
+| `datakit.dataway_secret_key`     | `ENV_DATAWAY`                  | Secret 中保存完整 DataWay URL 的键名                       |
+| `datakit.default_enabled_inputs` | 见所选版本的默认配置           | 启用的采集器列表，设置时替换整个列表                       |
+| `datakit.global_tags`            | 见所选版本的默认配置           | 全局标签，多个标签以英文逗号分隔                           |
+| `datakit.log_level`              | `info`                         | DataKit 日志级别                                           |
+| `datakit.http_listen`            | `0.0.0.0:9529`                 | DataKit HTTP 服务监听地址                                  |
+| `workload.kind`                  | `DaemonSet`                    | 工作负载类型，也支持 `Deployment`                          |
+| `workload.replicas`              | `1`                            | Deployment 的副本数                                        |
+| `image.tag`                      | 空，使用 Chart 的 `appVersion` | DataKit 镜像版本                                           |
+| `extraEnvs`                      | 无额外环境变量                 | 附加环境变量列表                                           |
+| `dkconfig`                       | `[]`                           | 采集器配置和 Pipeline 文件列表                             |
+| `resources`                      | 见所选版本的默认配置           | 容器 CPU 和内存的请求及限制                                |
+| `iploc.enable`                   | `false`                        | 是否安装 IP 地理位置库                                     |
+| `kubeStateMetricsEnabled`        | `false`                        | 是否部署附带的 `kube-state-metrics`                        |
+| `MetricsServerEnabled`           | `false`                        | 是否部署附带的 `metrics-server`                            |
+
+## 故障排查 {#faq}
+
+### DataWay Secret 配置 {#secure-dataway}
+
+Helm 的 Secret 配置见[配置 DataWay](datakit-helm.md#helm-dataway)。使用 Secret 后容器无法启动时，检查 Secret 是否与 Pod 位于同一 namespace，以及名称和键名是否与 values 一致。
+
+使用原生 Kubernetes YAML 安装时，请参见 [通过 Secret 配置 DataWay](datakit-daemonset-deploy.md#env-dataway-secret)。
+
+### 旧版本的 PodSecurityPolicy 问题 {#pod-security-policy}
+
+Kubernetes 1.25 已移除 `PodSecurityPolicy`。升级集群后，如果旧 Helm release 仍保存该资源，例如早期启用的 `kube-state-metrics` 依赖，后续升级可能出现：
+
+```text
+no matches for kind "PodSecurityPolicy" in version "policy/v1beta1"
+```
+
+#### 备份当前配置 {#get-values}
 
 ```shell
-helm repo add datakit-gke https://pubrepo.truewatch.com/chartrepo/truewatch
+helm get values datakit -n datakit -o yaml > values.yaml
+helm get manifest datakit -n datakit > release-manifest.yaml
 ```
 
-```shell
-helm install my-datakit datakit-gke/datakit-gke-autopilot \
-         -n datakit --create-namespace \
-         --set datakit.dataway_url="https://openway.<<<custom_key.brand_main_domain>>>?token=<YOUR-TOKEN>" \
-         --set serviceAccountAnnotations."iam\\.gke\\.io/gcp-service-account"="datakit-cloud-monitor@my-project.iam.gserviceaccount.com"
-```
+上述文件用于检查和恢复配置，不能替代完整的 Helm release 备份。它们可能包含凭证，请按敏感文件保管。
 
-## 配置文件参考 {#config-reference}
+#### 迁移旧 release 记录 {#delete-values}
 
-<!-- markdownlint-disable MD046 -->
-???- info "values.yaml"
+先选择兼容当前 Kubernetes 版本的 Chart，再按 [Helm 废弃 API 迁移说明](https://helm.sh/docs/topics/kubernetes_apis/#updating-api-versions-of-a-release-manifest){:target="_blank"}备份并迁移集群中保存的 release 记录。不要通过删除 `sh.helm.release.v1.*` Secret 来清空历史，这会使 Helm 丢失对原有 release 的管理信息。
 
-    ```yaml
-    # Default values for datakit.
-    # This is a YAML-formatted file.
-    # Declare variables to be passed into your templates.
+#### 迁移后升级 {#reinstall}
 
-    datakit:
-      # DataKit will send the indicator data to dataway. Please be sure to change the parameters
-      # @param dataway_url - string - optional - default: 'https://<<<custom_key.brand_main_domain>>>'
-      # The host of the DataKit intake server to send Agent data to, only set this option
-      dataway_url: https://openway.<<<custom_key.brand_main_domain>>>?token=tkn_xxxxxxxxxx
-
-      # @param global_tags - string - optional - default: 'host=__datakit_hostname,host_ip=__datakit_ip'
-      # It supports filling in global tags in the installation phase. The format example is: Project = ABC, owner = Zhang San (multiple tags are separated by English commas)
-      global_tags: host=__datakit_hostname,host_ip=__datakit_ip,cluster_name_k8s=government-prod
-
-      # @param default_enabled_inputs - string
-      # The default open collector list, format example: input1, input2, input3
-      default_enabled_inputs: cpu,disk,diskio,mem,swap,system,hostobject,net,host_processes,rum
-
-      # @param enabled_election - boolean
-      # When the election is enabled, it is enabled by default. If it needs to be enabled, you can give any non empty string value to the environment variable. (e.g. true / false)
-      enabled_election: true
-
-      # @param election_operator_url - string - optional - default: ""
-      # DataKit Operator URL used only for central election. Empty keeps the existing DataWay/Kodo provider.
-      election_operator_url: ""
-
-      # @param log - string
-      # Set logging verbosity, valid log levels are:
-      # info, debug, stdout, warn, error, critical, and off
-      log_level: info
-
-      # @param http_listen - string
-      # It supports specifying the network card bound to the DataKit HTTP service in the installation phase (default localhost)
-      http_listen: 0.0.0.0:9529
-
-    image:
-      # @param repository - string - required
-      # Define the repository to use:
-      #
-      repository:  pubrepo.<<<custom_key.brand_main_domain>>>/datakit/datakit
-
-      # @param tag - string - required
-      # Define the Cluster-Agent version to use.
-      #
-      tag: ""
-
-      # @param pullPolicy - string - optional
-      # The Kubernetes [imagePullPolicy][] value
-      #
-      pullPolicy: Always
-
-    # https://docs.<<<custom_key.brand_main_domain>>>/datakit/datakit-daemonset-deploy/
-
-    git_repos:
-      # use git management DataKit input
-      enable: false
-
-      # @param git_url - string - required
-      # You Can Set git@github.com:path/to/repository.git or http://username:password@github.com/path/to/repository.git.
-      # see https://docs.<<<custom_key.brand_main_domain>>>/best-practices/insight/datakit-daemonset/#git
-      git_url: "-"
-
-      # @param git_key_path - string - optional
-      # The Git Ssh Key Content,
-      # For details,
-      # -----BEGIN OPENSSH PRIVATE KEY--
-      # ---xxxxx---
-      #--END OPENSSH PRIVATE KEY-----
-      git_key_path: "-"
-
-      # @param git_key_pw - string - optional
-      # The ssh Key Password
-      git_key_pw: "-"
-
-      # @param git_url - string - required
-      # Specifies the branch to pull. If it is blank, it is the default. The default is the main branch specified remotely, usually the master.
-      git_branch: "master"
-
-      # @param git_url - string - required
-      # Timed pull interval. (e.g. 1m)
-      git_interval: "1m"
-      is_use_key: false
-
-    # If true, DataKit install ipdb.
-    # ref: https://docs.<<<custom_key.brand_main_domain>>>/datakit/datakit-tools-how-to/#install-ipdb
-    iploc:
-      enable: true
-      image:
-        # @param repository - string - required
-        # Define the repository to use:
-        #
-        repository: "pubrepo.<<<custom_key.brand_main_domain>>>/datakit/iploc"
-
-        # @param tag - string - required
-        # Define the Cluster-Agent version to use.
-        #
-        tag: "1.0"
-
-    # @param extraEnvs - array - optional
-    # extra env Add env for customization
-    # more, see: https://docs.<<<custom_key.brand_main_domain>>>/datakit/datakit-daemonset-deploy/#using-k8-env
-    # You can add more than one parameter
-    extraEnvs:
-     - name: ENV_NAMESPACE
-       value: government-prod
-     - name: ENV_GLOBAL_ELECTION_TAGS
-       value: cluster_name_k8s=government-prod
-     # - name: ENV_NAMESPACE # electoral
-     #   value: k8s
-     # - name: "NODE_OPTIONS"
-     #   value: "--max-old-space-size=1800"
-
-
-    resources:
-      requests:
-        cpu: "200m"
-        memory: "128Mi" 
-      limits:
-        cpu: "2000m"
-        memory: "4Gi"
-
-    # @param nameOverride - string - optional
-    # Override name of app.
-    #
-    nameOverride: ""
-
-    # @param fullnameOverride - string - optional
-    # Override name of app.
-    #
-    fullnameOverride: ""
-
-    podAnnotations:
-      datakit/logs: |
-        [{"disable": true}]
-
-    # @param tolerations - array - optional
-    # Allow the DaemonSet to schedule on tainted nodes (requires Kubernetes >= 1.6)
-    #
-    tolerations:
-      - operator: Exists
-
-    service:
-      type: ClusterIP
-      port: 9529
-
-    # @param dkconfig - array - optional
-    # Configure DataKit custom input
-    #
-    dkconfig: 
-     - path: "/usr/local/datakit/conf.d/logging.conf"
-       name: logging.conf
-       value: |-
-         [[inputs.logging]]
-           logfiles = [
-             "/var/log/syslog",
-             "/var/log/message",
-           ]
-           ignore = [""]
-           source = ""
-           service = ""
-           pipeline = ""
-           ignore_status = []
-           character_encoding = ""
-           auto_multiline_detection = true
-           auto_multiline_extra_patterns = []
-           remove_ansi_escape_codes = true
-           blocking_mode = true
-           ignore_dead_log = "1h"
-           [inputs.logging.tags]
-     - path: "/usr/local/datakit/pipeline/test.p"
-       name: test.p
-       value: |-
-         # access log
-         grok(_,"%{GREEDYDATA:ip_or_host} - - \\[%{HTTPDATE:time}\\] \"%{DATA:http_method} %{GREEDYDATA:http_url} HTTP/%{NUMBER:http_version}\" %{NUMBER:http_code} ")
-         grok(_,"%{GREEDYDATA:ip_or_host} - - \\[%{HTTPDATE:time}\\] \"-\" %{NUMBER:http_code} ")
-         default_time(time)
-         cast(http_code,"int")
-
-         # error log
-         grok(_,"\\[%{HTTPDERROR_DATE:time}\\] \\[%{GREEDYDATA:type}:%{GREEDYDATA:status}\\] \\[pid %{GREEDYDATA:pid}:tid %{GREEDYDATA:tid}\\] ")
-         grok(_,"\\[%{HTTPDERROR_DATE:time}\\] \\[%{GREEDYDATA:type}:%{GREEDYDATA:status}\\] \\[pid %{INT:pid}\\] ")
-
-    # If true, deploys the kube-state-metrics deployment.
-    # ref: https://github.com/kubernetes/charts/tree/master/stable/kube-state-metrics
-    kubeStateMetricsEnabled: true
-
-    # If true, deploys the metrics-server deployment.
-    # ref: https://github.com/kubernetes-sigs/metrics-server/tree/master/charts/metrics-server
-    MetricsServerEnabled: false
-    ```
-<!-- markdownlint-enable MD046 -->
-
-## FAQ {#faq}
-
-### 使用 Kubernetes Secret 保护 Dataway Token {#secure-dataway}
-
-DataKit 支持两种方式来保护 `dataway_token` 在 Kubernetes 配置中的安全。
-
-- 使用 Helm 安装 DataKit 时，可以通过配置 Secret 来隐藏 `dataway_token`：
-
-    **使用 Helm 命令安装，启用 Secret 模式**
-
-    ```bash
-    helm install datakit charts/datakit \
-      --set datakit.dataway_url="https://openway.example.com?token=tkn_xxxxxxxxxxxx" \
-      --set datakit.dataway_secret_enabled=true
-    ```
-
-    这种方式下：
-    - Helm 会自动创建一个 Kubernetes Secret 存储加密后的 `dataway_url`
-    - Pod 中的 `ENV_DATAWAY` 环境变量从 Secret 引用
-
-- 使用原生 YAML 文件安装时，需要手动创建 Secret 并修改环境变量引用：
-
-    1. **创建 Secret**
-        创建一个包含 ENV_DATAWAY 的 Secret：
-
-        ```yaml
-        apiVersion: v1
-        kind: Secret
-        metadata:
-          name: datakit-dataway-secret
-          namespace: datakit
-        type: Opaque
-        data:
-          ENV_DATAWAY: <base64-encoded-dataway-url>
-        ```
-
-        使用 base64 编码你的 `dataway_url`：
-
-        ```bash
-        echo -n "https://openway.example.com?token=tkn_xxxxxxxxxxxx" | base64
-        ```
-
-    2. **修改环境变量引用**
-        在 `datakit.template.yaml` 或 `datakit-deployment.template.yaml` 中，将 `ENV_DATAWAY` 的环境变量定义从：
-
-        ```yaml
-        - name: ENV_DATAWAY
-          value: "https://openway.example.com?token=tkn_xxxxxxxxxxxx"
-        ```
-
-        改为：
-
-        ```yaml
-        - name: ENV_DATAWAY
-          valueFrom:
-            secretKeyRef:
-              name: datakit-dataway-secret
-              key: ENV_DATAWAY
-        ```
-
-    3. **应用配置**
-
-       ```bash
-       kubectl apply -f datakit.yaml
-       ```
-
-### PodSecurityPolicy 问题 {#pod-security-policy}
-
-`PodSecurityPolicy` 已在 [Kubernetes`1.21`](https://kubernetes.io/blog/2021/04/06/podsecuritypolicy-deprecation-past-present-and-future/){:target="_blank"} 中弃用，并且已在 Kubernetes`1.25` 中移除。
-如果强行升级集群版本，Helm 部署 `kube-state-metrics` 会报错：
-
-```shell
-Error: UPGRADE FAILED: current release manifest 
-contains removed kubernetes api(s) for this kubernetes
-version and it is therefore unable to build the
-kubernetes objects for performing the diff. error from
-kubernetes: unable to recognize "": no matches for kind
-"PodSecurityPolicy" in version "policy/v1beta1"
-```
-
-#### 备份 Helm values {#get-values}
-
-```shell
-helm get values -n datakit datakit -o yaml > values.yaml
-```
-
-#### 清空 Helm 信息 {#delete-values}
-
-删除 DataKit namespace 的 secrets Helm 信息。
-
-- 获取 secrets
-
-  ```shell
-  $ kubectl get secrets -n datakit
-  NAME                            TYPE                 DATA   AGE
-  sh.helm.release.v1.datakit.v1   helm.sh/release.v1   1      4h17m
-  sh.helm.release.v1.datakit.v2   helm.sh/release.v1   1      4h17m
-  sh.helm.release.v1.datakit.v3   helm.sh/release.v1   1      4h16m
-  ```
-
-- 删除带有 `sh.helm.release.v1.datakit` 的 secrets
-
-  ```shell
-  kubectl delete  secrets sh.helm.release.v1.datakit.v1 sh.helm.release.v1.datakit.v2 sh.helm.release.v1.datakit.v3   -n datakit
-  ```
-
-#### 重新升级或安装 {#reinstall}
-
-```shell
-helm upgrade -i -n datakit datakit  --repo  https://pubrepo.<<<custom_key.brand_main_domain>>>/chartrepo/datakit  -f values.yaml
-```
+完成迁移后，使用前述[升级命令](datakit-helm.md#datakit-upgrade)部署兼容版本。后续升级 Kubernetes 前，应先检查并更新仍使用废弃 API 的 Chart 和已部署的 release。

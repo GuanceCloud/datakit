@@ -27,17 +27,21 @@ gkeAutopilotPartner:
 datakit:
   ## Datakit will send the indicator data to dataway. Please be sure to change the parameters
   ## @param dataway_url - string - optional
-  ## The host of the DataKit intake server to send Agent data to, only set this option
+  ## Full DataWay URL, including the token. Unused when referencing an external Secret.
   dataway_url: https://openway.{{.BrandDomain}}?token=<YOUR-Token>
   ## @param dataway_secret_enabled - boolean - optional - default: false
-  ## Whether to create a Kubernetes Secret to store ENV_DATAWAY value
+  ## Whether to read ENV_DATAWAY from a Kubernetes Secret instead of a literal value.
   dataway_secret_enabled: false
+  ## @param dataway_secret_create - boolean - optional - default: true
+  ## Create the Secret from dataway_url when dataway_secret_enabled is true.
+  ## Set false to reference an externally managed Secret (Helm chart 2.14.1+).
+  dataway_secret_create: true
   ## @param dataway_secret_name - string - optional
   ## Name of the Kubernetes Secret containing ENV_DATAWAY value.
-  ## If dataway_secret_enabled is true, a Secret will be created with this name.
+  ## The Secret must be in the same namespace as the DataKit Pod.
   dataway_secret_name: "datakit-dataway-secret"
   ## @param dataway_secret_key - string - optional
-  ## Key in the Kubernetes Secret containing ENV_DATAWAY value
+  ## Key containing the full DataWay URL. Its value is injected as ENV_DATAWAY.
   dataway_secret_key: "ENV_DATAWAY"
   ## @param global_tags - string - optional - default: 'host=__datakit_hostname,host_ip=__datakit_ip'
   ## It supports filling in global tags in the installation phase. The format example is: Project = ABC, owner = Zhang San (multiple tags are separated by English commas)

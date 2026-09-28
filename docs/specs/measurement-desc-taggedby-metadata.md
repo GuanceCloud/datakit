@@ -1,10 +1,9 @@
 # 设计：补全 Measurement 描述和 FieldInfo Taggedby
 
-由 /office-hours 于 2026-05-13 生成
+日期：2026-05-13
 分支：units.desc
 仓库：datakit
 状态：完成
-模式：Builder
 
 ## 问题说明
 
@@ -12,7 +11,7 @@
 
 同时，部分 `MeasurementInfo` 只有 `Name`、`Cat`、`Fields`、`Tags`，缺少 measurement 级别的 `Desc` / `DescZh`。这些字段应该根据指标集整体语义补齐，让文档读者先理解这个指标集覆盖什么对象、从哪里采集、按什么维度上报。
 
-这次目标只限元数据文档更新：补 `FieldInfo.Taggedby`，并补 `MeasurementInfo.Desc` / `MeasurementInfo.DescZh`。不要为这轮文档更新新增 measurement-refine 测试。
+范围限于补充 `FieldInfo.Taggedby` 和 `MeasurementInfo.Desc` / `MeasurementInfo.DescZh`，不修改上报数据，也不新增 measurement-refine 测试。
 
 ## 现有模式
 
@@ -33,7 +32,7 @@ Kafka、Redis、JVM、PostgreSQL、MySQL、Oracle 和 SQL Server 已经有比较
 ## 前提
 
 1. `Taggedby` 应该来自实际上报 point 的 tag，而不是从字段名推断。
-2. `MeasurementInfo.Desc` / `DescZh` 应该描述指标集整体语义，不重复字段列表，也不写实现细节噪声。
+2. `MeasurementInfo.Desc` / `DescZh` 描述指标集的采集对象、来源和维度，不重复字段列表。
 3. `Taggedby` 跟 SQL `GROUP BY` 没有直接绑定关系，核心是构建 point 时实际使用了哪些 tag key。
 4. 如果 tag key 是采集器主动加到 point 上的字段维度，就应该进入对应字段的 `Taggedby`；global host tag、global election tag 和用户额外配置的全局 tag 不进入 `Taggedby`。
 5. 追踪 point tag 时不能只看 `AddTag`。还要检查 `point.KVs`、`point.NewTags(...)`、`append(point.NewTags(tags), ...)`、helper 返回的 tag map，以及 `vendor/github.com/GuanceCloud/cliutils/point/` 支持的其他构建路径。
@@ -72,7 +71,7 @@ Kafka、Redis、JVM、PostgreSQL、MySQL、Oracle 和 SQL Server 已经有比较
 - SQL alias、字段重命名和 point 转换容易导致文档错误。
 - 模板化 `Desc` / `DescZh` 容易变成泛泛描述，不能体现指标集语义。
 - 动态/custom query 采集器很难安全 patch。
-- 很容易给对用户没有帮助的字段加上噪声 `Taggedby`。
+- 可能给字段添加与实际上报维度无关的 `Taggedby`。
 复用：
 - 之前 metadata audit 中的临时 AST 扫描模式。
 
@@ -103,14 +102,14 @@ Kafka、Redis、JVM、PostgreSQL、MySQL、Oracle 和 SQL Server 已经有比较
 3. `dameng`：point 构建会添加 `tablespace_name`、`pool_name`、`sess_id`、`database`、`host` 等 tag；只在字段确实被这些 tag 限定范围时添加 `Taggedby`，同时补对应指标集的中英文描述。
 4. 然后针对剩余没有 `Taggedby`、但上报 point 含有非通用 tag 的 `FieldInfo` 做定向扫描。
 
-不要从全仓库机械 patch 开始。那样会生成看起来正确、实际细节错误的文档；这种细微错误的文档比缺文档更糟。
+自动扫描只用于发现候选项；每项修改都需核对 point 构建路径。
 
 ## 成功标准
 
 - 按分组或资源上报的字段有 `Taggedby`，并列出限定该字段范围的 tag。
 - 缺少 measurement 级别说明的指标集补齐 `Desc` 和 `DescZh`。
 - `Desc` / `DescZh` 能说明指标集语义，例如对象类型、采集来源、主要指标范围或上报维度。
-- 没有无关 metadata churn。
+- 不修改本次范围之外的元数据。
 - 不新增 measurement-refine 测试。
 - 每批都通过 `gofmt`、`git diff --check` 和相关的 `go test ./internal/plugins/inputs/<collector> -run '^$' -count=1`。
 - 如果这成为另一轮可跟踪 audit pass，则更新 matrix 或进度文档。
@@ -123,10 +122,5 @@ Kafka、Redis、JVM、PostgreSQL、MySQL、Oracle 和 SQL Server 已经有比较
 
 ## 下一步
 
-1. 后续只在新增采集器或新增 measurement 时继续执行相同口径：先 source trace，再补 `Desc` / `DescZh`，字段级 `Taggedby` 只按实际 point tag 归属添加。
-2. 如果未来需要继续 type/unit/field desc 清理，应另开 audit pass，不与本轮 measurement 级描述补齐混在一起。
-
-## 观察
-
-- 这个请求的边界是对的：以既有上报 point 作为事实来源，而不是以文档反推。
-- 这次新增的 `Desc` / `DescZh` 是 measurement 级别语义描述，不是再做一轮广义字段 type/unit/desc 清理。这样可以补齐文档入口信息，同时避免任务重新膨胀成全仓库级别的泥潭。
+1. 新增采集器或 measurement 时，先核对 point 构建路径，再补充 `Desc` / `DescZh` 和字段所属的 `Taggedby`。
+2. 字段类型、单位和字段描述的后续清理单独跟踪。

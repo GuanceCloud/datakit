@@ -4,8 +4,9 @@
 # This product includes software developed at Guance Cloud (https://www.guance.com/).
 # Copyright 2021-present Guance, Inc.
 
-"""Check the published chart's Partner profile locally (Helm 3 and PyYAML)."""
+"""Check DataWay Secret modes and the Partner profile locally (Helm 3 and PyYAML)."""
 
+import base64
 from pathlib import Path
 import re
 import shutil
@@ -149,6 +150,92 @@ def check_tolerations(chart, work):
             assert pod_spec.get("tolerations", []) == tolerations, (profile, name)
 
 
+def check_external_dataway_secret(chart):
+    for kind, args in [
+        ("DaemonSet", []),
+        ("Deployment", ["--set", "workload.kind=Deployment"]),
+        ("Deployment", ["-f", chart / "values-gke-autopilot.yaml"]),
+        ("DaemonSet", ["-f", chart / PRESET]),
+    ]:
+        docs = render(chart, *args,
+                      "--set", "datakit.dataway_secret_enabled=true",
+                      "--set", "datakit.dataway_secret_create=false",
+                      "--set-string", "datakit.dataway_url=",
+                      "--set", "datakit.dataway_secret_name=external-dataway",
+                      "--set", "datakit.dataway_secret_key=url")
+        assert not any(doc["kind"] == "Secret" for doc in docs), "External Secret must not be rendered"
+        env = resource(docs, kind)["spec"]["template"]["spec"]["containers"][0]["env"]
+        dataway = [entry for entry in env if entry["name"] == "ENV_DATAWAY"]
+        assert len(dataway) == 1, "Expected a single ENV_DATAWAY"
+        assert "value" not in dataway[0], "External Secret must not fall back to a literal URL"
+        ref = dataway[0]["valueFrom"]["secretKeyRef"]
+        assert ref["name"] == "external-dataway" and ref["key"] == "url"
+        assert ref.get("optional", False) is False, "Missing Secret or key must prevent startup"
+        # Even a populated URL must be unused in external mode.
+        unused_url = "https://example.invalid/unused-dataway"
+        docs = render(chart, *args,
+                      "--set", "datakit.dataway_secret_enabled=true",
+                      "--set", "datakit.dataway_secret_create=false",
+                      "--set-string", f"datakit.dataway_url={unused_url}")
+        output = yaml.safe_dump_all(docs)
+        assert unused_url not in output
+        assert base64.b64encode(unused_url.encode()).decode() not in output
+        assert not any(doc["kind"] == "Secret" for doc in docs)
+
+
+def check_dataway_secret_compatibility(chart):
+    url = "https://example.invalid/chart-managed-dataway"
+    for kind in ("DaemonSet", "Deployment"):
+        # null removes the new default, exercising values from older releases.
+        for enabled, create in [
+            (False, None), (False, True), (False, False), (False, "null"),
+            (True, None), (True, True), (True, "null"),
+        ]:
+            args = ["--set", f"workload.kind={kind}",
+                    "--set", f"datakit.dataway_secret_enabled={str(enabled).lower()}",
+                    "--set-string", f"datakit.dataway_url={url}",
+                    "--set", "datakit.dataway_secret_name=managed-dataway",
+                    "--set", "datakit.dataway_secret_key=url"]
+            if create is not None:
+                args += ["--set", f"datakit.dataway_secret_create={str(create).lower()}"]
+            docs = render(chart, *args)
+            env = resource(docs, kind)["spec"]["template"]["spec"]["containers"][0]["env"]
+            dataway = [entry for entry in env if entry["name"] == "ENV_DATAWAY"]
+            assert len(dataway) == 1
+            if enabled:
+                secret = resource(docs, "Secret")
+                assert secret["metadata"]["name"] == "managed-dataway"
+                assert secret["metadata"]["namespace"] == "datakit"
+                assert base64.b64decode(secret["data"]["url"]).decode() == url
+                assert dataway[0]["valueFrom"]["secretKeyRef"] == {"name": "managed-dataway", "key": "url"}
+            else:
+                assert not any(doc["kind"] == "Secret" for doc in docs)
+                assert dataway == [{"name": "ENV_DATAWAY", "value": url}]
+
+
+def check_dataway_secret_validation(chart, work):
+    for kind in ("DaemonSet", "Deployment"):
+        for create in ("true", "false"):
+            for field in ("dataway_secret_name", "dataway_secret_key"):
+                helm("template", "datakit", chart,
+                     "--set", f"workload.kind={kind}",
+                     "--set", "datakit.dataway_secret_enabled=true",
+                     "--set", f"datakit.dataway_secret_create={create}",
+                     "--set-string", f"datakit.{field}=",
+                     error=f"datakit.{field} is required")
+        for entry in [
+            {"name": "ENV_DATAWAY", "value": "https://example.invalid/duplicate"},
+            {"name": "ENV_DATAWAY", "valueFrom": {"secretKeyRef": {"name": "other", "key": "url"}}},
+        ]:
+            values = work / "duplicate-dataway.yaml"
+            values.write_text(yaml.safe_dump({"extraEnvs": [entry]}))
+            helm("template", "datakit", chart, "-f", values,
+                 "--set", f"workload.kind={kind}",
+                 "--set", "datakit.dataway_secret_enabled=true",
+                 "--set", "datakit.dataway_secret_create=false",
+                 error="extraEnvs must not define ENV_DATAWAY when using an external DataWay Secret")
+
+
 def main():
     version = yaml.safe_load((ROOT / "gitlab-ci.yml").read_text())["variables"]["CI_VERSION"]
     with tempfile.TemporaryDirectory(prefix="datakit-partner-chart-") as work:
@@ -160,6 +247,9 @@ def main():
         helm("lint", chart)
         helm("lint", chart, *preset)
         check_tolerations(chart, work)
+        check_external_dataway_secret(chart)
+        check_dataway_secret_compatibility(chart)
+        check_dataway_secret_validation(chart, work)
         regular = resource(render(chart), "DaemonSet")["spec"]["template"]["spec"]
         assert regular["hostNetwork"] is True
         assert regular["containers"][0]["securityContext"]["privileged"] is True
@@ -217,8 +307,21 @@ def main():
         packaged_docs = render(packaged_chart, "-f", packaged_chart / PRESET)
         assert packaged_docs == docs, "Customer YAML rendered from the package must match local output"
         check_partner(packaged_docs, version)
+        check_external_dataway_secret(packaged_chart)
+        # A Chart-only release must continue to use the existing DataKit image.
+        helm("package", chart, "--version", "2.14.1", "--app-version", "2.14.0", "--destination", work)
+        docs = render(work / "datakit-2.14.1.tgz",
+                      "--set", "datakit.dataway_secret_enabled=true",
+                      "--set", "datakit.dataway_secret_create=false",
+                      "--set-string", "datakit.dataway_url=")
+        assert not any(doc["kind"] == "Secret" for doc in docs)
+        workload = resource(docs, "DaemonSet")
+        assert workload["metadata"]["labels"]["helm.sh/chart"] == "datakit-2.14.1"
+        assert workload["spec"]["template"]["spec"]["containers"][0]["image"] == \
+            "pubrepo.truewatch.com/truewatch/datakit:2.14.0"
     print(f"PASS: chart lint, regular/Cloud API modes, Partner V2, CI_VERSION={version}, "
-          "tolerations (15 cases), next release image, ENV references, Secret rollout, invalid settings, package and YAML")
+          "tolerations (15 cases), next release image, ENV references, Secret rollout, "
+          "external/managed/literal DataWay modes, invalid settings, package and YAML, Chart-only release")
 
 
 if __name__ == "__main__":

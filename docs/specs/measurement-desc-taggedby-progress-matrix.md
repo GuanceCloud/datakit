@@ -5,7 +5,7 @@ Spec: [measurement-desc-taggedby-metadata.md](measurement-desc-taggedby-metadata
 
 This matrix tracks execution progress for filling `MeasurementInfo.Desc` / `DescZh` and `FieldInfo.Taggedby` metadata from source-traced point construction across all input collectors under `internal/plugins/inputs`.
 
-> review: 这些指标的各种信息（单位/类型/指标说明等）主要是外部 AI 来读取，AI 会根据你提供的这些指标信息，做进一步的指标处理，比如构建 dashboard/故障分析/根因定位/疑难解答等，务必保证指标的各种信息准确和权威，不要胡乱编造。
+Metric descriptions and field tags support dashboard creation and diagnostics. Verify them against the collector implementation and upstream documentation.
 
 ## Status Key
 

@@ -1,6 +1,6 @@
 ---
 title     : 'Socket Logging'
-summary   : 'Accept Java/Go/Python logging framework remotely'
+summary   : 'Send Java, Go, and Python application logs to DataKit over a socket'
 tags:
   - 'LOG'
 __int_icon      : 'icon/socket'
@@ -12,7 +12,7 @@ monitor   :
     path  : '-'
 ---
 
-This article focuses on how the Java Go Python logging framework configures socket output to the DataKit socket log collector.
+This document explains how to configure Java, Go, and Python logging frameworks to send logs to DataKit over a socket.
 
 > File collection and socket are mutually exclusive. Please close file collection before opening socket. Please configure `logging.conf` [specific configuration instructions](logging.md).  
 
@@ -126,12 +126,7 @@ log4j.appender.server.ReconnectionDelay=10000
 
 ### Logback {#logback}
 
-`SocketAppender` in Logback cannot send plain text to socket [doc](https://logback.qos.ch/manual/appenders.html#SocketAppender){:target="_blank"}
-
-> The problem is that the `SocketAppender` sends serialized Java objects instead of plain text. You can use log4j for input, but I do not recommend replacing the logging component. Rather, I rewrite an `Appender` that sends log data as plain text, and you use it with JSON formatting.
-
-
-<!-- TODO: Alternative plan: [Logback Logstash](../best-practices/cloud-native/k8s-logback-socket.md#spring-boot){:target="_blank"} -->
+Logback's [`SocketAppender`](https://logback.qos.ch/manual/appenders.html#SocketAppender){:target="_blank"} sends serialized Java objects, while DataKit's socket log collector accepts plain text. Configure an appender that outputs plain text or JSON text; see [Logback Logstash configuration](../best-practices/cloud-native/k8s-logback-socket.md#spring-boot){:target="_blank"}.
 
 ## Golang {#golang}
 
@@ -242,5 +237,3 @@ if __name__ == '__main__':
     logger.critical(u"critical")
     
 ```
-
-TODO: The log framework of other languages will be supplemented later to use socket to send logs to DataKit.

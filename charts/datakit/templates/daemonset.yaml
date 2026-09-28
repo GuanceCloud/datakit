@@ -94,8 +94,8 @@ spec:
             - name: ENV_DATAWAY
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.datakit.dataway_secret_name | quote }}
-                  key: {{ .Values.datakit.dataway_secret_key | quote }}
+                  name: {{ required "datakit.dataway_secret_name is required when dataway_secret_enabled=true" .Values.datakit.dataway_secret_name | quote }}
+                  key: {{ required "datakit.dataway_secret_key is required when dataway_secret_enabled=true" .Values.datakit.dataway_secret_key | quote }}
             {{- else }}
             - name: ENV_DATAWAY
               value: {{ .Values.datakit.dataway_url }}
@@ -170,6 +170,9 @@ spec:
             {{- end }}
             {{- end }}
             {{- range . }}
+            {{- if and $.Values.datakit.dataway_secret_enabled (eq $.Values.datakit.dataway_secret_create false) (eq .name "ENV_DATAWAY") }}
+            {{- fail "extraEnvs must not define ENV_DATAWAY when using an external DataWay Secret" }}
+            {{- end }}
             - name: {{ .name }}
             {{- if and $isAutopilotPartner (hasKey . "valueFrom") }}
               valueFrom:

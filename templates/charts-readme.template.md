@@ -26,6 +26,33 @@ helm install datakit datakit/datakit -n datakit --set datakit.dataway_url="https
 
 The command deploys DataKit on the Kubernetes cluster with the default configuration.
 
+### Use an Externally Managed Secret
+
+Starting with Helm Chart **2.14.1**, DataKit can reference an existing Kubernetes
+Secret managed outside the Chart. Configure its name and key in Helm values
+without including credentials:
+
+```yaml
+datakit:
+  dataway_url: ""
+  dataway_secret_enabled: true
+  dataway_secret_create: false
+  dataway_secret_name: datakit-dataway
+  dataway_secret_key: url
+```
+
+The Secret must be in the DataKit Pod's namespace. Its `url` key must contain the
+complete DataWay URL, including the token. The value is injected as `ENV_DATAWAY`
+for both DaemonSet and Deployment workloads; a DataKit image upgrade is not required.
+The Chart does not create or read this Secret and ignores `dataway_url` in this mode.
+Do not also define `ENV_DATAWAY` in `extraEnvs`.
+
+A missing Secret or key prevents container startup. After updating the Secret,
+restart the workload to load the new value. When migrating from a Chart-managed
+Secret, prepare an external Secret with a new name before switching the reference.
+See the [Helm deployment guide](https://docs.{{.BrandDomain}}/datakit/datakit-helm/#external-dataway-secret)
+for details.
+
 ### Manage Collector Configuration with Git
 
 Using a Git password:
@@ -78,7 +105,11 @@ helm uninstall datakit -n datakit
 | `image.repository`               | The DataKit Docker image                                                                                                                                                           | `pubrepo.{{.BrandChartRepo}}`                                             | `true`               |
 | `image.pullPolicy`               | The Kubernetes [imagePullPolicy][] value                                                                                                                                           | `IfNotPresent`                                                            |                      |
 | `image.tag`                      | The DataKit Docker image tag                                                                                                                                                       | `""`                                                                      |                      |
-| `datakit.dataway_url`            | The DataWay url, contain`TOKEN`                                                                                                                                                    | `https://openway.{{.BrandDomain}}?token=<YOUR-TOKEN>`                     | `true`               |
+| `datakit.dataway_url`            | Complete DataWay URL, including the token; unused when referencing an external Secret | `https://openway.{{.BrandDomain}}?token=<YOUR-TOKEN>` | Unless using an external Secret |
+| `datakit.dataway_secret_enabled` | Read `ENV_DATAWAY` from a Secret | `false` | |
+| `datakit.dataway_secret_create`  | Create the Secret from `dataway_url`; set `false` to reference an external Secret. Only applies when `dataway_secret_enabled=true` | `true` | |
+| `datakit.dataway_secret_name`    | Secret name in the DataKit Pod's namespace | `datakit-dataway-secret` | When Secret mode is enabled |
+| `datakit.dataway_secret_key`     | Secret key containing the complete DataWay URL | `ENV_DATAWAY` | When Secret mode is enabled |
 | `datakit.global_tags`            | It supports filling in global tags in the installation phase. The format example is: `project=abc,owner=def` (multiple tags are separated by commas)                               | `host=__datakit_hostname,host_ip=__datakit_ip`                            |                      |
 | `datakit.default_enabled_inputs` | The default open collector list, format example: input1, input2, input3                                                                                                            | `cpu,disk,diskio,mem,swap,system,hostobject,net,host_processes,container` |                      |
 | `datakit.enabled_election`       | When the election is enabled, it is not enabled by default. If it needs to be enabled, you can give any non empty string value to the environment variable. (e.g. true / false)    | `enable`                                                                  |                      |

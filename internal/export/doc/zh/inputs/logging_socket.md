@@ -1,6 +1,6 @@
 ---
 title     : 'Socket Logging'
-summary   : '主要用于 Java/Go/Python 日志框架如何配置 Socket，将日志发送给 DataKit 日志采集器中。'
+summary   : '通过 Socket 将 Java、Go、Python 应用日志发送到 DataKit'
 tags:
   - '日志'
 __int_icon      : 'icon/socket'
@@ -12,7 +12,7 @@ monitor   :
     path  : '-'
 ---
 
-本篇主要介绍 Java/Go/Python 日志框架如何配置 Socket，将日志发送给 DataKit 日志采集器中。
+本文说明 Java、Go、Python 日志框架向 DataKit 发送 Socket 日志的配置方法。
 
 > 文件采集和 Socket 采集是互斥的，开启 Socket 采集之前，请先关闭文件采集，参见[日志采集配置](logging.md)  
 
@@ -128,11 +128,7 @@ log4j.appender.server.ReconnectionDelay=10000
 
 #### Logback {#logback}
 
-Logback 中的 `SocketAppender` [无法将纯文本发送到 Socket 上](https://logback.qos.ch/manual/appenders.html#SocketAppender){:target="_blank"}。
-
-> 问题是 `SocketAppender` 发送序列化 Java 对象而不是纯文本。您可以使用 `log4j` 输入，但并不建议更换日志组件，而是重写一个将日志数据发送为纯文本的 `Appender`，并且您将其与 JSON 格式化一起使用。
-
-替代方案： [Logback Logstash 插件最佳实践](../best-practices/cloud-native/k8s-logback-socket.md#spring-boot){:target="_blank"}
+Logback 的 [`SocketAppender`](https://logback.qos.ch/manual/appenders.html#SocketAppender){:target="_blank"} 发送序列化 Java 对象，DataKit 的 Socket 日志采集器接收纯文本。使用 Logback 时，需配置输出纯文本或 JSON 文本的 Appender，参见 [Logback Logstash 插件配置](../best-practices/cloud-native/k8s-logback-socket.md#spring-boot){:target="_blank"}。
 
 
 ### Golang {#golang}
@@ -241,5 +237,3 @@ if __name__ == '__main__':
     logger.critical(u"critical")
     
 ```
-
-TODO: 后续会慢慢补充其他语言的日志框架去使用 socket 将日志发送到 DataKit 上。

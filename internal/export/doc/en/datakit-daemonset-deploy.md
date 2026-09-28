@@ -423,6 +423,41 @@ The placeholder is resolved only when DataKit starts. Restart DataKit after the 
 {{ CodeBlock .NonInputENVSample.envDataway 0}}
 <!-- markdownlint-enable MD046 -->
 
+#### Use a Secret for DataWay {#env-dataway-secret}
+
+When installing with Kubernetes YAML, the container can obtain `ENV_DATAWAY` from a Secret in the same namespace. For Helm installations, see [Helm DataWay configuration](datakit-helm.md#helm-dataway).
+
+First ensure that the DataKit namespace exists. If you have not prepared a Secret, save the following as *dataway-secret.yaml*, replace the namespace, URL, and token, and create it. `stringData` accepts the original string without manual Base64 encoding. This file contains credentials and must be stored securely.
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: datakit-dataway
+  namespace: datakit
+type: Opaque
+stringData:
+  url: "https://openway.<<<custom_key.brand_main_domain>>>?token=<YOUR-TOKEN>"
+```
+
+```shell
+kubectl apply -f dataway-secret.yaml
+```
+
+In the downloaded *datakit.yaml*, replace the DataKit container's existing `ENV_DATAWAY` entry with the following reference, keeping the other environment variables:
+
+```yaml
+- name: ENV_DATAWAY
+  valueFrom:
+    secretKeyRef:
+      name: datakit-dataway
+      key: url
+```
+
+If another system already manages the Secret, reference its name and key directly. The key can have any name, but its value must be the complete DataWay URL, including the token. If the Secret or key is missing, the container waits until it is available before starting.
+
+Apply the changes with `kubectl apply -f datakit.yaml`. After subsequent Secret updates, restart the corresponding workload to update environment variables in its containers.
+
 ### Logging {#env-log}
 
 <!-- markdownlint-disable MD046 -->
