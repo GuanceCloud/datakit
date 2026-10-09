@@ -33,8 +33,9 @@ func buildInstaller(outdir, goos, goarch string) error {
 		}
 	}
 
-	ldflags := fmt.Sprintf("-w -s -X main.DataKitBaseURL=%s -X main.DataKitVersion=%s -X main.BrandURL=%s",
-		DownloadCDN, ReleaseVersion, brand(Brand).staticURL())
+	ldflags := fmt.Sprintf("-w -s -X main.DataKitBaseURL=%s -X main.DataKitVersion=%s -X main.BrandURL=%s "+
+		"-X main.BrandDomain=%s",
+		DownloadCDN, ReleaseVersion, brand(Brand).staticURL(), brand(Brand).domain())
 
 	l.Infof("set ldflags on installer: %q", ldflags)
 	cmdArgs = append(cmdArgs, []string{

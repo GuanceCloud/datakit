@@ -8,6 +8,7 @@ package ddtrace
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/GuanceCloud/cliutils/point"
 	"github.com/prometheus/client_golang/prometheus"
@@ -133,6 +134,7 @@ func traceMetric(trace DDTrace, sourceLabels []string, values []string) {
 		isHTTP := false
 		isError := false
 		values = values[:0]
+		durationUS := float64(span.Duration) / float64(time.Microsecond)
 		// other tag from meta
 		for _, label := range sourceLabels {
 			switch label {
@@ -181,13 +183,13 @@ func traceMetric(trace DDTrace, sourceLabels []string, values []string) {
 			}
 			traceApdex.WithLabelValues(
 				span.Service, span.Meta["env"], span.Meta["version"], span.Resource, inputName,
-			).Observe(float64(span.Duration))
+			).Observe(durationUS)
 		}
 
 		if isError {
 			traceErrors.WithLabelValues(values...).Inc()
 		}
-		traceLatency.WithLabelValues(values...).Observe(float64(span.Duration))
+		traceLatency.WithLabelValues(values...).Observe(durationUS)
 
 		traceHits.WithLabelValues(values...).Inc()
 	}

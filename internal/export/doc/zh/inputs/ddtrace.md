@@ -144,6 +144,12 @@ DataKit 的 `ddtrace` 采集器是一个 **DataDog Trace 协议接收端**：应
 
 DataKit 自身指标 `datakit_input_ddtrace_sampling_priority_trace_total` 和 `datakit_input_ddtrace_sampling_priority_span_total` 通过 `priority`、`action` (`drop`/`bypass`) 和 `service` 标签记录这一决策。它们能证明 DataKit 收到并删除或放行了多少数据，但不能证明 priority=0 的值一定来自 W3C `traceparent`。
 
+### 链路指标时长单位 {#tracing-metric-duration}
+
+启用 `tracing_metric_enable` 后，`tracing_metrics.latency_sum` 和 `latency_bucket` 的 `le` 上界都以微秒为单位。例如，500 毫秒对应 `latency_sum=500000`，并计入 `le="500000"` 及更大的桶；每个上报的直方图序列都会输出 `le="+Inf"`，其值等于 `latency_count`。Apdex 使用 2 秒和 8 秒阈值。
+
+早期 DDTrace 版本曾将原始纳秒时长写入这些微秒指标。升级后，如果查询或 Pipeline 曾自行将 `latency_sum` 或 `le` 除以 1000，需要移除该换算；历史数据与升级后的新数据存在单位口径差异。
+
 ### HTTP QPS 统计 {#qps}
 
 在已有的 `[[inputs.ddtrace]]` 配置中启用以下选项，即可向 `tracing_metrics` 指标集上报 `qps` 字段（`source=ddtrace`）。该功能默认关闭，独立于 `tracing_metric_enable`：

@@ -37,6 +37,7 @@ var (
 	DataKitVersion = "not-set"
 	DataKitBaseURL = "not-set"
 	BrandURL       = "not-set"
+	BrandDomain    = "guance.com"
 
 	oldInstallDir      = "/usr/local/cloudcare/dataflux/datakit"
 	oldInstallDirWin   = `C:\Program Files\dataflux\datakit`
@@ -554,7 +555,7 @@ func copyFileAtomic(src, dst string, mode os.FileMode) error {
 }
 
 func promptReferences() {
-	cp.Infof("\nVisit https://docs.guance.com/datakit/changelog-%d/ to see DataKit change logs.\n", time.Now().Year())
+	cp.Infof("\nVisit https://docs.%s/datakit/changelog-%d/ to see DataKit change logs.\n", BrandDomain, time.Now().Year())
 	cp.Infof("Use `datakit monitor` to see DataKit running status.\n")
 }
 

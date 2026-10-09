@@ -9,9 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GuanceCloud/cliutils/point"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"
 
-	"github.com/GuanceCloud/cliutils/point"
 	itrace "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/trace"
 )
 
@@ -53,6 +55,67 @@ func Test_initP8SMetrics(t *testing.T) {
 			assert.NotEmpty(t, pt.GetTag(itrace.TagEnv))
 			assert.NotEmpty(t, pt.GetTag(itrace.TagVersion))
 			assert.NotEmpty(t, pt.GetTag(itrace.FieldResource))
+		}
+	}
+}
+
+func TestTraceMetricDurationUnit(t *testing.T) {
+	oldReg, oldHits, oldHitsByStatus := reg, traceHits, TraceHitsByHTTPStatus
+	oldLatency, oldErrors, oldErrorsByStatus, oldApdex := traceLatency, traceErrors, traceErrorsByHTTPStatus, traceApdex
+	t.Cleanup(func() {
+		reg, traceHits, TraceHitsByHTTPStatus = oldReg, oldHits, oldHitsByStatus
+		traceLatency, traceErrors, traceErrorsByHTTPStatus, traceApdex = oldLatency, oldErrors, oldErrorsByStatus, oldApdex
+	})
+
+	reg = prometheus.NewRegistry()
+	metricLabels := []string{itrace.TagService, itrace.TagHttpStatusCode}
+	initP8SMetrics(metricLabels)
+	traceMetric(DDTrace{
+		{Service: "checkout", Resource: "/", Duration: int64(500 * time.Millisecond), Meta: map[string]string{"http.status_code": "200"}},
+		{Service: "checkout", Resource: "/", Duration: int64(3 * time.Second), Meta: map[string]string{"http.status_code": "200"}},
+		{Service: "checkout", Resource: "/", Duration: int64(9 * time.Second), Meta: map[string]string{"http.status_code": "200"}},
+	}, metricLabels, nil)
+
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var latency, apdex *dto.Histogram
+	for _, family := range families {
+		switch family.GetName() {
+		case "latency":
+			latency = family.Metric[0].GetHistogram()
+		case "apdex":
+			apdex = family.Metric[0].GetHistogram()
+		}
+	}
+	if latency == nil || apdex == nil {
+		t.Fatalf("missing histograms: latency=%v apdex=%v", latency, apdex)
+	}
+	if got, want := latency.GetSampleSum(), float64(12500000); got != want {
+		t.Errorf("latency sum = %v, want %v microseconds", got, want)
+	}
+	for _, tc := range []struct {
+		name      string
+		histogram *dto.Histogram
+		bound     float64
+		want      uint64
+	}{
+		{name: "latency", histogram: latency, bound: 500000, want: 1},
+		{name: "apdex satisfied", histogram: apdex, bound: 2000000, want: 1},
+		{name: "apdex tolerated", histogram: apdex, bound: 8000000, want: 2},
+	} {
+		found := false
+		for _, bucket := range tc.histogram.GetBucket() {
+			if bucket.GetUpperBound() == tc.bound {
+				found = true
+				if got := bucket.GetCumulativeCount(); got != tc.want {
+					t.Errorf("%s bucket le=%v count = %d, want %d", tc.name, tc.bound, got, tc.want)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s bucket le=%v missing", tc.name, tc.bound)
 		}
 	}
 }

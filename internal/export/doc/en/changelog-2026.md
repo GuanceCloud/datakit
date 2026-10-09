@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.14.2(2026/10/09) {#cl-2.14.2}
+
+### Bug Fixes {#cl-2.14.2-fix}
+
+- Fixed incorrect time precision conversion in DDTrace tracing metrics that caused inaccurate duration statistics (#3257)
+- Fixed an incorrect changelog link in the installation script output (#3255)
+
+### Compatibility Adjustments {#cl-2.14.2-brk}
+
+- DDTrace duration metrics now use microseconds. Remove any division by 1000 previously added to queries or Pipelines to compensate for the incorrect units.
+
+---
+
 ## 2.14.1(2026/09/28) {#cl-2.14.1}
 
 ### Improvements {#cl-2.14.1-opt}

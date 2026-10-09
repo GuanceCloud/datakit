@@ -111,7 +111,7 @@ func NewTraceLatency(labelsNames []string) *prometheus.HistogramVec {
 			Buckets: []float64{ // 直方图的桶，用于记录不同延迟范围的样本数
 				100, // 100us
 				500,
-				1000, // 1ms 单位是微妙
+				1000, // 1ms，单位是微秒
 				5000,
 				10000,
 				20000,
@@ -150,7 +150,7 @@ func NewTraceErrorsByHTTPStatus(labelsNames []string) *prometheus.CounterVec {
 // NewTraceApdex  指标名称为 apdex.
 // 计算方式：(请求时间阈值数+请求时间大于阈值的数/2)/请求总数
 // 得到一个 0~1 的值.
-// 阈值数: 500ms
+// 满意阈值为 2s，可容忍阈值为 8s
 // >0.9 满意
 // >0.75 容忍.
 func NewTraceApdex() *prometheus.HistogramVec {
@@ -278,21 +278,14 @@ func histogramToPoint(his *dto.Histogram, t time.Time, hisName string) []*point.
 	pts = append(pts, point.NewPoint(TracingMetricName, kvs, opts...))
 
 	// 统计 bucket
-	for i, bucket := range his.Bucket {
+	for _, bucket := range his.Bucket {
 		var bkvs point.KVs
 		bkvs = bkvs.Add(hisName+"_bucket", bucket.GetCumulativeCount()).
 			AddTag("le", strconv.FormatFloat(bucket.GetUpperBound(), 'f', -1, 64))
 		pts = append(pts, point.NewPoint(TracingMetricName, bkvs, opts...))
-
-		if i == len(his.Bucket)-1 {
-			// 最后一个 bucket 如果 cumulative_count 不等于 count，则说明有 +inf
-			if bucket.GetCumulativeCount() != count {
-				var infKvs point.KVs
-				infKvs = infKvs.Add(hisName+"_bucket", count).
-					AddTag("le", "+Inf")
-				pts = append(pts, point.NewPoint(TracingMetricName, infKvs, opts...))
-			}
-		}
 	}
+	var infKvs point.KVs
+	infKvs = infKvs.Add(hisName+"_bucket", count).AddTag("le", "+Inf")
+	pts = append(pts, point.NewPoint(TracingMetricName, infKvs, opts...))
 	return pts
 }

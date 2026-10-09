@@ -144,6 +144,12 @@ This section configures the **DataKit receiver**. Configure the SDK's destinatio
 
 The DataKit self-monitoring metrics `datakit_input_ddtrace_sampling_priority_trace_total` and `datakit_input_ddtrace_sampling_priority_span_total` record these decisions with `priority`, `action` (`drop` or `bypass`), and `service` labels. They prove how much data DataKit received and then dropped or bypassed, but cannot prove that a priority=0 value originated from W3C `traceparent`.
 
+### Tracing Metric Duration Units {#tracing-metric-duration}
+
+With `tracing_metric_enable` enabled, `tracing_metrics.latency_sum` and the `le` upper bounds of `latency_bucket` are measured in microseconds. For example, a 500 ms span contributes `latency_sum=500000` and is counted in `le="500000"` and larger buckets. Every reported histogram series includes `le="+Inf"` with a value equal to `latency_count`. Apdex uses 2 s and 8 s thresholds.
+
+Earlier DDTrace versions wrote raw nanosecond durations into these microsecond metrics. After upgrading, remove any division by 1000 previously added to queries or Pipelines for `latency_sum` or `le`. Historical data and new data have different unit conventions.
+
 ### HTTP QPS {#qps}
 
 Enable the following options in the existing `[[inputs.ddtrace]]` configuration to report the `qps` field in the `tracing_metrics` measurement with `source=ddtrace`. This feature is disabled by default and is independent of `tracing_metric_enable`:

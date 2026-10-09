@@ -109,12 +109,12 @@ func (m TracingMetricMeasurement) Info() *inputs.MeasurementInfo {
 			Type: inputs.Histogram, DataType: inputs.Int,
 			Unit: inputs.NCount,
 			Desc: "Represent the latency distribution for all services, resources, and versions across different environments and additional primary tags." +
-				" Recommended for all latency measurement use cases. Use the 'le' tag for filtering",
+				" Recommended for all latency measurement use cases. The 'le' tag is the inclusive upper bound in microseconds; +Inf equals latency_count.",
 		},
 		"latency_sum": &inputs.FieldInfo{
-			Type: inputs.Gauge, DataType: inputs.Int,
+			Type: inputs.Gauge, DataType: inputs.Float,
 			Unit: inputs.DurationUS,
-			Desc: "The total latency of all web spans, corresponding to the 'latency_count'",
+			Desc: "The total span latency in microseconds, corresponding to 'latency_count'",
 		},
 		"latency_count": &inputs.FieldInfo{
 			Type: inputs.NCount, DataType: inputs.Int,
