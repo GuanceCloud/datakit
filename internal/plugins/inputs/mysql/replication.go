@@ -50,7 +50,19 @@ var replicationMeasurementInfo = &inputs.MeasurementInfo{
 			Unit:     inputs.Bool,
 			Desc:     "Whether the I/O thread is started and has connected successfully to the source. 1 if the state is Yes, 0 if the state is No.",
 		},
+		"Replica_IO_Running": &inputs.FieldInfo{
+			DataType: inputs.Bool,
+			Type:     inputs.Gauge,
+			Unit:     inputs.Bool,
+			Desc:     "Whether the I/O thread is started and has connected successfully to the source. 1 if the state is Yes, 0 if the state is No.",
+		},
 		"Slave_SQL_Running": &inputs.FieldInfo{
+			DataType: inputs.Bool,
+			Type:     inputs.Gauge,
+			Unit:     inputs.Bool,
+			Desc:     "Whether the SQL thread is started. 1 if the state is Yes, 0 if the state is No.",
+		},
+		"Replica_SQL_Running": &inputs.FieldInfo{
 			DataType: inputs.Bool,
 			Type:     inputs.Gauge,
 			Unit:     inputs.Bool,
@@ -74,6 +86,12 @@ var replicationMeasurementInfo = &inputs.MeasurementInfo{
 			Unit:     inputs.NCount,
 			Desc:     "The position in the current source binary log file to which the SQL thread has read and executed, marking the start of the next transaction or event to be processed.",
 		},
+		"Exec_Source_Log_Pos": &inputs.FieldInfo{
+			DataType: inputs.Int,
+			Type:     inputs.Gauge,
+			Unit:     inputs.NCount,
+			Desc:     "The position in the current source binary log file to which the SQL thread has read and executed, marking the start of the next transaction or event to be processed.",
+		},
 		"Relay_Log_Space": &inputs.FieldInfo{
 			DataType: inputs.Int,
 			Type:     inputs.Gauge,
@@ -85,6 +103,12 @@ var replicationMeasurementInfo = &inputs.MeasurementInfo{
 			Type:     inputs.Gauge,
 			Unit:     inputs.NCount,
 			Desc:     "The lag in seconds between the master and the slave.",
+		},
+		"Seconds_Behind_Source": &inputs.FieldInfo{
+			DataType: inputs.Int,
+			Type:     inputs.Gauge,
+			Unit:     inputs.NCount,
+			Desc:     "The lag in seconds between the source and the replica.",
 		},
 		"Last_IO_Errno": &inputs.FieldInfo{
 			DataType: inputs.Int,
@@ -99,6 +123,12 @@ var replicationMeasurementInfo = &inputs.MeasurementInfo{
 			Desc:     "The error number of the most recent error that caused the SQL thread to stop. An error number of 0 and message of the empty string mean “no error.”",
 		},
 		"Master_Server_Id": &inputs.FieldInfo{
+			DataType: inputs.Int,
+			Type:     inputs.Gauge,
+			Unit:     inputs.NCount,
+			Desc:     "The server_id value from the source.",
+		},
+		"Source_Server_Id": &inputs.FieldInfo{
 			DataType: inputs.Int,
 			Type:     inputs.Gauge,
 			Unit:     inputs.NCount,
@@ -218,11 +248,23 @@ var replicationLogMeasurementInfo = &inputs.MeasurementInfo{
 			Unit:     inputs.NoUnit,
 			Desc:     "The host name of the master.",
 		},
+		"Source_Host": &inputs.FieldInfo{
+			DataType: inputs.String,
+			Type:     inputs.String,
+			Unit:     inputs.NoUnit,
+			Desc:     "The host name of the source.",
+		},
 		"Master_User": &inputs.FieldInfo{
 			DataType: inputs.String,
 			Type:     inputs.String,
 			Unit:     inputs.NoUnit,
 			Desc:     "The user name used to connect to the master.",
+		},
+		"Source_User": &inputs.FieldInfo{
+			DataType: inputs.String,
+			Type:     inputs.String,
+			Unit:     inputs.NoUnit,
+			Desc:     "The user name used to connect to the source.",
 		},
 		"Master_Port": &inputs.FieldInfo{
 			DataType: inputs.Int,
@@ -230,7 +272,19 @@ var replicationLogMeasurementInfo = &inputs.MeasurementInfo{
 			Unit:     inputs.NCount,
 			Desc:     "The network port used to connect to the master.",
 		},
+		"Source_Port": &inputs.FieldInfo{
+			DataType: inputs.Int,
+			Type:     inputs.Gauge,
+			Unit:     inputs.NCount,
+			Desc:     "The network port used to connect to the source.",
+		},
 		"Master_Log_File": &inputs.FieldInfo{
+			DataType: inputs.String,
+			Type:     inputs.String,
+			Unit:     inputs.NoUnit,
+			Desc:     "The name of the binary log file from which the server is reading.",
+		},
+		"Source_Log_File": &inputs.FieldInfo{
 			DataType: inputs.String,
 			Type:     inputs.String,
 			Unit:     inputs.NoUnit,

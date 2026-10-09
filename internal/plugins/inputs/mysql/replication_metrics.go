@@ -11,6 +11,19 @@ import (
 	"strconv"
 )
 
+// Maps current field names to legacy names. Read-only after initialization.
+var replicationAliases = map[string]string{
+	"Replica_IO_Running":    "Slave_IO_Running",
+	"Replica_SQL_Running":   "Slave_SQL_Running",
+	"Seconds_Behind_Source": "Seconds_Behind_Master",
+	"Exec_Source_Log_Pos":   "Exec_Master_Log_Pos",
+	"Source_Server_Id":      "Master_Server_Id",
+	"Source_Host":           "Master_Host",
+	"Source_User":           "Master_User",
+	"Source_Port":           "Master_Port",
+	"Source_Log_File":       "Master_Log_File",
+}
+
 func replicationMetrics(r rows) map[string]interface{} {
 	if r == nil {
 		return nil
@@ -40,6 +53,11 @@ func replicationMetrics(r rows) map[string]interface{} {
 			continue
 		}
 		for i, key := range columns {
+			// A NULL replication delay is unknown, not zero or an empty string.
+			if rawBytesColumns[i] == nil {
+				delete(res, key)
+				continue
+			}
 			raw := string(rawBytesColumns[i])
 			if v, err := strconv.ParseUint(raw, 10, 64); err == nil {
 				if v > uint64(math.MaxInt64) {
@@ -54,4 +72,13 @@ func replicationMetrics(r rows) map[string]interface{} {
 	}
 
 	return res
+}
+
+// Add legacy names for current fields without introducing new names on older servers.
+func addReplicationAliases(fields map[string]interface{}) {
+	for current, legacy := range replicationAliases {
+		if value, ok := fields[current]; ok {
+			fields[legacy] = value
+		}
+	}
 }

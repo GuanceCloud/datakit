@@ -16,6 +16,11 @@ import (
 	"time"
 )
 
+const (
+	querySlaveStatus   = "SHOW SLAVE STATUS;"
+	queryReplicaStatus = "SHOW REPLICA STATUS;"
+)
+
 func hasKey(m map[string]interface{}, key string) bool {
 	if m == nil {
 		return false
@@ -113,18 +118,28 @@ func (ipt *Input) collectMysqlReplication() error {
 		err = errors.New("version_nil")
 		return err
 	}
-	queryReplicationSQL := "SHOW SLAVE STATUS;"
 	if ipt.Replica {
+		// SHOW REPLICA STATUS is supported since MySQL 8.0.22 and MariaDB 10.5.1.
+		minReplicaVersion := []int{8, 0, 22}
+		if ipt.Version.flavor == strMariaDB {
+			minReplicaVersion = []int{10, 5, 1}
+		}
+		queryReplicationSQL, queryName := querySlaveStatus, "show_slave_status"
+		if ipt.Version.versionCompatible(minReplicaVersion) {
+			queryReplicationSQL, queryName = queryReplicaStatus, "show_replica_status"
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), ipt.timeoutDuration)
-		if res := replicationMetrics(ipt.q(ctx, queryReplicationSQL, getMetricName(metricNameMySQLReplication, "show_slave_status"))); res != nil {
+		if res := replicationMetrics(ipt.q(ctx, queryReplicationSQL, getMetricName(metricNameMySQLReplication, queryName))); res != nil {
+			for _, name := range []string{
+				"Slave_IO_Running", "Slave_SQL_Running",
+				"Replica_IO_Running", "Replica_SQL_Running",
+			} {
+				if value, ok := res[name].(string); ok {
+					res[name] = value == "Yes"
+				}
+			}
+			addReplicationAliases(res)
 			ipt.mReplication = res
-			// change Slave_IO_Running and Slave_SQL_Running to bool
-			if hasKey(ipt.mReplication, "Slave_IO_Running") {
-				ipt.mReplication["Slave_IO_Running"] = ipt.mReplication["Slave_IO_Running"].(string) == "Yes"
-			}
-			if hasKey(ipt.mReplication, "Slave_SQL_Running") {
-				ipt.mReplication["Slave_SQL_Running"] = ipt.mReplication["Slave_SQL_Running"].(string) == "Yes"
-			}
 		} else {
 			l.Warn("collect_replica_status_failed")
 		}

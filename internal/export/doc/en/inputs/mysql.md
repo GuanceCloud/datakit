@@ -286,6 +286,16 @@ SHOW SLAVE STATUS;
 
 If the `Slave_IO_Running` and `Slave_SQL_Running` fields are `Yes`, the replication environment is working properly.
 
+For MySQL 8.0.22 or later and MariaDB 10.5.1 or later, you can use the new command:
+
+```sql
+SHOW REPLICA STATUS;
+```
+
+In MySQL, the corresponding fields returned by the new command are `Replica_IO_Running` and `Replica_SQL_Running`. Both should be Yes when the replication threads are running normally. MariaDB still returns `Slave_IO_Running` and `Slave_SQL_Running`. MySQL 8.4 has removed the old command and requires the new one. The collector selects the command based on the database flavor and version.
+
+When the database returns legacy field names, the collector reports only those names. When it returns new field names, the collector reports both new and legacy names with the same value. For example, a returned `Seconds_Behind_Source` value is reported as both `Seconds_Behind_Source` and `Seconds_Behind_Master`.
+
 To capture group replication metrics such as `count_transactions_in_queue`, you need to add the group_replication plugin to the list of plugins loaded by the server at startup (group_replication has been supported since MySQL version 5.7.17). In the configuration file `/etc/my.cnf` for the replication database, add the line:
 
 ```toml

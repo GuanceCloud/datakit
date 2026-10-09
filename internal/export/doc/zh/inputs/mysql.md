@@ -285,7 +285,17 @@ UPDATE performance_schema.setup_consumers SET enabled='YES' WHERE name = 'events
 SHOW SLAVE STATUS;
 ```
 
-可以看到 `Replica_IO_Running`、`Replica_SQL_Running` 的值均为 Yes，说明主从复制环境状态正常。
+可以看到 `Slave_IO_Running`、`Slave_SQL_Running` 的值均为 Yes，说明主从复制环境状态正常。
+
+对于 MySQL 8.0.22 及以上、MariaDB 10.5.1 及以上版本，可以使用新命令：
+
+```sql
+SHOW REPLICA STATUS;
+```
+
+MySQL 新命令返回的对应字段为 `Replica_IO_Running`、`Replica_SQL_Running`，两者均为 Yes 时表示复制线程运行正常。MariaDB 仍返回 `Slave_IO_Running`、`Slave_SQL_Running`。MySQL 8.4 已移除旧命令，需使用新命令。采集器会根据数据库类型和版本自动选择命令。
+
+数据库返回旧字段名时，采集器仅上报旧字段；返回新字段名时，同时上报新旧字段，两个字段的值相同。例如，返回 `Seconds_Behind_Source` 时，会同时上报 `Seconds_Behind_Source` 和 `Seconds_Behind_Master`。
 
 若要采集组复制指标如 `count_transactions_in_queue`，需要将组复制插件添加到服务器在启动时加载的插件列表（group_replication 从 MySQL 版本 5.7.17 开始支持）。在从数据库的配置文件 `/etc/my.cnf` 中，添加一行
 

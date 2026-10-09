@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.14.3(2026/10/09) {#cl-2.14.3}
+
+### Bug Fixes {#cl-2.14.3-fix}
+
+- Fixed replication status and lag metric collection for MySQL 8.4 (#3239)
+
+---
+
 ## 2.14.2(2026/10/09) {#cl-2.14.2}
 
 ### Bug Fixes {#cl-2.14.2-fix}
