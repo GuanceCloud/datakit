@@ -1,9 +1,9 @@
 #ifndef __NETFLOW_UTILS_H
 #define __NETFLOW_UTILS_H
 
-#include <linux/types.h>
-#include <asm-generic/errno-base.h>
+#include <linux/errno.h>
 #include <linux/tcp.h>
+#include <linux/types.h>
 
 #include "bpf_helpers.h"
 #include "conn_stats.h"
@@ -61,6 +61,15 @@ static __always_inline __u64 load_offset_sk_family()
     __u64 var = 0;
     LOAD_OFFSET(offset_sk_family, var);
     return var;
+}
+
+// skc_state immediately follows the validated two-byte skc_family field.
+static __always_inline __u32 read_tcp_state(void *sk)
+{
+    __u8 state = 0;
+    if (bpf_probe_read(&state, sizeof(state), (char *)sk + load_offset_sk_family() + 2) < 0)
+        return 0;
+    return state;
 }
 
 static __always_inline __u64 load_offset_sk_rcv_saddr()
@@ -236,7 +245,7 @@ static __always_inline __u32 read_netns(void *sk)
     {
         return 0;
     }
-    bpf_probe_read(&netptr, sizeof(netptr), (__u8 *)sk + offset_sk_net);
+    DK_READ_KERNEL_PTR(&netptr, (__u8 *)sk + offset_sk_net);
     if (netptr == NULL)
     {
         return 0;
@@ -251,8 +260,7 @@ static __always_inline __u32 read_write_seq(void *sk)
     __u32 write_seq = 0;
 
     __u64 offset_write_seq = load_offset_write_seq();
-    bpf_probe_read(&write_seq, sizeof(write_seq),
-                   (__u8 *)sk + offset_write_seq);
+    bpf_probe_read(&write_seq, sizeof(write_seq), (__u8 *)sk + offset_write_seq);
     return write_seq;
 }
 
@@ -261,8 +269,7 @@ static __always_inline __u32 read_copied_seq(void *sk)
     __u32 copied_seq = 0;
 
     __u64 offset_copied_seq = load_offset_copied_seq();
-    bpf_probe_read(&copied_seq, sizeof(copied_seq),
-                   (__u8 *)sk + offset_copied_seq);
+    bpf_probe_read(&copied_seq, sizeof(copied_seq), (__u8 *)sk + offset_copied_seq);
     return copied_seq;
 }
 
@@ -282,9 +289,8 @@ static __always_inline void in6addr_to_u32arr(u32 ipv6[], __u8 *in6)
 static __always_inline bool is_ipv4_mapped_ipv6(__u32 saddr[4], __u32 daddr[4])
 {
 #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    return (
-        (saddr[0] == 0x0 && saddr[1] == 0x0 && saddr[2] == 0xFFFF0000) ||
-        (daddr[0] == 0x0 && daddr[1] == 0x0 && daddr[2] == 0xFFFF0000));
+    return ((saddr[0] == 0x0 && saddr[1] == 0x0 && saddr[2] == 0xFFFF0000) ||
+            (daddr[0] == 0x0 && daddr[1] == 0x0 && daddr[2] == 0xFFFF0000));
 #elif __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
     return ((saddr[0] == 0x0 && saddr[1] == 0x0 && saddr[2] == 0x0000FFFF) ||
             (daddr[0] == 0x0 && daddr[1] == 0x0 && daddr[2] == 0x0000FFFF));
@@ -309,10 +315,31 @@ static __always_inline __u16 read_sock_src_port(struct sock *sk)
     return sport;
 }
 
-static __always_inline void read_tcp_segment_counts(struct sock *skp, __u32 *packets_in, __u32 *packets_out)
+static __always_inline void read_tcp_segment_counts(struct sock *skp, __u32 *packets_in,
+                                                    __u32 *packets_out)
 {
-    bpf_probe_read(packets_out, sizeof(*packets_out), &tcp_sk(skp)->segs_out);
-    bpf_probe_read(packets_in, sizeof(*packets_in), &tcp_sk(skp)->segs_in);
+    __u64 offset_in = 0;
+    __u64 offset_out = 0;
+    LOAD_OFFSET(offset_tcp_segs_in, offset_in);
+    LOAD_OFFSET(offset_tcp_segs_out, offset_out);
+#ifndef DK_KERNEL_32BIT
+    /* Preserve the native 64-bit header fallback for older caches/kernels.
+     * i386 must use independently verified offsets, never the LP64 layout. */
+    if (offset_in == 0)
+    {
+        offset_in = offsetof(struct tcp_sock, segs_in);
+    }
+    if (offset_out == 0)
+    {
+        offset_out = offsetof(struct tcp_sock, segs_out);
+    }
+#endif
+    if (offset_in == 0 || offset_out == 0)
+    {
+        return;
+    }
+    bpf_probe_read(packets_in, sizeof(*packets_in), (__u8 *)skp + offset_in);
+    bpf_probe_read(packets_out, sizeof(*packets_out), (__u8 *)skp + offset_out);
 }
 
 // read pid, meta, saddr, daddr
@@ -364,10 +391,6 @@ static __always_inline int read_connection_info(struct sock *sk, struct connecti
         bpf_probe_read(conn_info->saddr + 3, sizeof(__be32), (__u8 *)sk + offset_sk_rcv_saddr);
         // daddr: sk->sk_daddr
         bpf_probe_read(conn_info->daddr + 3, sizeof(__be32), (__u8 *)sk + offset_sk_daddr);
-        if ((conn_info->daddr[3] | conn_info->saddr[3]) == 0)
-        {
-            return -1;
-        }
     }
     else if (family == AF_INET6)
     {
@@ -379,11 +402,6 @@ static __always_inline int read_connection_info(struct sock *sk, struct connecti
         in6addr_to_u32arr(conn_info->saddr, (__u8 *)sk + offset_sk_v6_rcv_saddr);
         // daddr: sk->sk_v6_daddr
         in6addr_to_u32arr(conn_info->daddr, (__u8 *)sk + offset_sk_v6_daddr);
-        if ((conn_info->saddr[0] | conn_info->saddr[1] | conn_info->saddr[2] | conn_info->saddr[3] |
-             conn_info->daddr[0] | conn_info->daddr[1] | conn_info->daddr[2] | conn_info->daddr[3]) == 0)
-        {
-            return -1;
-        }
     }
     else
     {
@@ -399,7 +417,11 @@ static __always_inline int read_connection_info(struct sock *sk, struct connecti
     bpf_probe_read(&conn_info->dport, sizeof(conn_info->dport), (__u8 *)sk + offset_sk_dport);
     swap_u16(&conn_info->dport);
 
-    if ((conn_info->sport | conn_info->dport) == 0)
+    if (conn_info->sport == 0 || conn_info->dport == 0 ||
+        (conn_info->saddr[0] | conn_info->saddr[1] | conn_info->saddr[2] | conn_info->saddr[3]) ==
+            0 ||
+        (conn_info->daddr[0] | conn_info->daddr[1] | conn_info->daddr[2] | conn_info->daddr[3]) ==
+            0)
     {
         return -1;
     }

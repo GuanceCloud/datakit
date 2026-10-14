@@ -82,6 +82,15 @@ const sampleCfg = `
   # tags_ignore        = ["Key1","key2"]
   # tags_ignore_regexp = ["^key1$","^(a|bc|de)$"]
 
+  ## Optional ICMP probes for all monitored devices, once per metric_interval.
+  # [inputs.snmp.ping]
+    # enabled = false
+    # count = 2
+    # interval = "10ms" # Delay between packets, not the collection interval.
+    # timeout = "3s"   # Total timeout for one round of probes.
+    # [inputs.snmp.ping.linux]
+      # use_raw_socket = false # Requires root or CAP_NET_RAW when true.
+
   ## Zabbix profiles.
   # [[inputs.snmp.zabbix_profiles]]
     ## Full path or file name under ./conf.d/snmp/userprofiles/ (.yaml, .yml, or .xml).

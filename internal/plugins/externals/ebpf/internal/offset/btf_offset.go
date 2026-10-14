@@ -5,7 +5,7 @@ package offset
 
 import (
 	"debug/dwarf"
-	"debug/elf"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -96,7 +96,7 @@ func LoadKernelBTF() (*btf.Spec, *BTFSource, error) {
 	}
 
 	if path := strings.TrimSpace(os.Getenv(KernelBTFPathEnv)); path != "" {
-		spec, err := btf.LoadSpec(path)
+		spec, err := loadBoundedBTF(path)
 		if err != nil {
 			return nil, nil, fmt.Errorf("load kernel BTF from %s=%s failed: %w", KernelBTFPathEnv, path, err)
 		}
@@ -111,7 +111,7 @@ func LoadKernelBTF() (*btf.Spec, *BTFSource, error) {
 		if _, err := os.Stat(path); err != nil {
 			continue
 		}
-		spec, err := btf.LoadSpec(path)
+		spec, err := loadBoundedBTF(path)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = fmt.Errorf("load kernel BTF from %s failed: %w", path, err)
@@ -137,44 +137,30 @@ func LoadKernelBTF() (*btf.Spec, *BTFSource, error) {
 }
 
 func GetTCPOffsetFromBTF() (map[string]uint64, error) {
-	spec, source, err := LoadKernelBTF()
-	if err != nil {
-		return nil, err
+	layout := cachedKernelLayout()
+	if layout.loadErr != nil {
+		return nil, layout.loadErr
 	}
-
-	l.Debugf("load kernel offsets from BTF: %s", source)
-
-	return getKernelOffsetsFromSpec(spec)
+	if layout.guessErr != nil {
+		return nil, layout.guessErr
+	}
+	if len(layout.missing) > 0 {
+		return nil, fmt.Errorf("resolve kernel offsets from BTF failed: missing %s", strings.Join(layout.missing, ", "))
+	}
+	return cloneOffsets(layout.guess), nil
 }
-
 func GetKernelOffsetGuessFromBTF() (*OffsetGuessC, *BTFSource, error) {
-	spec, source, err := LoadKernelBTF()
-	if err != nil {
-		return nil, nil, err
+	layout := cachedKernelLayout()
+	if layout.loadErr != nil {
+		return nil, nil, layout.loadErr
 	}
-
-	offsets, missing, err := getKernelOffsetsFromSpecPartial(spec)
-	if err != nil {
-		return nil, nil, err
+	if layout.guessErr != nil {
+		return nil, nil, layout.guessErr
 	}
-	if len(missing) > 0 {
-		l.Warnf("kernel BTF %s missing offset fields: %s",
-			source, strings.Join(missing, ", "))
+	if len(layout.missing) > 0 {
+		l.Warnf("kernel BTF %s missing offset fields: %s", layout.source, strings.Join(layout.missing, ", "))
 	}
-
-	return ApplyBTFOffsetToGuess(offsets), source, nil
-}
-
-func getKernelOffsetsFromSpec(spec *btf.Spec) (map[string]uint64, error) {
-	offsets, missing, err := getKernelOffsetsFromSpecPartial(spec)
-	if err != nil {
-		return nil, err
-	}
-	if len(missing) > 0 {
-		return nil, fmt.Errorf("resolve kernel offsets from BTF failed: missing %s",
-			strings.Join(missing, ", "))
-	}
-	return offsets, nil
+	return ApplyBTFOffsetToGuess(layout.guess), cloneBTFSource(layout.source), nil
 }
 
 func getKernelOffsetsFromSpecPartial(spec *btf.Spec) (map[string]uint64, []string, error) {
@@ -184,6 +170,8 @@ func getKernelOffsetsFromSpecPartial(spec *btf.Spec) (map[string]uint64, []strin
 		path     []btfPathStep
 	}{
 		{name: "tcp_sk_srtt_us", typeName: "tcp_sock", path: []btfPathStep{field("srtt_us")}},
+		{name: "tcp_segs_in", typeName: "tcp_sock", path: []btfPathStep{field("segs_in")}},
+		{name: "tcp_segs_out", typeName: "tcp_sock", path: []btfPathStep{field("segs_out")}},
 		{name: "tcp_sk_mdev_us", typeName: "tcp_sock", path: []btfPathStep{field("mdev_us")}},
 		{name: "sk_num", typeName: "sock_common", path: []btfPathStep{field("skc_num")}},
 		{name: "inet_sport", typeName: "inet_sock", path: []btfPathStep{field("inet_sport")}},
@@ -202,7 +190,7 @@ func getKernelOffsetsFromSpecPartial(spec *btf.Spec) (map[string]uint64, []strin
 		{name: "flowi6_sport", typeName: "flowi6", path: []btfPathStep{field("uli"), field("ports"), field("sport")}},
 		{name: "flowi6_dport", typeName: "flowi6", path: []btfPathStep{field("uli"), field("ports"), field("dport")}},
 		{name: "sk_net", typeName: "sock_common", path: []btfPathStep{field("skc_net")}},
-		{name: "ns_common_inum", typeName: "ns_common", path: []btfPathStep{field("inum")}},
+		{name: "ns_common_inum", typeName: "net", path: []btfPathStep{field("ns"), field("inum")}},
 		{name: "socket_sk", typeName: "socket", path: []btfPathStep{field("sk")}},
 	}
 
@@ -223,34 +211,43 @@ func getKernelOffsetsFromSpecPartial(spec *btf.Spec) (map[string]uint64, []strin
 			strings.Join(missing, ", "))
 	}
 
+	if cork, err := getPathOffset(spec, "inet_cork_full", field("fl")); err == nil {
+		result["inet_cork_fl"] = cork
+	}
 	sort.Strings(missing)
 	return result, missing, nil
 }
 
 func GetHTTPFlowOffsetFromBTF() (*OffsetHTTPFlowC, *BTFSource, error) {
-	spec, source, err := LoadKernelBTF()
-	if err != nil {
-		return nil, nil, err
+	layout := cachedKernelLayout()
+	if layout.loadErr != nil {
+		return nil, nil, layout.loadErr
 	}
-
+	if layout.httpErr != nil {
+		return nil, nil, layout.httpErr
+	}
+	copy := *layout.http
+	return &copy, cloneBTFSource(layout.source), nil
+}
+func getHTTPFlowOffsetFromSpec(spec *btf.Spec) (*OffsetHTTPFlowC, error) {
 	taskFiles, err := getPathOffset(spec, "task_struct", field("files"))
 	if err != nil {
-		return nil, nil, fmt.Errorf("resolve task_struct.files from BTF failed: %w", err)
+		return nil, fmt.Errorf("resolve task_struct.files from BTF failed: %w", err)
 	}
 
 	filesFDT, err := getPathOffset(spec, "files_struct", field("fdt"))
 	if err != nil {
-		return nil, nil, fmt.Errorf("resolve files_struct.fdt from BTF failed: %w", err)
+		return nil, fmt.Errorf("resolve files_struct.fdt from BTF failed: %w", err)
 	}
 
 	socketFile, err := getPathOffset(spec, "socket", field("file"))
 	if err != nil {
-		return nil, nil, fmt.Errorf("resolve socket.file from BTF failed: %w", err)
+		return nil, fmt.Errorf("resolve socket.file from BTF failed: %w", err)
 	}
 
 	filePrivateData, err := getPathOffset(spec, "file", field("private_data"))
 	if err != nil {
-		return nil, nil, fmt.Errorf("resolve file.private_data from BTF failed: %w", err)
+		return nil, fmt.Errorf("resolve file.private_data from BTF failed: %w", err)
 	}
 
 	return &OffsetHTTPFlowC{
@@ -258,33 +255,39 @@ func GetHTTPFlowOffsetFromBTF() (*OffsetHTTPFlowC, *BTFSource, error) {
 		offset_files_struct_fdt:  _Ctype_int(filesFDT),
 		offset_socket_file:       _Ctype_int(socketFile),
 		offset_file_private_data: _Ctype_int(filePrivateData),
-	}, source, nil
+	}, nil
 }
 
 func GetConntrackOffsetFromBTF() (*OffsetConntrackC, *BTFSource, error) {
-	spec, source, err := LoadKernelBTF()
-	if err != nil {
-		return nil, nil, err
+	layout := cachedKernelLayout()
+	if layout.loadErr != nil {
+		return nil, nil, layout.loadErr
 	}
-
+	if layout.conntrackErr != nil {
+		return nil, nil, layout.conntrackErr
+	}
+	copy := *layout.conntrack
+	return &copy, cloneBTFSource(layout.source), nil
+}
+func getConntrackOffsetFromSpec(spec *btf.Spec) (*OffsetConntrackC, error) {
 	originTuple, err := getPathOffset(spec, "nf_conn", field("tuplehash"), index(0), field("tuple"))
 	if err != nil {
-		return nil, nil, fmt.Errorf("resolve nf_conn.tuplehash[0].tuple from BTF failed: %w", err)
+		return nil, fmt.Errorf("resolve nf_conn.tuplehash[0].tuple from BTF failed: %w", err)
 	}
 
 	replyTuple, err := getPathOffset(spec, "nf_conn", field("tuplehash"), index(1), field("tuple"))
 	if err != nil {
-		return nil, nil, fmt.Errorf("resolve nf_conn.tuplehash[1].tuple from BTF failed: %w", err)
+		return nil, fmt.Errorf("resolve nf_conn.tuplehash[1].tuple from BTF failed: %w", err)
 	}
 
 	ctNet, err := getPathOffset(spec, "nf_conn", field("ct_net"))
 	if err != nil {
-		return nil, nil, fmt.Errorf("resolve nf_conn.ct_net from BTF failed: %w", err)
+		return nil, fmt.Errorf("resolve nf_conn.ct_net from BTF failed: %w", err)
 	}
 
-	nsCommonInum, err := getPathOffset(spec, "ns_common", field("inum"))
+	nsCommonInum, err := getPathOffset(spec, "net", field("ns"), field("inum"))
 	if err != nil {
-		return nil, nil, fmt.Errorf("resolve ns_common.inum from BTF failed: %w", err)
+		return nil, fmt.Errorf("resolve net.ns.inum from BTF failed: %w", err)
 	}
 
 	return &OffsetConntrackC{
@@ -292,13 +295,16 @@ func GetConntrackOffsetFromBTF() (*OffsetConntrackC, *BTFSource, error) {
 		offset_ct_reply_tuple:    replyTuple,
 		offset_ct_net:            ctNet,
 		offset_ct_ns_common_inum: nsCommonInum,
-	}, source, nil
+	}, nil
 }
 
 func ApplyBTFOffsetToGuess(offsets map[string]uint64) *OffsetGuessC {
 	return &OffsetGuessC{
 		offset_tcp_sk_srtt_us:  offsets["tcp_sk_srtt_us"],
 		offset_tcp_sk_mdev_us:  offsets["tcp_sk_mdev_us"],
+		offset_tcp_segs_in:     offsets["tcp_segs_in"],
+		offset_tcp_segs_out:    offsets["tcp_segs_out"],
+		offset_inet_cork_fl:    offsets["inet_cork_fl"],
 		offset_sk_num:          offsets["sk_num"],
 		offset_inet_sport:      offsets["inet_sport"],
 		offset_sk_family:       offsets["sk_family"],
@@ -322,12 +328,14 @@ func ApplyBTFOffsetToGuess(offsets map[string]uint64) *OffsetGuessC {
 }
 
 func TryGetTCPSeqOffsetFromBTF() ([]bpfutil.ConstantPatch, *OffsetTCPSeqC, error) {
-	spec, source, err := LoadKernelBTF()
+	layout := cachedKernelLayout()
+	source, err := cloneBTFSource(layout.source), layout.loadErr
 	if err == nil {
-		offset, err := getTCPSeqOffsetFromSpec(spec)
-		if err != nil {
-			return nil, nil, err
+		if layout.seqErr != nil {
+			return nil, nil, layout.seqErr
 		}
+		value := *layout.seq
+		offset := &value
 
 		l.Infof("TCP seq offsets obtained from BTF %s: copied_seq=%d, write_seq=%d",
 			source, offset.offset_copied_seq, offset.offset_write_seq)
@@ -419,13 +427,16 @@ func LoadKernelDWARF() (*dwarf.Data, *BTFSource, error) {
 }
 
 func loadDWARFFromELF(path string) (*dwarf.Data, error) {
-	f, err := elf.Open(path)
+	file, err := bpfutil.OpenRegularFile(path)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close() //nolint:errcheck
-
-	return f.DWARF()
+	defer file.Close() //nolint:errcheck
+	f, err := bpfutil.NewELFFile(file)
+	if err != nil {
+		return nil, err
+	}
+	return bpfutil.BoundedDWARF(f, 256<<20)
 }
 
 func getTCPSeqOffsetFromDWARF(data *dwarf.Data) (*OffsetTCPSeqC, error) {
@@ -445,6 +456,8 @@ func getTCPSeqOffsetFromDWARF(data *dwarf.Data) (*OffsetTCPSeqC, error) {
 	}, nil
 }
 
+var errDWARFFieldAbsent = errors.New("DWARF field absent")
+
 func getStructFieldOffsetFromDWARF(data *dwarf.Data, structName, fieldName string) (uint64, error) {
 	r := data.Reader()
 	for {
@@ -458,11 +471,21 @@ func getStructFieldOffsetFromDWARF(data *dwarf.Data, structName, fieldName strin
 
 		if ent.Tag == dwarf.TagStructType {
 			if name, _ := ent.Val(dwarf.AttrName).(string); name == structName {
-				return getStructFieldOffsetFromDWARFEntry(r, ent, fieldName)
+				if !ent.Children {
+					continue
+				} // forward declaration
+				offset, err := getStructFieldOffsetFromDWARFEntry(r, ent, fieldName)
+				if err == nil {
+					return offset, nil
+				}
+				if !errors.Is(err, errDWARFFieldAbsent) {
+					return 0, err
+				}
+				continue
 			}
 		}
 
-		if ent.Children {
+		if ent.Children && ent.Tag != dwarf.TagCompileUnit {
 			r.SkipChildren()
 		}
 	}
@@ -495,7 +518,7 @@ func getStructFieldOffsetFromDWARFEntry(r *dwarf.Reader, ent *dwarf.Entry, field
 		}
 	}
 
-	return 0, fmt.Errorf("field %q not found", fieldName)
+	return 0, fmt.Errorf("%w: %q", errDWARFFieldAbsent, fieldName)
 }
 
 func dwarfFieldOffset(ent *dwarf.Entry) (uint64, error) {

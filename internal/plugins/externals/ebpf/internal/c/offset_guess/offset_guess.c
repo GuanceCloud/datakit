@@ -43,7 +43,7 @@ static __always_inline __u32 read_netns(void *sknet)
     struct net *netptr = NULL;
     // read the memory address of a net instance from *sknet,
     // possible_net_t has only one field: struct net *
-    bpf_probe_read(&netptr, sizeof(netptr), sknet);
+    DK_READ_KERNEL_PTR(&netptr, sknet);
 
     bpf_probe_read(&inum, sizeof(inum), &netptr->ns.inum);
 #endif
@@ -55,9 +55,11 @@ static __always_inline void read_netns_inum(struct sock *sk, struct offset_guess
 
     struct net *sknet = NULL;
 
-    bpf_probe_read(&sknet, sizeof(sknet), (__u8 *)sk + status->offset_sk_net);
+    DK_READ_KERNEL_PTR(&sknet, (__u8 *)sk + status->offset_sk_net);
     int err = bpf_probe_read(&status->netns, sizeof(__u32), (__u8 *)sknet + status->offset_ns_common_inum);
-    if (err == -EFAULT || status->offset_ns_common_inum > 200 || status->offset_sk_net > 128)
+    if (err != 0 || sknet == NULL ||
+        ((unsigned long)sknet & (DK_KPTR_SIZE - 1)) != 0 ||
+        status->offset_ns_common_inum > 200 || status->offset_sk_net > 128)
     {
         status->err = ERR_G_NS_INUM;
     }
@@ -87,7 +89,7 @@ int kprobe__sock_common_getsockopt(struct pt_regs *ctx)
 
     struct socket *skt = (struct socket *)PT_REGS_PARM1(ctx);
     __u8 *skt_sk = NULL;
-    bpf_probe_read(&skt_sk, sizeof(skt_sk), (__u8 *)skt + status.offset_socket_sk);
+    DK_READ_KERNEL_PTR(&skt_sk, (__u8 *)skt + status.offset_socket_sk);
     if (skt_sk == NULL)
     {
         return 0;
@@ -105,7 +107,7 @@ int kprobe__sock_common_getsockopt(struct pt_regs *ctx)
     if (status.offset_sk_net != 0)
     {
         struct net *sknet = NULL;
-        bpf_probe_read(&sknet, sizeof(sknet), (__u8 *)skt_sk + status.offset_sk_net);
+        DK_READ_KERNEL_PTR(&sknet, (__u8 *)skt_sk + status.offset_sk_net);
         if (sknet != NULL && status.offset_ns_common_inum < 256)
         {
             bpf_probe_read(&status.netns_skt, sizeof(__u32), (__u8 *)sknet + status.offset_ns_common_inum);
@@ -177,6 +179,10 @@ int kprobe__tcp_getsockopt(struct pt_regs *ctx)
     status.rtt >>= 3;
     bpf_probe_read(&status.rtt_var, sizeof(__u32), (__u8 *)sk + status.offset_tcp_sk_mdev_us);
     status.rtt_var >>= 2;
+    bpf_probe_read(&status.segs_in, sizeof(status.segs_in),
+                   (__u8 *)sk + status.offset_tcp_segs_in);
+    bpf_probe_read(&status.segs_out, sizeof(status.segs_out),
+                   (__u8 *)sk + status.offset_tcp_segs_out);
 
     update_offset(&status);
     return 0;
@@ -266,6 +272,32 @@ int kprobe__ip_make_skb(struct pt_regs *ctx)
     status.state++;
     update_offset(&status);
 
+    return 0;
+}
+
+SEC("kprobe/ip6_make_skb")
+int kprobe__ip6_make_skb(struct pt_regs *ctx)
+{
+    struct offset_guess status = {};
+    if (read_offset(&status) != 0 ||
+        skipConn(status.process_name, status.pid_tgid) != 0 ||
+        status.conn_type != (CONN_L3_IPv6 | CONN_L4_UDP))
+    {
+        return 0;
+    }
+    void *flow = (void *)(PT_REGS_PARM9(ctx) + status.offset_inet_cork_fl);
+    bpf_probe_read(status.saddr, sizeof(status.saddr),
+                   (__u8 *)flow + status.offset_flowi6_saddr);
+    bpf_probe_read(status.daddr, sizeof(status.daddr),
+                   (__u8 *)flow + status.offset_flowi6_daddr);
+    bpf_probe_read(&status.sport, sizeof(status.sport),
+                   (__u8 *)flow + status.offset_flowi6_sport);
+    bpf_probe_read(&status.dport, sizeof(status.dport),
+                   (__u8 *)flow + status.offset_flowi6_dport);
+    swap_u16(&status.sport);
+    swap_u16(&status.dport);
+    status.state++;
+    update_offset(&status);
     return 0;
 }
 

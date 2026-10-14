@@ -46,6 +46,16 @@ When selecting the v1/v2c version, a `v2_community_string` must be provided for 
 
 If you choose v3 version, you need to provide `v3_user/v3_auth_protocol/v3_auth_key/v3_priv_protocol/v3_priv_key`, etc. Each device is different and should be configured as same as configuration in SNMP device.
 
+### Local Walk Diagnostics {#local-walk-diagnostics}
+
+DataKit includes an `snmp walk` command that prints device OIDs, types, and values locally:
+
+```sh
+datakit snmp walk 192.168.1.1 1.3.6.1.2.1.1 -v 2c -C public
+```
+
+The OID is optional (default: `1.3.6.1`) and can also be set with `--oid`; the address accepts `IP:port`. Run `datakit snmp walk --help` for SNMP v3 credentials, timeout, and retry options. Connection options come from the command line, not automatically from `snmp.conf`. This diagnostic command does not collect by Profile or report data.
+
 ## Configuration {#config}
 
 ### Input Configuration {#config-input}
@@ -934,6 +944,37 @@ snmpwalk -v3 -u [USERNAME] -l authPriv \
   -x AES -X [PRIV_PASSWORD] \
   [DEVICE_IP] 1.0.8802.1.1.2.1.4.1
 ```
+
+## ICMP Ping {#ping}
+
+Ping is disabled by default. When enabled, it probes manually configured or discovered devices every `metric_interval` and reports results with SNMP metrics. Built-in profiles use `snmp_metric`; user profiles use `snmp_<class>`, or `snmp_unknown` when no `class` is specified. SNMP request failures do not skip Ping.
+
+Add the following to the SNMP collector configuration:
+
+```toml
+[inputs.snmp.ping]
+  enabled = true
+  count = 2         # Packets per round
+  interval = "10ms" # Delay between packets, not the collection interval
+  timeout = "3s"    # Probe round timeout
+
+  [inputs.snmp.ping.linux]
+    use_raw_socket = false
+```
+
+All values above except `enabled` are defaults.
+
+| Field | Meaning |
+| --- | --- |
+| `ping_reachable` | 1 if any reply was received, otherwise 0 |
+| `ping_avg_rtt` | Average round-trip time in milliseconds; omitted when all packets are lost |
+| `ping_packet_loss` | Packet loss percentage, from 0 to 100 |
+
+Probe execution errors report only `ping_reachable=0`. These metrics describe ICMP reachability, not SNMP service or application health.
+
+Objects also report `ping_reachable` from the latest completed probe without running another Ping. The field is omitted when Ping is disabled or no probe has completed.
+
+Linux uses non-raw sockets by default; the running user's group must be permitted by `net.ipv4.ping_group_range`. Setting `use_raw_socket=true` requires root or `CAP_NET_RAW`, including in containers. Windows and macOS select the socket mode automatically and do not use this setting.
 
 ## Metric {#metric}
 

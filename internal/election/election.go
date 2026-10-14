@@ -43,6 +43,18 @@ func SetLog() {
 }
 
 func Start(opts ...ElectionOption) {
+	instance := prepareElection(opts...)
+	if instance == nil {
+		return
+	}
+	g := goroutine.G("election")
+	g.Go(func(ctx context.Context) error {
+		instance.Run()
+		return nil
+	})
+}
+
+func prepareElection(opts ...ElectionOption) *leaderElection {
 	SetLog()
 
 	opt := option{}
@@ -58,8 +70,13 @@ func Start(opts ...ElectionOption) {
 		status := StatusDisabled
 		electionStatusVec.WithLabelValues(CurrentElected, opt.id, opt.namespace, status.String()).Set(float64(status))
 		log.Info("election not enabled.")
-		return
+		return nil
 	}
+
+	instance := newLeaderElection(&opt, inputs.GetElectionInputs())
+	// Send the initial pause before the caller starts inputs, including when
+	// the name whitelist rejects this node below.
+	instance.pausePlugins()
 
 	isBanned := len(opt.nodeWhitelist) != 0
 	for _, v := range opt.nodeWhitelist {
@@ -72,17 +89,12 @@ func Start(opts ...ElectionOption) {
 		status := StatusBanned
 		electionStatusVec.WithLabelValues(CurrentElected, opt.id, opt.namespace, status.String()).Set(float64(status))
 		log.Info("node is not whitelisted.")
-		return
+		return nil
 	}
 
-	instance := newLeaderElection(&opt, inputs.GetElectionInputs())
 	log.Infof("election provider=%s namespace=%q id=%q", opt.provider, opt.namespace, opt.id)
 
-	g := goroutine.G("election")
-	g.Go(func(ctx context.Context) error {
-		instance.Run()
-		return nil
-	})
+	return instance
 }
 
 func SetStatus(s ElectionStatus) error {

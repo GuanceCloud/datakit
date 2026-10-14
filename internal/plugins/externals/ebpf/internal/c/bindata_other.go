@@ -1,5 +1,5 @@
-//go:build (linux && !amd64 && !arm64) || !linux
-// +build linux,!amd64,!arm64 !linux
+//go:build (linux && !amd64 && !arm64 && !386) || !linux
+// +build linux,!amd64,!arm64,!386 !linux
 
 // Package ebpf wraps eBPF-network's CGO extensions
 package ebpf

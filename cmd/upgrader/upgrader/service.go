@@ -15,6 +15,7 @@ import (
 	"github.com/kardianos/service"
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
+	dkservice "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/service"
 )
 
 const (
@@ -144,7 +145,7 @@ func NewService(program service.Interface, username string, args []string) (serv
 		return nil, fmt.Errorf("unable to create service: %w", err)
 	}
 
-	return svc, nil
+	return dkservice.WithPlatformLifecycle(svc, scfg.Name), nil
 }
 
 func entryFunc(p *serviceImpl) {

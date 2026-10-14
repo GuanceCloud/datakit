@@ -14,22 +14,22 @@ import (
 	"unsafe"
 
 	"github.com/cilium/ebpf"
-	bpfutil "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
 	"golang.org/x/sys/unix"
+
+	bpfutil "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
 )
 
 const (
-	httpTaskFilesGuessStart = 1024
+	httpTaskFilesGuessStart = 256
 	httpTaskFilesGuessEnd   = 4096
-	httpTaskFilesGuessStep  = 8
+	httpTaskFilesGuessStep  = int32(unsafe.Sizeof(uintptr(0)))
 )
 
 func GuessOffsetHTTPFlow(status *OffsetGuessC) ([]bpfutil.ConstantPatch, error) {
 	goruntime.LockOSThread()
 	defer goruntime.UnlockOSThread()
-	_ = status
 
-	rt, err := NewOffsetHTTPFlowRuntime()
+	rt, err := NewOffsetHTTPFlowRuntime(status)
 	if err != nil {
 		return nil, err
 	}
@@ -64,6 +64,8 @@ func GuessOffsetHTTPFlow(status *OffsetGuessC) ([]bpfutil.ConstantPatch, error) 
 		return nil, err
 	}
 
+	defer conn.Close() //nolint:errcheck
+
 	tcpConn, ok := conn.(*net.TCPConn)
 	if !ok {
 		return nil, fmt.Errorf("conv conn to tcp conn")
@@ -73,21 +75,30 @@ func GuessOffsetHTTPFlow(status *OffsetGuessC) ([]bpfutil.ConstantPatch, error) 
 	if err != nil {
 		return nil, fmt.Errorf("get tcp file failed: %w", err)
 	}
+	defer connFile.Close() //nolint:errcheck
+
 	offsetHTTP.fd = _Ctype_int(connFile.Fd())
 	if laddr, ok := conn.LocalAddr().(*net.TCPAddr); ok {
 		offsetHTTP.sport = _Ctype_ushort(laddr.Port)
 		if ip4 := laddr.IP.To4(); ip4 != nil {
-			offsetHTTP.saddr[3] = binary.BigEndian.Uint32(ip4)
+			offsetHTTP.saddr[3] = binary.LittleEndian.Uint32(ip4)
 		}
 	}
 	if raddr, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
 		offsetHTTP.dport = _Ctype_ushort(raddr.Port)
 		if ip4 := raddr.IP.To4(); ip4 != nil {
-			offsetHTTP.daddr[3] = binary.BigEndian.Uint32(ip4)
+			offsetHTTP.daddr[3] = binary.LittleEndian.Uint32(ip4)
 		}
 	}
 
 	taskFilesGuesses := taskStructFilesGuessSequence()
+	if httpFlowOffsetsReady(status) {
+		offsetHTTP.offset_task_struct_files = int32(status.offset_task_struct_files)
+		offsetHTTP.offset_files_struct_fdt = int32(status.offset_files_struct_fdt)
+		offsetHTTP.offset_socket_file = int32(status.offset_socket_file)
+		offsetHTTP.offset_file_private_data = int32(status.offset_file_private_data)
+		taskFilesGuesses = append([]int32{offsetHTTP.offset_task_struct_files}, taskFilesGuesses...)
+	}
 	if len(taskFilesGuesses) == 0 {
 		return nil, fmt.Errorf("no task_struct.files guess candidates")
 	}
@@ -162,7 +173,7 @@ func GuessOffsetHTTPFlow(status *OffsetGuessC) ([]bpfutil.ConstantPatch, error) 
 			lastPrivateData = offsetTmp.offset_file_private_data
 		}
 
-		if offsetTmp.state&0b11 == 0b11 {
+		if offsetTmp.state == 0b111 {
 			break
 		}
 
@@ -185,7 +196,7 @@ func GuessOffsetHTTPFlow(status *OffsetGuessC) ([]bpfutil.ConstantPatch, error) 
 		return nil, err
 	}
 
-	if offsetHTTP.state&0b11 != 0b11 {
+	if offsetHTTP.state != 0b111 {
 		l.Warnf(
 			"HTTP flow offset guess failed: state=%03b task_struct_files=%d "+
 				"files_struct_fdt=%d socket_file=%d file_private_data=%d "+
@@ -201,35 +212,42 @@ func GuessOffsetHTTPFlow(status *OffsetGuessC) ([]bpfutil.ConstantPatch, error) 
 		offsetHTTP.offset_task_struct_files, offsetHTTP.offset_files_struct_fdt,
 		offsetHTTP.offset_socket_file, offsetHTTP.offset_file_private_data, offsetHTTP.offset_socket_sk)
 
-	if err = connFile.Close(); err != nil {
+	// A second socket and FD must reproduce every pointer link. This also
+	// prevents an accidental match in an adjacent task/file field being cached.
+	confirmConn, err := net.Dial("tcp4", serverAddr)
+	if err != nil {
 		return nil, err
 	}
-
-	if err = conn.Close(); err != nil {
+	defer confirmConn.Close() //nolint:errcheck
+	confirmFile, err := confirmConn.(*net.TCPConn).File()
+	if err != nil {
 		return nil, err
 	}
-
-	patches := NewConstHTTPEditor(offsetHTTP)
-	switch {
-	case offsetHTTP.offset_socket_sk > 0:
-		patches = append(patches, bpfutil.ConstantPatch{
-			Name:  "offset_socket_sk",
-			Value: uint64(offsetHTTP.offset_socket_sk),
-		})
-	case offsetHTTP.offset_socket_file > 0:
-		socketSk := uint64(offsetHTTP.offset_socket_file) + uint64(unsafe.Sizeof(uintptr(0))) //nolint:gosec
-		l.Warnf(
-			"HTTP flow socket.sk offset did not converge; "+
-				"derive from socket.file fallback: socket_file=%d socket_sk=%d",
-			offsetHTTP.offset_socket_file, socketSk)
-		patches = append(patches, bpfutil.ConstantPatch{
-			Name:  "offset_socket_sk",
-			Value: socketSk,
-		})
-	default:
-		l.Warnf("HTTP flow socket.sk offset did not converge; keep using kernel offset fallback=%d",
-			status.offset_socket_sk)
+	defer confirmFile.Close() //nolint:errcheck
+	confirm := *offsetHTTP
+	confirm.fd = _Ctype_int(confirmFile.Fd())
+	confirm.sport = _Ctype_ushort(confirmConn.LocalAddr().(*net.TCPAddr).Port)
+	confirm.state, confirm.times = 0, 0
+	if err := updateMapGuessHTTP(m, &confirm); err != nil {
+		return nil, err
 	}
+	if _, err := unix.GetsockoptTCPInfo(int(confirmFile.Fd()), syscall.SOL_TCP, syscall.TCP_INFO); err != nil {
+		return nil, err
+	}
+	verified, err := readMapGuessHTTP(m)
+	if err != nil {
+		return nil, err
+	}
+	if verified.state != 0b111 || verified.offset_task_struct_files != confirm.offset_task_struct_files ||
+		verified.offset_files_struct_fdt != confirm.offset_files_struct_fdt ||
+		verified.offset_socket_file != confirm.offset_socket_file ||
+		verified.offset_file_private_data != confirm.offset_file_private_data ||
+		verified.offset_socket_sk != confirm.offset_socket_sk {
+		return nil, fmt.Errorf("HTTP flow offsets failed independent FD confirmation")
+	}
+	patches := append(NewConstHTTPEditor(verified), bpfutil.ConstantPatch{
+		Name: "offset_socket_sk", Value: uint64(verified.offset_socket_sk),
+	})
 
 	return patches, nil
 }
@@ -286,7 +304,10 @@ func taskStructFilesGuessSequenceForKernel(kernelVersion uint64) []int32 {
 		sequence = append(sequence, v)
 	}
 
-	deltas := []int32{0, -8, 8, -16, 16, -24, 24, -32, 32, -64, 64, -128, 128}
+	if step == 4 {
+		anchors = []int32{1024, 768, 1280, 1536}
+	}
+	deltas := []int32{0, -step, step, -2 * step, 2 * step, -4 * step, 4 * step, -8 * step, 8 * step, -64, 64, -128, 128}
 	for _, anchor := range anchors {
 		for _, delta := range deltas {
 			add(anchor + delta)

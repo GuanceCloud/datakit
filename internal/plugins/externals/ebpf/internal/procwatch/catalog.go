@@ -4,8 +4,10 @@
 package procwatch
 
 import (
+	"container/list"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -14,18 +16,25 @@ import (
 	"unsafe"
 
 	"github.com/josharian/intern"
+	"golang.org/x/sys/unix"
+
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
 )
 
 type Catalog struct {
-	allowTrace    bool
-	traceAllProc  bool
-	nameBlacklist map[string]struct{}
-	nameWhitelist map[string]struct{}
-	envBlacklist  map[string]struct{}
-	envWhitelist  map[string]struct{}
-	envKeys       map[string]struct{}
-	serviceEnv    []string
+	execMu          sync.RWMutex
+	execAt          map[int]uint64
+	metadataEpoch   uint64
+	metadataFloor   uint64
+	metadataBlocked bool
+	allowTrace      bool
+	traceAllProc    bool
+	nameBlacklist   map[string]struct{}
+	nameWhitelist   map[string]struct{}
+	envBlacklist    map[string]struct{}
+	envWhitelist    map[string]struct{}
+	envKeys         map[string]struct{}
+	serviceEnv      []string
 
 	selfPID int
 	asyncCh chan int
@@ -33,14 +42,16 @@ type Catalog struct {
 	active  cacheStore
 	deleted cacheStore
 
+	filterMu     sync.RWMutex
 	kernelFilter func(int)
 
 	pendingMu  sync.Mutex
 	pending    map[int]struct{}
 	asyncLimit int
 
-	retryMu sync.RWMutex
-	retry   map[int]resolveRetryState
+	retryMu    sync.RWMutex
+	retry      map[int]resolveRetryState
+	retryOrder list.List
 }
 
 type cacheStore interface {
@@ -50,9 +61,13 @@ type cacheStore interface {
 }
 
 type ProcessInfo struct {
-	binHash  uint64
-	exePath  string
-	probeUID string
+	metadataEpoch uint64
+	validAfter    uint64
+	validUntil    uint64
+	startTime     uint64
+	binHash       uint64
+	exePath       string
+	probeUID      string
 
 	name    string
 	service string
@@ -66,6 +81,7 @@ type ProcessInfo struct {
 type CatalogOption func(*Catalog)
 
 type resolveRetryState struct {
+	element   *list.Element
 	failures  uint8
 	nextRetry time.Time
 	startTime uint64
@@ -77,6 +93,7 @@ const (
 	processInfoBaseCost         = int64(unsafe.Sizeof(ProcessInfo{})) //nolint:gosec
 	resolveRetryBaseDelay       = 250 * time.Millisecond
 	resolveRetryMaxDelay        = 5 * time.Second
+	resolveRetryCapacity        = 4096
 	asyncResolveLimitEnv        = "DK_EBPF_PROCWATCH_ASYNC_RESOLVE_LIMIT"
 	defaultAsyncResolveLimit    = 4096
 	maxAsyncResolveLimit        = 65536
@@ -141,8 +158,8 @@ func WithTraceAllProc(enabled bool) CatalogOption {
 
 func NewCatalog(ctx context.Context, opts ...CatalogOption) *Catalog {
 	catalog := &Catalog{
-		active:     newCache(processCatalogCacheMaxCost, processCatalogCacheCounters),
-		deleted:    newCache(processCatalogCacheMaxCost, processCatalogCacheCounters),
+		active:     newManagedCache(processCatalogCacheMaxCost, processCatalogCacheCounters),
+		deleted:    newManagedCache(processCatalogCacheMaxCost, processCatalogCacheCounters),
 		pending:    make(map[int]struct{}),
 		asyncLimit: asyncResolveLimit(),
 		retry:      make(map[int]resolveRetryState),
@@ -155,7 +172,15 @@ func NewCatalog(ctx context.Context, opts ...CatalogOption) *Catalog {
 
 	catalog.envKeys = buildEnvKeySet(catalog.serviceEnv, catalog.envWhitelist, catalog.envBlacklist)
 	catalog.asyncCh = make(chan int, 64)
-	go catalog.resolveLoop(ctx)
+	go func() {
+		catalog.resolveLoop(ctx)
+		if cache, ok := catalog.active.(interface{ Close() }); ok {
+			cache.Close()
+		}
+		if cache, ok := catalog.deleted.(interface{ Close() }); ok {
+			cache.Close()
+		}
+	}()
 	return catalog
 }
 
@@ -192,7 +217,9 @@ func asyncResolveBatchLimit() int {
 }
 
 func (c *Catalog) SetKernelFilter(fn func(int)) {
+	c.filterMu.Lock()
 	c.kernelFilter = fn
+	c.filterMu.Unlock()
 }
 
 func (c *Catalog) resolveLoop(ctx context.Context) {
@@ -227,7 +254,14 @@ func (c *Catalog) resolveLoop(ctx context.Context) {
 	}
 }
 
-func (c *Catalog) create(pid, ppid int, procName, binPath string, env map[string]string) *ProcessInfo {
+type processGeneration struct {
+	startTime                 uint64
+	service                   string
+	validAfter, metadataEpoch uint64
+	guarded                   bool
+}
+
+func (c *Catalog) create(pid, ppid int, procName, binPath string, env map[string]string, generation ...processGeneration) *ProcessInfo {
 	collectable := true
 	hardDeny := false
 
@@ -266,6 +300,13 @@ func (c *Catalog) create(pid, ppid int, procName, binPath string, env map[string
 	}
 
 	serviceName := detectServiceName(procName, c.serviceEnv, env, nil)
+	var startTime uint64
+	if len(generation) > 0 {
+		startTime = generation[0].startTime
+		if generation[0].service != "" {
+			serviceName = generation[0].service
+		}
+	}
 	traceable := c.allowTrace && c.traceTargetConfigured() && collectable && binPath != ""
 
 	if !collectable && !hardDeny && ppid != 0 {
@@ -273,26 +314,42 @@ func (c *Catalog) create(pid, ppid int, procName, binPath string, env map[string
 			collectable = parent.collectable
 		}
 	}
-	if !collectable && c.kernelFilter != nil {
-		c.kernelFilter(pid)
+	if !collectable {
+		c.filterMu.RLock()
+		filter := c.kernelFilter
+		c.filterMu.RUnlock()
+		if filter != nil {
+			filter(pid)
+		}
 	}
 
 	info := &ProcessInfo{
+		startTime:   startTime,
 		name:        intern.String(procName),
 		service:     intern.String(serviceName),
 		exePath:     intern.String(binPath),
 		collectable: collectable,
 		traceable:   traceable,
 	}
+	c.execMu.RLock()
+	info.validAfter = max(c.execAt[pid], c.metadataFloor)
+	info.metadataEpoch = c.metadataEpoch
+	if len(generation) > 0 && generation[0].guarded && (info.validAfter != generation[0].validAfter || info.metadataEpoch != generation[0].metadataEpoch) {
+		c.execMu.RUnlock()
+		return nil
+	}
 	c.active.Set(pid, info, info.cacheCost())
+	c.execMu.RUnlock()
+	hintLibraryProcess(pid)
 	return info
 }
 
 func (c *Catalog) Delete(pid int) {
 	if value, ok := c.active.Get(pid); ok {
 		if info, ok := value.(*ProcessInfo); ok && info != nil {
-			info.deleted = true
-			c.deleted.Set(pid, info, info.cacheCost())
+			copyInfo := *info
+			copyInfo.deleted = true
+			c.deleted.Set(pid, &copyInfo, copyInfo.cacheCost())
 		}
 		c.active.Del(pid)
 	}
@@ -302,10 +359,25 @@ func (c *Catalog) Delete(pid int) {
 func (c *Catalog) lookupActive(pid int) (*ProcessInfo, bool) {
 	if value, ok := c.active.Get(pid); ok {
 		if info, ok := value.(*ProcessInfo); ok && info != nil && !info.deleted {
+			c.execMu.RLock()
+			fresh := !c.metadataBlocked && info.metadataEpoch == c.metadataEpoch && info.validAfter == max(c.execAt[pid], c.metadataFloor)
+			c.execMu.RUnlock()
+			if !fresh {
+				return nil, false
+			}
 			return info, true
 		}
 	}
 	return nil, false
+}
+
+func (c *Catalog) metadataFresh(info *ProcessInfo) bool {
+	if info == nil {
+		return false
+	}
+	c.execMu.RLock()
+	defer c.execMu.RUnlock()
+	return !c.metadataBlocked && info.metadataEpoch == c.metadataEpoch
 }
 
 func (c *Catalog) Lookup(pid int) (*ProcessInfo, bool) {
@@ -313,7 +385,7 @@ func (c *Catalog) Lookup(pid int) (*ProcessInfo, bool) {
 		return info, true
 	}
 	if value, ok := c.deleted.Get(pid); ok {
-		if info, ok := value.(*ProcessInfo); ok && info != nil {
+		if info, ok := value.(*ProcessInfo); ok && c.metadataFresh(info) && info.validUntil == 0 {
 			return info, true
 		}
 	}
@@ -331,17 +403,24 @@ func (c *Catalog) LookupOrResolve(pid int) (*ProcessInfo, bool) {
 	return info, true
 }
 
-func (c *Catalog) Resolve(pid int) (string, *ProcessInfo, error) {
-	if info, ok := c.lookupActive(pid); ok {
-		c.clearRetry(pid)
-		return info.ExePath(), info, nil
-	}
+func (c *Catalog) resolutionGeneration(pid int) processGeneration {
+	c.execMu.RLock()
+	defer c.execMu.RUnlock()
+	return processGeneration{validAfter: max(c.execAt[pid], c.metadataFloor), metadataEpoch: c.metadataEpoch, guarded: true}
+}
 
+func (c *Catalog) Resolve(pid int) (string, *ProcessInfo, error) {
+	generation := c.resolutionGeneration(pid)
 	name, ppid, startTime, err := readProcessStat(pid)
 	if err != nil {
 		c.markResolveFailure(pid, 0)
 		return "", nil, err
 	}
+	if info, ok := c.lookupActive(pid); ok && info.Name() == name && (info.startTime == 0 || info.startTime == startTime) {
+		c.clearRetry(pid)
+		return info.ExePath(), info, nil
+	}
+	c.active.Del(pid)
 
 	var envMap map[string]string
 	if c.needProcessEnv() {
@@ -351,6 +430,12 @@ func (c *Catalog) Resolve(pid int) (string, *ProcessInfo, error) {
 	var hostPath string
 	if c.shouldResolveBinary(name, envMap) {
 		exePath, err := readProcessExePath(pid)
+		if err != nil && isProcessGoneError(err) {
+			if portal := liveThreadExecutablePortal(pid); portal != "" {
+				hostPath = portal
+				err = nil
+			}
+		}
 		if err != nil {
 			if isNonRegularExecutablePathError(err) {
 				exePath = ""
@@ -361,38 +446,41 @@ func (c *Catalog) Resolve(pid int) (string, *ProcessInfo, error) {
 			}
 		}
 
-		hostPath = resolveHostBinaryPath(pid, exePath)
+		if hostPath == "" {
+			hostPath = resolveHostBinaryPath(pid, exePath)
+		}
 		if hostPath != "" {
-			hostPath = HostRoot(hostPath)
+			hostPath = processBinaryPath(hostPath)
 		}
 	}
 
-	info := c.create(pid, ppid, name, hostPath, envMap)
-	if info != nil && info.service == name {
-		var cmdline []string
-		if needCmdlineDiscovery(name) {
-			cmdline = readProcessCmdline(pid)
-		}
-		if serviceName := detectServiceName(name, c.serviceEnv, envMap, cmdline); serviceName != "" {
-			info.service = intern.String(serviceName)
-		}
+	var cmdline []string
+	if needCmdlineDiscovery(name) {
+		cmdline = readProcessCmdline(pid)
 	}
-	c.deleted.Del(pid)
+	service := detectServiceName(name, c.serviceEnv, envMap, cmdline)
+	generation.startTime, generation.service = startTime, service
+	info := c.create(pid, ppid, name, hostPath, envMap, generation)
+	if info == nil {
+		return "", nil, fmt.Errorf("process %d executed during metadata resolution", pid)
+	}
+
 	c.clearRetry(pid)
 	return hostPath, info, nil
 }
 
 func (c *Catalog) ResolveWithProcFD(pid int, procDirFD int) (string, *ProcessInfo, error) {
-	if info, ok := c.lookupActive(pid); ok {
-		c.clearRetry(pid)
-		return info.ExePath(), info, nil
-	}
-
+	generation := c.resolutionGeneration(pid)
 	name, ppid, startTime, err := readProcessStatFromProcFD(procDirFD, pid)
 	if err != nil {
 		c.markResolveFailure(pid, 0)
 		return "", nil, err
 	}
+	if info, ok := c.lookupActive(pid); ok && info.Name() == name && (info.startTime == 0 || info.startTime == startTime) {
+		c.clearRetry(pid)
+		return info.ExePath(), info, nil
+	}
+	c.active.Del(pid)
 
 	var envMap map[string]string
 	if c.needProcessEnv() {
@@ -402,6 +490,12 @@ func (c *Catalog) ResolveWithProcFD(pid int, procDirFD int) (string, *ProcessInf
 	var hostPath string
 	if c.shouldResolveBinary(name, envMap) {
 		exePath, err := readProcessExePathFromProcFD(procDirFD, pid)
+		if err != nil && isProcessGoneError(err) {
+			if portal := liveThreadExecutablePortal(pid); portal != "" {
+				hostPath = portal
+				err = nil
+			}
+		}
 		if err != nil {
 			if isNonRegularExecutablePathError(err) {
 				exePath = ""
@@ -412,23 +506,25 @@ func (c *Catalog) ResolveWithProcFD(pid int, procDirFD int) (string, *ProcessInf
 			}
 		}
 
-		hostPath = resolveHostBinaryPathFromProcFD(procDirFD, pid, exePath)
+		if hostPath == "" {
+			hostPath = resolveHostBinaryPathFromProcFD(procDirFD, pid, exePath)
+		}
 		if hostPath != "" {
-			hostPath = HostRoot(hostPath)
+			hostPath = processBinaryPath(hostPath)
 		}
 	}
 
-	info := c.create(pid, ppid, name, hostPath, envMap)
-	if info != nil && info.service == name {
-		var cmdline []string
-		if needCmdlineDiscovery(name) {
-			cmdline = readProcessCmdlineFromProcFD(procDirFD)
-		}
-		if serviceName := detectServiceName(name, c.serviceEnv, envMap, cmdline); serviceName != "" {
-			info.service = intern.String(serviceName)
-		}
+	var cmdline []string
+	if needCmdlineDiscovery(name) {
+		cmdline = readProcessCmdlineFromProcFD(procDirFD)
 	}
-	c.deleted.Del(pid)
+	service := detectServiceName(name, c.serviceEnv, envMap, cmdline)
+	generation.startTime, generation.service = startTime, service
+	info := c.create(pid, ppid, name, hostPath, envMap, generation)
+	if info == nil {
+		return "", nil, fmt.Errorf("process %d executed during metadata resolution", pid)
+	}
+
 	c.clearRetry(pid)
 	return hostPath, info, nil
 }
@@ -577,9 +673,30 @@ func (c *Catalog) markResolveFailure(pid int, startTime uint64) {
 	c.retryMu.Lock()
 	defer c.retryMu.Unlock()
 
-	state := c.retry[pid]
+	if c.retry == nil {
+		c.retry = make(map[int]resolveRetryState)
+	}
+	state, exists := c.retry[pid]
+	if !exists && len(c.retry) >= resolveRetryCapacity {
+		if oldest := c.retryOrder.Front(); oldest != nil {
+			delete(c.retry, oldest.Value.(int))
+			c.retryOrder.Remove(oldest)
+		} else {
+			// Also support catalogs initialized with preexisting retry states.
+			for oldPID := range c.retry {
+				delete(c.retry, oldPID)
+				break
+			}
+		}
+		exporter.IncBPFEventDrop("procwatch", "pid_resolve", "retry_cache_evicted")
+	}
+	if state.element == nil {
+		state.element = c.retryOrder.PushBack(pid)
+	} else {
+		c.retryOrder.MoveToBack(state.element)
+	}
 	if startTime != 0 && state.startTime != 0 && state.startTime != startTime {
-		state = resolveRetryState{}
+		state = resolveRetryState{element: state.element}
 	}
 	if startTime != 0 {
 		state.startTime = startTime
@@ -590,7 +707,7 @@ func (c *Catalog) markResolveFailure(pid int, startTime uint64) {
 
 	delay := resolveRetryBaseDelay
 	if state.failures > 1 {
-		delay <<= (state.failures - 1)
+		delay <<= min(state.failures-1, 5)
 	}
 	if delay > resolveRetryMaxDelay {
 		delay = resolveRetryMaxDelay
@@ -618,6 +735,76 @@ func (c *Catalog) clearRetry(pid int) {
 		return
 	}
 	c.retryMu.Lock()
+	if state, exists := c.retry[pid]; exists && state.element != nil {
+		c.retryOrder.Remove(state.element)
+	}
 	delete(c.retry, pid)
 	c.retryMu.Unlock()
+}
+
+// LookupBorn validates the current process generation against the socket's
+// monotonic birth. A reused PID must not rename an older live socket.
+func (c *Catalog) LookupBorn(pid int, birth uint64) (*ProcessInfo, bool) {
+	if c == nil {
+		return nil, false
+	}
+	var lookup GenerationLookup
+	lookup.Reset(c, time.Now())
+	return lookup.LookupBorn(pid, birth)
+}
+
+func (c *Catalog) ObserveExec(pid int, at uint64) bool {
+	if c == nil || pid <= 0 {
+		return false
+	}
+	c.execMu.Lock()
+	if previous := c.execAt[pid]; previous != 0 && at <= previous {
+		c.execMu.Unlock()
+		return false
+	}
+	if c.execAt == nil {
+		c.execAt = make(map[int]uint64)
+	}
+	if len(c.execAt) >= 12800 {
+		c.execAt = make(map[int]uint64)
+		c.metadataEpoch++
+	}
+	c.execAt[pid] = at
+	value, ok := c.active.Get(pid)
+	if !ok {
+		value, ok = c.deleted.Get(pid)
+	}
+	if ok {
+		if info, ok := value.(*ProcessInfo); ok && info != nil {
+			copy := *info
+			copy.deleted = true
+			copy.validUntil = at
+			c.deleted.Set(pid, &copy, copy.cacheCost())
+		}
+	}
+	c.active.Del(pid)
+	c.execMu.Unlock()
+	c.clearRetry(pid)
+	hintLibraryProcess(pid)
+	if ok {
+		c.ResolveLater(pid)
+	}
+	return true
+}
+func (c *Catalog) invalidateMetadataOnLoss() {
+	var clock unix.Timespec
+	unix.ClockGettime(unix.CLOCK_MONOTONIC, &clock) // best effort; epoch still invalidates
+	c.execMu.Lock()
+	c.metadataEpoch++
+	c.metadataFloor = max(c.metadataFloor, uint64(clock.Nano()))
+	c.execMu.Unlock()
+}
+
+func (c *Catalog) setMetadataObservation(available bool) {
+	if !available {
+		c.invalidateMetadataOnLoss()
+	}
+	c.execMu.Lock()
+	c.metadataBlocked = !available
+	c.execMu.Unlock()
 }

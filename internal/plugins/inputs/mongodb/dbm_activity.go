@@ -14,7 +14,6 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/DataDog/datadog-agent/pkg/obfuscate"
 	"github.com/GuanceCloud/cliutils/point"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 	dkio "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io"
@@ -25,6 +24,8 @@ import (
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
+
+	"github.com/DataDog/datadog-agent/pkg/obfuscate"
 )
 
 const mongodbDBMActivityName = "mongodb_dbm_activity"
@@ -123,8 +124,11 @@ func (ipt *Input) runActivity(ctx context.Context) {
 		} else {
 			collectCtx, cancel := context.WithTimeout(ctx, duration)
 			start := time.Now()
-			activityPoints, operationPoints, err := ipt.collectMongoDBActivity(collectCtx, commandObfuscator, ptsTime)
-			cancel()
+			activityPoints, operationPoints, querySamples, err := ipt.collectMongoDBActivity(
+				collectCtx,
+				commandObfuscator,
+				ptsTime,
+			)
 			if err != nil {
 				log.Errorf("collect MongoDB activity failed: %s", err)
 			} else {
@@ -156,7 +160,10 @@ func (ipt *Input) runActivity(ctx context.Context) {
 						log.Errorf("feed MongoDB operation metrics failed: %s", err)
 					}
 				}
+				// Feed the snapshot first. Explains consume only the remaining collection budget.
+				ipt.collectMongoDBPlans(collectCtx, querySamples)
 			}
+			cancel()
 		}
 
 		select {
@@ -179,16 +186,16 @@ func (ipt *Input) collectMongoDBActivity(
 	ctx context.Context,
 	commandObfuscator *obfuscate.Obfuscator,
 	ptsTime time.Time,
-) ([]*point.Point, []*point.Point, error) {
+) ([]*point.Point, []*point.Point, []mongoDBQuerySample, error) {
 	if len(ipt.mgoSvrs) == 0 {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 
 	// The servers option is legacy. DBM belongs to one database instance, so
 	// collect only from the first successfully initialized server.
 	svr := ipt.mgoSvrs[0]
 	if !svr.canCollectDBM(ctx) {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 
 	databaseFilter := make(map[string]struct{}, len(ipt.Dbm.Databases))
@@ -207,7 +214,7 @@ func (ipt *Input) collectMongoDBActivity(
 	}
 	cursor, err := svr.cli.Database("admin").Aggregate(ctx, pipeline, aggregateOptions)
 	if err != nil {
-		return nil, nil, fmt.Errorf("query $currentOp on %s: %w", svr.host, err)
+		return nil, nil, nil, fmt.Errorf("query $currentOp on %s: %w", svr.host, err)
 	}
 	defer func() {
 		if err := cursor.Close(ctx); err != nil {
@@ -217,6 +224,7 @@ func (ipt *Input) collectMongoDBActivity(
 
 	var activityPoints []*point.Point
 	var activityRows []mongoDBActivityRow
+	var querySamples []mongoDBQuerySample
 	for cursor.Next(ctx) {
 		var rawRow mongoDBActivityRawRow
 		if err := cursor.Decode(&rawRow); err != nil {
@@ -233,13 +241,25 @@ func (ipt *Input) collectMongoDBActivity(
 		}
 		activityPoints = append(activityPoints, buildMongoDBActivityPoint(svr, row, ptsTime))
 		activityRows = append(activityRows, row)
+		querySample := mongoDBQuerySample{
+			databaseName:        row.databaseName,
+			collection:          row.collection,
+			operation:           row.operation,
+			command:             rawRow.Command,
+			querySignature:      row.querySignature,
+			normalizedQueryHash: row.normalizedQueryHash,
+			statement:           row.message,
+			timestamp:           ptsTime,
+			source:              "activity",
+		}
+		querySamples = ipt.appendMongoDBQuerySample(querySamples, querySample)
 	}
 	if err := cursor.Err(); err != nil {
-		return nil, nil, fmt.Errorf("read $currentOp results from %s: %w", svr.host, err)
+		return nil, nil, nil, fmt.Errorf("read $currentOp results from %s: %w", svr.host, err)
 	}
 
 	operationPoints := buildMongoDBOperationPoints(svr, aggregateMongoDBOperations(activityRows), ptsTime)
-	return activityPoints, operationPoints, nil
+	return activityPoints, operationPoints, querySamples, nil
 }
 
 func normalizeMongoDBActivityRow(

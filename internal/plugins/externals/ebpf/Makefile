@@ -1,5 +1,9 @@
 .PHONY: all clean cleancache bindata bpfobjs build build-go
 
+# clang failures must not be hidden by a successful llc at the end of a pipe.
+SHELL := /bin/bash
+.SHELLFLAGS := -e -o pipefail -c
+
 GO ?= go
 GOTOOLCHAIN ?= local
 export GOTOOLCHAIN
@@ -13,7 +17,7 @@ ARCH ?= $(shell uname -m | sed -e s/x86_64/x86_64/ \
 MACHINE_ARCH := $(ARCH)
 GO_ARCH := $(MACHINE_ARCH)
 
-# not support 32bit arch
+# BPF's LLVM data layout remains 64-bit, including on a 32-bit kernel.
 
 ifeq ($(MACHINE_ARCH),x86_64)
         MACHINE_ARCH := x86
@@ -22,6 +26,10 @@ endif
 ifeq ($(MACHINE_ARCH),amd64)
         MACHINE_ARCH := x86
 		GO_ARCH := amd64
+endif
+
+ifneq ($(filter $(GO_ARCH),i386 i486 i586 i686),)
+	GO_ARCH := 386
 endif
 
 ifneq ($(GOARCH),)
@@ -36,6 +44,12 @@ endif
 ifeq ($(GO_ARCH),arm64)
 	MACHINE_ARCH := arm64
 	CLANG_TARGET ?= aarch64-linux-gnu
+endif
+
+ifeq ($(GO_ARCH),386)
+	MACHINE_ARCH := x86
+	CLANG_TARGET ?= x86_64-linux-gnu
+	BPF_ABI_TAGS := -DDK_KERNEL_32BIT=1
 endif
 
 DKE_ARCH    := $(GOOS)/$(GO_ARCH)
@@ -60,14 +74,16 @@ OUT_PATH := $(OUTPATH)
 $(shell mkdir -p $(EBPF_BIN_PATH))
 
 DK_BPF_KERNEL_SRC_PATH ?= /usr/src/linux-headers-$(shell uname -r)
+DK_BPF_KERNEL_COMMON_SRC_PATH ?= $(DK_BPF_KERNEL_SRC_PATH)
 
-KERNEL_UAPI_INCLUDE := -isystem$(DK_BPF_KERNEL_SRC_PATH)/arch/$(MACHINE_ARCH)/include/uapi \
+KERNEL_UAPI_INCLUDE := -isystem$(DK_BPF_KERNEL_COMMON_SRC_PATH)/arch/$(MACHINE_ARCH)/include/uapi \
 		-isystem$(DK_BPF_KERNEL_SRC_PATH)/arch/$(MACHINE_ARCH)/include/generated/uapi \
-		-isystem$(DK_BPF_KERNEL_SRC_PATH)/include/uapi \
+		-isystem$(DK_BPF_KERNEL_COMMON_SRC_PATH)/include/uapi \
 		-isystem$(DK_BPF_KERNEL_SRC_PATH)/include/generated/uapi
 
-KERNEL_INCLUDE := -isystem$(DK_BPF_KERNEL_SRC_PATH)/arch/$(MACHINE_ARCH)/include \
+KERNEL_INCLUDE := -isystem$(DK_BPF_KERNEL_COMMON_SRC_PATH)/arch/$(MACHINE_ARCH)/include \
 		-isystem$(DK_BPF_KERNEL_SRC_PATH)/arch/$(MACHINE_ARCH)/include/generated \
+		-isystem$(DK_BPF_KERNEL_COMMON_SRC_PATH)/include \
 		-isystem$(DK_BPF_KERNEL_SRC_PATH)/include \
 		$(KERNEL_UAPI_INCLUDE)
 
@@ -77,6 +93,7 @@ BPF_INCLUDE := $(KERNEL_INCLUDE) \
 		-include asm_goto_workaround.h
 
 BUILD_TAGS := -D__KERNEL__ -D__BPF_TRACING__ \
+		$(BPF_ABI_TAGS) \
 		$(if $(CLANG_TARGET),--target=$(CLANG_TARGET)) \
 		$(ARGS) \
 		-fno-stack-protector -g \

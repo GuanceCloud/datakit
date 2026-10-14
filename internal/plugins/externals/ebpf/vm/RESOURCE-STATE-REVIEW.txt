@@ -1,0 +1,57 @@
+eBPF 内存与 CPU 优化续轮（2026-10-13）
+
+父提交：3cd821ae6d54824ca358a897e6e627f311c0c07e
+分支：3222-feat-ebpf-i686。measurement、category、字段/tag 类型及单位保持兼容。
+
+实现
+六类 decoder 的 pending/completed/dictionary 对象增删、替换、响应变更、失效和 export 增量记账，BufferedBytes 不再逐事件遍历容器。HTTP 同时处于 stream 与请求队列的对象只计一次，响应早于请求 body 完成也能正确移交。AMQP RPC、content、completed 之间转移；SQL statement/portal 替换与关闭扣回费用。
+缓冲区按完整保留容量计费，pointer slice 包含保留容量；FlowPipe 基础费按实际结构 sizeof。费用是保守准入估计，SQL statement、portal、请求引用共享字符串仍分别收费，不是 RSS 或精确全进程堆账本。
+Redis、MySQL 的多帧输入按视图偏移消费，每批至多移动一次未完成尾部。其他两种数据库/消息协议也将尾部恢复到原 backing 起点，避免切片隐藏已消费前缀的容量。完成批次释放缓冲区；修正同一批后续帧的 TCP 序号。消息开始仅保留值元数据，独立于 perf 对象池寿命。
+HTTP/2 用有界 stream ID 索引，export 清除结束 stream，保留活跃 stream，并给索引高水位预留内存费用。
+L7 重用 packet decoder 与 TCP timestamp 临时数组，解析对象在回调后清除借用引用。首次保留 payload 仍复制为独立拥有的字节。VLAN、IPv4/IPv6、IPv6 routing/destination 扩展、截断与碎片拒绝有测试。不是 L4/L7/DNS 共享物理 ring 的实现。
+进程 bootstrap、动态库发现和 L7 namespace 复用一秒目录快照。只读取 PID 名称，避免构造每个 PID 的 DirEntry 和双重排序。NamespaceCatalog 每秒检查代表 PID，发现新 PID；15 秒重新检查全体 PID 的 namespace。长驻非代表进程主动 setns 和复用相同 PID 的特殊情况，可能等待该全检查。实际打开 namespace 后仍验证 inode，缓存路径不能证明身份。扫描失败保留现有监听器；namespace 消失保留三秒退出竞态宽限；准入 host 优先，再按 inode 排序。按实际 I/O 目标优先、共享 lease 和统一预算尚未实现。
+BPF 去掉 getter 的重复 payload 清零，读取前清零仍保留。close/sendfile/splice 只上报零 payload 的元数据。上传复用 scratch map value 指针，省掉第二次查询。事件 wire ABI 和成功/失败输出长度不变。
+HTTP 复用 net/http 已验证的 header map，避免第二次 raw header 解析和保留；方法使用常量，短 hostname 克隆，避免保留大 URI/header backing。wire header 大小写不会再丢 Host、W3C 或 Datadog 元数据；Datadog priority 缺失/显式空值的原采样语义保持一致。absolute-form 使用 URI authority。原来缺失的域名/trace 信息会被正确填充，聚合可能细分到对应域名。
+
+同机基准（Go 1.26.2，Ryzen 7 9700X，amd64；精确父提交 overlay；每项三轮）
+MySQL 100 行结果集：8.41–8.68 us -> 2.09–2.11 us；36569 B / 145 alloc -> 2440 B / 42 alloc。
+Redis 64 请求 pipeline：58.33–61.73 us -> 48.66–48.81 us；161262–161263 B / 2387 alloc -> 120804–120805 B / 2261 alloc。
+HTTP/2 1000 活跃 stream 查找：199.1–207.7 ns -> 4.636–4.728 ns；两侧 0 B / 0 alloc。
+IPv4 抓包重传去重：305.9–324.9 ns，946 B / 5 alloc -> 140.4–141.6 ns，0 B / 0 alloc。
+IPv6 抓包重传去重：352.9–362.8 ns，1018 B / 6 alloc -> 143.8–145.4 ns，0 B / 0 alloc。
+BufferedBytes 查询：128 条 HTTP/Redis/PgSQL 待完成请求约 54–90 ns，1000 条 H2 stream 876–902 ns -> 约 1.6 ns 常数查询（带 noinline 包装）。不是整个 Decode 或节点 CPU 的缩减比例。
+4000 PID / 200 namespace 合成目录，stat 为注入回调；覆盖周期全检查：2.128–2.146 ms，约 782.6 KB / 12021 alloc -> 1.384–1.412 ms，约 453.5–454.3 KB / 6029–6052 alloc；每轮约 453–465 namespace stat 回调。该实验没有实际 /proc namespace stat 系统调用，不能直接当客户节点 CPU。中途旧基准虚拟时钟未重置，运行被放大并终止，其 namespace-bench.txt 数字作废；采用 namespace-bench-fixed.txt。
+结构 sizeof（amd64）：redisStream 360 -> 64；Redis/AMQP decoder 784 -> 216；MySQL 832 -> 264；PgSQL 800 -> 232；HTTP 272 -> 296；H2 64 -> 104（加增量记账和索引字段）。四种数据库/消息 decoder 每实例原始结构约省 568 B；65,536 个同类实例约 35.5 MiB，不含 allocator、payload 和容器。不能将独立实验简单相加或推出客户 1.5 GiB RSS 的新总量。
+BPF 对象反汇编总指令数：amd64 modern 39956 -> 33768，legacy 31739 -> 30271；i386 modern 40130 -> 34956，legacy 32535 -> 31499。它是整个对象静态指令数，不是每事件执行量或节点 CPU 百分比。
+
+HTTP 基准公平性：原 fixture 使用 Traceparent，父提交忽略该大写 key，新版正确解析，所以该 fixture 的 CPU 不代表相同工作。统一为 traceparent，增加 trace ID/sample 验证，两侧使用同一 fixture；采用 http-fair-parent/final.txt。小请求：2.64–2.73 us / 3901–3904 B / 46 alloc -> 2.55–2.66 us / 3112–3115 B / 35 alloc；4 KiB header：9.14–9.70 us / 28198–28215 B / 49 alloc -> 8.60–8.88 us / 22648–22658 B / 38 alloc；碎片头：3.30–3.36 us / 4080–4083 B / 50 alloc -> 2.80–2.99 us / 3290–3293 B / 39 alloc。
+i386 sizeof：stream 272 -> 52；Redis/AMQP 576 -> 148；MySQL 600 -> 172；PgSQL 584 -> 156；HTTP 184 -> 196；H2 32 -> 52。四类 decoder 各约省 428 B，65,536 个同类实例原始结构约省 26.75 MiB。
+
+验证
+amd64 与 i386 全部 eBPF Go 测试通过；修改的 procwatch/l7flow/tracing race 与 lint 通过。包内新增请求/response 生命周期、dictionary 替换/删除、gap、close、early response body、AMQP content、索引退休、尾部所有权、序号、大小写与采样兼容测试。packet decoder fuzz 10 秒，120487 个输入通过。
+amd64、i386、arm64 的 Go 二进制与 modern/legacy apiflow BPF 对象构建通过。arm64 未执行原生内核验收。
+WSL amd64 6.18 临时加载所有对象、283 个程序通过，不附加 host 探针。重新构建的隔离 QEMU/KVM、no-BTF 完整流量验收：
+
+
+参考
+https://docs.kernel.org/networking/packet_mmap.html ：ring 属于内核分配的 mmap 区域，读取时借用字节的寿命需要独立管理。
+https://go.dev/doc/gc-guide ：降低分配速率及保留指针对 GC 成本的影响；Go 堆内存目标不是总 RSS 硬上限。
+https://man7.org/linux/man-pages/man7/network_namespaces.7.html ：namespace 范围与生命周期。
+
+剩余架构工作
+L4/L7/DNS 共享抓包、解析与独立损失域；按实际 I/O 需求的 namespace lease；统一 ring/owned IO/decoder/trace/诊断/输出预算；关闭 TLS 时的对象/map 裁剪；更多真实 CNI 与至少 24h 多业务客户灰度。没有把这些标为本轮完成。
+
+i386-415-final: kernel=4.15.0-213-generic, objects=11, programs=152, RSS sampled=78.92–79.14 MiB, heap sampled=14.75–16.47 MiB; OpenSSL modes=4, TLS sides=8, concurrent requests=128, concurrent sides=256.
+
+i386-61-final: kernel=6.1.0-53-686, objects=16, programs=283, RSS sampled=84.82–84.89 MiB, heap sampled=13.63–15.02 MiB; OpenSSL modes=4, TLS sides=8, concurrent requests=128, concurrent sides=256.
+
+amd64-61-final: kernel=6.1.0-53-amd64, objects=16, programs=283, RSS sampled=106.25–109.20 MiB, heap sampled=32.76–44.79 MiB; OpenSSL modes=4, TLS sides=8, concurrent requests=128, concurrent sides=256.
+
+三套最终场景均每个 IPv4/IPv6 地址族核对 100 条 TCP client/server、100 个 UDP datagram/client/server；DNS、连接拒绝、RTT、queue/window/socket/listener 推理通过。TLS 普通/ex API、BIO、pipeline、并发 writer/reader、完整/hidden/chunked/mapped header、sendfile/splice、关闭排空通过。上述采样 perf lost、perf read error、sender error、tpacket drops、flow admission failure 为 0，结束关闭队列为 0；这是所列传输/上报链路采样，不表示所有协议排除、user-read 失败或业务缺口计数为 0。
+本轮没有重跑 NAT 改动专项、客户所有插件的大规模长期混合负载或 24h 灰度。没有将本轮 100 条/每族短时场景 RSS 与旧客户 1.5 GiB 做等负载比较。
+首次镜像启动误选了 BusyBox 包中的配置文件，未进入业务验证；已使用明确 ELF 路径修正，保留失败与通过日志。所报告数字采用 *-final/result.json；原源码级 C 改动还经过同一 i386 两种内核与 amd64 6.1 的先前轮复验。
+
+证据
+/tmp/dk-ebpf-state-audit-20261013 下含源 manifest、精确父提交 overlay、各轮基准、构建与检查日志、native 三套最终结果、serial 与 initrd。
+D:/codex-backups/datakit-issue-3262/state-review-20261013 为独立磁盘备份，保留 final guest initrd、内核、二进制及 logs，避免再次清理 WSL 时丢失。
+源码 manifest 中所有生产代码与最终 native collector 构建一致；native 后只调整了基准 fixture 和报告。

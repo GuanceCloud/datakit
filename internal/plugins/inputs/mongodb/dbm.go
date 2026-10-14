@@ -65,6 +65,7 @@ type dbmConfig struct {
 	QueryMetrics   *queryMetricsConfig   `toml:"query_metrics"`
 	Activity       *activityConfig       `toml:"activity"`
 	SlowOperations *slowOperationsConfig `toml:"slow_operations"`
+	ExecutionPlans *executionPlansConfig `toml:"execution_plans"`
 }
 
 func newMongoDBCommandObfuscator() *obfuscate.Obfuscator {
@@ -143,6 +144,10 @@ func (ipt *Input) runDBMCollectors() {
 	slowOperationsEnabled := ipt.Dbm.SlowOperations != nil && ipt.Dbm.SlowOperations.Enabled
 	if !queryMetricsEnabled && !activityEnabled && !slowOperationsEnabled {
 		return
+	}
+	if err := ipt.initMongoDBExecutionPlans(); err != nil {
+		log.Warnf("MongoDB execution plans disabled: %s", err)
+		ipt.Dbm.ExecutionPlans.Enabled = false
 	}
 
 	g := goroutine.NewGroup(goroutine.Option{Name: "mongodb_dbm"})

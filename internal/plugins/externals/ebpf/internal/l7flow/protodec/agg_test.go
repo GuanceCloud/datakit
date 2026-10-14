@@ -4,9 +4,15 @@
 package protodec
 
 import (
+	"encoding/binary"
+	"net"
+	"sync"
 	"testing"
 
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/netflow"
+
 	"github.com/GuanceCloud/cliutils/point"
+
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/l7flow/comm"
 )
 
@@ -98,13 +104,13 @@ func TestHTTPAggNormalizesDirectionAndKeepsFirstBytes(t *testing.T) {
 		t.Fatalf("expected 1 point, got %d", len(pts))
 	}
 
-	if got := pts[0].GetTag("direction"); got != DirectionIncoming {
+	if got := pts[0].GetTag("direction"); got != DirectionOutgoing {
 		t.Fatalf("unexpected direction %q", got)
 	}
-	if got := pts[0].GetTag("server_port"); got != "80" {
+	if got := pts[0].GetTag("server_port"); got != "52345" {
 		t.Fatalf("unexpected server_port %q", got)
 	}
-	if got := pts[0].GetTag("client_port"); got != "*" {
+	if got := pts[0].GetTag("client_port"); got != "80" {
 		t.Fatalf("unexpected client_port %q", got)
 	}
 	if got := pts[0].Get("bytes_read"); got != int64(50) {
@@ -231,5 +237,105 @@ func newHTTPAggData(path string, readBytes, writtenBytes int64) *ProtoData {
 		Duration:  1000,
 		Direction: comm.DOut,
 		L7Proto:   ProtoHTTP,
+	}
+}
+
+func TestHTTPAggPreservesIPv6Family(t *testing.T) {
+	raw := func(address string) (out [4]uint32) {
+		ip := net.ParseIP(address).To16()
+		for i := range out {
+			out[i] = binary.LittleEndian.Uint32(ip[i*4 : i*4+4])
+		}
+		return out
+	}
+	for _, addresses := range [][2]string{{"::2", "::3"}, {"2001:db8::1", "2001:db8::2"}} {
+		agg := &HTTPAggP{}
+		conn := &comm.ConnectionInfo{Saddr: raw(addresses[0]), Daddr: raw(addresses[1]), Sport: 53000, Dport: 80, Netns: 42, Meta: netflow.ConnL3IPv6, ProcessName: "fixture"}
+		agg.Obs(conn, newHTTPAggData("/", 100, 100))
+		pts := agg.Export(nil, nil)
+		if len(pts) != 1 {
+			t.Fatalf("points=%d", len(pts))
+		}
+		if pts[0].GetTag("family") != "IPv6" || pts[0].GetTag("src_ip") != addresses[0] || pts[0].GetTag("dst_ip") != addresses[1] {
+			t.Fatalf("IPv6 endpoints changed: %s", pts[0].LineProto())
+		}
+	}
+	loopback := &comm.ConnectionInfo{Saddr: raw("::1"), Daddr: raw("::1"), Sport: 53000, Dport: 80, Meta: netflow.ConnL3IPv6}
+	if ConnNotNeedToFilter(loopback) {
+		t.Fatal("IPv6 loopback bypassed the existing exclusion")
+	}
+}
+
+func TestTypedHTTPAggregationMatchesDetailedFields(t *testing.T) {
+	conn := &comm.ConnectionInfo{Saddr: [4]uint32{0, 0, 0, 0x0100000a}, Daddr: [4]uint32{0, 0, 0, 0x0200000a}, Sport: 40000, Dport: 80, Netns: 1, ProcessName: "http-proc"}
+	summary := &HTTPTransaction{Method: "POST", Path: "/upload", Host: "example.test", Version: "1.1", Status: 503, ReadBytes: 100, WrittenBytes: 60000}
+	typed, detailed := &HTTPAggP{}, &HTTPAggP{}
+	typed.Obs(conn, &ProtoData{HTTP: summary, Cost: 1234, Direction: comm.DOut})
+	detailed.Obs(conn, &ProtoData{KVs: summary.Fields(ProtoHTTP), Cost: 1234, Direction: comm.DOut})
+	left, right := typed.Export(nil, nil), detailed.Export(nil, nil)
+	if len(left) != 1 || len(right) != 1 {
+		t.Fatal("missing HTTP aggregation")
+	}
+	for _, name := range []string{"count", "latency", "bytes_read", "bytes_written", "method", "path", "status_code", "http_version"} {
+		if left[0].Get(name) != right[0].Get(name) {
+			t.Fatalf("field %s differs", name)
+		}
+	}
+}
+
+func TestTypedHTTPMappedIPv4SharesAggregationIdentity(t *testing.T) {
+	conn := &comm.ConnectionInfo{Saddr: [4]uint32{0, 0, 0, 0x0100000a}, Daddr: [4]uint32{0, 0, 0, 0x0200000a}, Sport: 40000, Dport: 80, Netns: 9}
+	data := &ProtoData{HTTP: &HTTPTransaction{Method: "GET", Path: "/", Status: 200, ReadBytes: 7, WrittenBytes: 11}, Cost: 1, Direction: comm.DOut}
+	agg := &HTTPAggP{}
+	agg.Obs(conn, data)
+	conn.Meta = netflow.ConnL3IPv6
+	conn.Saddr[2], conn.Daddr[2] = 0xffff0000, 0xffff0000
+	agg.Obs(conn, data)
+	pts := agg.Export(nil, nil)
+	if len(pts) != 1 || pts[0].Get("count") != int64(2) || pts[0].Get("bytes_read") != int64(14) {
+		t.Fatalf("mapped identity split aggregate: %+v", pts)
+	}
+}
+
+func TestHTTPAggConcurrentWindowHandoff(t *testing.T) {
+	agg := &HTTPAggP{}
+	conn := comm.ConnectionInfo{Saddr: [4]uint32{0, 0, 0, 0x0100000a}, Daddr: [4]uint32{0, 0, 0, 0x0200000a}, Sport: 50000, Dport: 80, Netns: 9}
+	var workers sync.WaitGroup
+	done := make(chan struct{})
+	totals := make(chan [3]int64, 1)
+	go func() {
+		var total [3]int64
+		collect := func() {
+			for _, p := range agg.Export(nil, nil) {
+				total[0] += p.Get("count").(int64)
+				total[1] += p.Get("bytes_read").(int64)
+				total[2] += p.Get("bytes_written").(int64)
+			}
+		}
+		for {
+			select {
+			case <-done:
+				collect()
+				totals <- total
+				return
+			default:
+				collect()
+			}
+		}
+	}()
+	for i := 0; i < 16; i++ {
+		workers.Add(1)
+		go func(i int) {
+			defer workers.Done()
+			data := &ProtoData{HTTP: &HTTPTransaction{Method: "GET", Path: []string{"/a", "/b", "/c"}[i%3], Status: 200, ReadBytes: 7, WrittenBytes: 11}, Direction: comm.DOut, Cost: 1}
+			for j := 0; j < 1000; j++ {
+				agg.Obs(&conn, data)
+			}
+		}(i)
+	}
+	workers.Wait()
+	close(done)
+	if got := <-totals; got != [3]int64{16000, 112000, 176000} {
+		t.Fatalf("concurrent window lost or duplicated transactions: %v", got)
 	}
 }

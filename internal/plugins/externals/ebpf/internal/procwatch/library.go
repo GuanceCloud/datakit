@@ -6,26 +6,60 @@ package procwatch
 import (
 	"context"
 	"debug/elf"
+	"errors"
 	"fmt"
 	"regexp"
+	goruntime "runtime"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	bpfutil "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
 )
 
 const (
-	defaultLibraryScanInterval = time.Second * 30
-	maxLibraryScanInterval     = time.Minute * 5
-	initialLibraryScanDelay    = time.Second * 20
+	defaultLibraryScanInterval = time.Second * 5
+	maxLibraryScanInterval     = time.Second * 5
 )
 
 type HookRule struct {
 	Re     *regexp.Regexp
-	Attach func(string) error
-	Detach func(string) error
+	Attach func(LibraryTarget) error
+	Detach func(LibraryTarget) error
+}
+
+// Path is a currently usable alias; UID identifies a file generation and rule.
+// Attachments retain their original target until the last alias disappears.
+type LibraryTarget struct {
+	Path     string
+	UID      string
+	identity uint64
+}
+
+type libraryKey struct {
+	identity uint64
+	rule     int
+}
+type libraryBinding struct {
+	target LibraryTarget
+	rule   int
+}
+type libraryRetry struct {
+	attempts uint8
+	next     time.Time
+}
+
+func resolveLibraryTarget(path string) (LibraryTarget, error) {
+	identity, err := resolveBinaryIdentity(path)
+	if err != nil {
+		return LibraryTarget{}, err
+	}
+	identity.ctimeNs = 0 // link/unlink and chmod do not change probe offsets
+	return LibraryTarget{Path: path, UID: strconv.FormatUint(identity.Key(), 36), identity: identity.Key()}, nil
 }
 
 type BinaryHook struct {
@@ -49,9 +83,13 @@ type LibraryTracker struct {
 
 	scanFn func(*regexp.Regexp) map[string]struct{}
 
-	libraries map[string]struct{}
-	running   int32
-	mu        sync.Mutex
+	bindings map[libraryKey]libraryBinding
+	retries  map[libraryKey]libraryRetry
+	targetFn func(string) (LibraryTarget, error)
+	now      func() time.Time
+	running  int32
+	done     chan struct{}
+	mu       sync.Mutex
 }
 
 func NewBinaryHookBinder(runtime *bpfutil.Runtime, processHooks []BinaryHook, sharedLibHooks []BinaryHook, prefix ...string) *BinaryHookBinder {
@@ -105,11 +143,15 @@ func buildAttachArgs(path string, configs []BinaryHook) ([]attachArg, error) {
 		return nil, nil
 	}
 
-	file, err := elf.Open(path)
+	pinned, err := bpfutil.OpenRegularFile(path)
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close() //nolint:errcheck
+	defer pinned.Close() //nolint:errcheck
+	file, err := bpfutil.NewELFFile(pinned)
+	if err != nil {
+		return nil, err
+	}
 
 	var args []attachArg
 	for _, cfg := range configs {
@@ -135,6 +177,10 @@ func buildAttachArgs(path string, configs []BinaryHook) ([]attachArg, error) {
 	return args, nil
 }
 
+func libraryProbeUID(key libraryKey) string {
+	return shortID(strconv.FormatUint(key.identity, 36), "/", strconv.Itoa(key.rule))
+}
+
 func NewLibraryTracker(rules []HookRule) (*LibraryTracker, error) {
 	if len(rules) == 0 {
 		return nil, fmt.Errorf("len(rules) == 0")
@@ -142,7 +188,7 @@ func NewLibraryTracker(rules []HookRule) (*LibraryTracker, error) {
 
 	patterns := make([]string, 0, len(rules))
 	for _, rule := range rules {
-		if rule.Re == nil {
+		if rule.Re == nil || rule.Attach == nil {
 			return nil, fmt.Errorf("%#v", rule)
 		}
 		patterns = append(patterns, fmt.Sprintf("(%s)", rule.Re.String()))
@@ -153,61 +199,130 @@ func NewLibraryTracker(rules []HookRule) (*LibraryTracker, error) {
 		return nil, err
 	}
 
+	inventory := &libraryInventory{}
 	return &LibraryTracker{
-		rules:  append([]HookRule(nil), rules...),
-		re:     re,
-		scanFn: findLoadedLibraryHostPaths,
+		rules:    append([]HookRule(nil), rules...),
+		re:       re,
+		scanFn:   inventory.Scan,
+		targetFn: inventory.target,
 	}, nil
 }
 
 func (t *LibraryTracker) Scan() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-
-	current := t.scanLibraries()
-	removed, added := deltaSet(t.libraries, current)
-	if len(removed) == 0 && len(added) == 0 {
-		return false
+	now := time.Now()
+	if t.now != nil {
+		now = t.now()
 	}
-	t.libraries = current
-
-	for path := range removed {
-		for _, rule := range t.rules {
-			if rule.Re.MatchString(path) {
-				if err := rule.Detach(path); err != nil {
-					log.Error(err)
-				}
+	current := make(map[libraryKey]LibraryTarget)
+	paths := t.scanLibraries()
+	// Stable alias selection makes failures and replacement predictable.
+	ordered := make([]string, 0, len(paths))
+	for path := range paths {
+		ordered = append(ordered, path)
+	}
+	sort.Strings(ordered)
+	resolve := t.targetFn
+	if resolve == nil {
+		resolve = resolveLibraryTarget
+	}
+	for _, path := range ordered {
+		target, err := resolve(path)
+		if err != nil {
+			continue
+		}
+		for index, rule := range t.rules {
+			if !rule.Re.MatchString(path) {
+				continue
+			}
+			key := libraryKey{target.identity, index}
+			if _, exists := current[key]; exists {
+				continue
+			}
+			target.UID = libraryProbeUID(key)
+			current[key] = target
+		}
+	}
+	if t.bindings == nil {
+		t.bindings = make(map[libraryKey]libraryBinding)
+	}
+	if t.retries == nil {
+		t.retries = make(map[libraryKey]libraryRetry)
+	}
+	changed := false
+	for key, binding := range t.bindings {
+		if _, exists := current[key]; exists {
+			continue
+		}
+		rule := t.rules[binding.rule]
+		if rule.Detach != nil {
+			if err := rule.Detach(binding.target); err != nil {
+				log.Error(err)
+				continue
+			}
+		}
+		delete(t.bindings, key)
+		exporter.RemoveLibraryProbeStatus(binding.target.UID)
+		changed = true
+	}
+	for key := range t.retries {
+		if _, exists := current[key]; !exists {
+			delete(t.retries, key)
+			if _, bound := t.bindings[key]; !bound {
+				exporter.RemoveLibraryProbeStatus(libraryProbeUID(key))
 			}
 		}
 	}
-
-	for path := range added {
-		for _, rule := range t.rules {
-			if rule.Re.MatchString(path) {
-				if err := rule.Attach(path); err != nil {
-					log.Error(err)
-				}
-			}
+	for key, target := range current {
+		if _, exists := t.bindings[key]; exists {
+			continue
 		}
+		retry := t.retries[key]
+		if now.Before(retry.next) {
+			continue
+		}
+		if len(t.bindings)+len(t.retries) >= libraryInventoryLimit && retry.attempts == 0 {
+			exporter.IncBPFEventDrop("procwatch", "library_attach", "registry_budget")
+			continue
+		}
+		changed = true
+		if err := t.rules[key.rule].Attach(target); err != nil {
+			if retry.attempts < 8 {
+				retry.attempts++
+			}
+			retry.next = now.Add(min(30*time.Second, (250*time.Millisecond)<<min(retry.attempts-1, 7)))
+			t.retries[key] = retry
+			exporter.RecordLibraryProbeStatus(target.UID, target.Path, "attach_failed", err.Error())
+			log.Error(err)
+			continue
+		}
+		t.bindings[key] = libraryBinding{target: target, rule: key.rule}
+		delete(t.retries, key)
+		exporter.RecordLibraryProbeStatus(target.UID, target.Path, "ok", "")
 	}
-
-	return true
+	return changed
 }
 
 func (t *LibraryTracker) Clean() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-
-	for path := range t.scanLibraries() {
-		for _, rule := range t.rules {
-			if rule.Re.MatchString(path) {
-				if err := rule.Detach(path); err != nil {
-					log.Debug(err)
-				}
+	for key, binding := range t.bindings {
+		if detach := t.rules[binding.rule].Detach; detach != nil {
+			if err := detach(binding.target); err != nil {
+				log.Debug(err)
+				continue
 			}
 		}
+		delete(t.bindings, key)
+		exporter.RemoveLibraryProbeStatus(binding.target.UID)
 	}
-	t.libraries = nil
+	for key := range t.retries {
+		if _, bound := t.bindings[key]; !bound {
+			exporter.RemoveLibraryProbeStatus(libraryProbeUID(key))
+		}
+	}
+	clear(t.retries)
 }
 
 func (t *LibraryTracker) Run(ctx context.Context, interval time.Duration) {
@@ -222,21 +337,22 @@ func (t *LibraryTracker) Run(ctx context.Context, interval time.Duration) {
 		return
 	}
 
-	baseInterval := interval
-	if baseInterval <= 0 {
-		baseInterval = defaultLibraryScanInterval
-	}
+	runDone := make(chan struct{})
+	t.mu.Lock()
+	t.done = runDone
+	t.mu.Unlock()
+	baseInterval := libraryScanInterval(interval) / 5
 
-	timer := time.NewTimer(initialLibraryScanDelay)
+	timer := time.NewTimer(0)
 	go func() {
+		defer close(runDone)
 		defer timer.Stop()
 		defer atomic.StoreInt32(&t.running, 0)
-		nextInterval := baseInterval
 		for {
 			select {
 			case <-timer.C:
-				nextInterval = nextLibraryScanInterval(t.Scan(), nextInterval, baseInterval, maxLibraryScanInterval)
-				timer.Reset(nextInterval)
+				t.Scan()
+				timer.Reset(baseInterval)
 			case <-ctx.Done():
 				t.Clean()
 				return
@@ -252,45 +368,148 @@ func (t *LibraryTracker) scanLibraries() map[string]struct{} {
 	return t.scanFn(t.re)
 }
 
-func nextLibraryScanInterval(changed bool, current, base, max time.Duration) time.Duration {
-	if base <= 0 {
-		base = defaultLibraryScanInterval
+// Join discovery and detachment before the owning runtime closes its programs.
+func (t *LibraryTracker) Wait() {
+	if t == nil {
+		return
 	}
-	if max < base {
-		max = base
+	t.mu.Lock()
+	done := t.done
+	t.mu.Unlock()
+	if done != nil {
+		<-done
 	}
-	if changed || current < base {
-		return base
-	}
+}
 
-	next := current * 2
-	if next > max {
-		return max
+// Idle periods must not extend the discovery window for a new TLS process.
+func libraryScanInterval(interval time.Duration) time.Duration {
+	if interval <= 0 {
+		return defaultLibraryScanInterval
 	}
-	return next
+	if interval > maxLibraryScanInterval {
+		return maxLibraryScanInterval
+	}
+	return interval
 }
 
 func NewAttachFunc(runtime *bpfutil.Runtime, programs []string) func(string) error {
-	progList := append([]string(nil), programs...)
-	return func(path string) error {
-		uid := shortID(path)
-		log.Info("AddHook: ", path, " ShortID: ", uid)
-		for _, program := range progList {
-			if err := runtime.AttachHook(bpfutil.HookSpec{
-				ID:         bpfutil.HookID{UID: uid, Program: program},
-				BinaryPath: path,
-			}); err != nil {
-				log.Warn(err)
+	return func(path string) error { return attachLibraryPrograms(runtime, path, programs) }
+}
+
+// Optional symbols differ between OpenSSL releases. Required entry/return pairs
+// are attached transactionally; a partially attached library is not available.
+func NewLibraryAttachFunc(runtime *bpfutil.Runtime, required, optional []string) func(LibraryTarget) error {
+	return func(target LibraryTarget) (err error) {
+		path := target.Path
+		file, err := bpfutil.OpenRegularFile(path)
+		if err != nil {
+			return err
+		}
+		defer file.Close() //nolint:errcheck
+		pinnedPath := fmt.Sprintf("/proc/self/fd/%d", file.Fd())
+		pinned, err := resolveBinaryIdentity(pinnedPath)
+		if err != nil {
+			return err
+		}
+		pinned.ctimeNs = 0
+		if target.identity != 0 && pinned.Key() != target.identity {
+			return fmt.Errorf("library changed before attach: %s", path)
+		}
+		reader := bpfutil.NewReadBudgetReader(file, 64<<20)
+		defer func() {
+			reason := ""
+			if err != nil {
+				reason = "read"
+			}
+			if reader.Exceeded() || errors.Is(err, bpfutil.ErrFileReadBudget) {
+				reason = "budget"
+			}
+			exporter.ObserveFileRead("procwatch", "library", reader.BytesRead(), reason)
+		}()
+		f, err := bpfutil.NewELFFile(reader)
+		if err != nil {
+			return err
+		}
+		native32 := goruntime.GOARCH == "386"
+		if (f.Class == elf.ELFCLASS32) != native32 {
+			return fmt.Errorf("TLS library %s has a different userspace ABI", path)
+		}
+		wanted := make(map[string]struct{}, len(required)+len(optional))
+		for _, programs := range [][]string{required, optional} {
+			for _, program := range programs {
+				_, symbol, _ := strings.Cut(program, "__")
+				wanted[symbol] = struct{}{}
 			}
 		}
-		return nil
+		symbols, err := bpfutil.ELFFunctions(f, elf.SHT_DYNSYM, wanted, 16<<20)
+		if err != nil {
+			return fmt.Errorf("TLS symbols: %w", err)
+		}
+		available := map[string]bool{}
+		addresses := make(map[string]uint64)
+		for _, symbol := range symbols {
+			if symbol.Section != elf.SHN_UNDEF {
+				available[symbol.Name] = true
+				addresses[symbol.Name] = symbol.Value
+			}
+		}
+		selected := append([]string(nil), required...)
+		for _, program := range required {
+			_, symbol, _ := strings.Cut(program, "__")
+			if !available[symbol] {
+				return fmt.Errorf("TLS required symbol %s unavailable in %s", symbol, path)
+			}
+		}
+		for _, program := range optional {
+			_, symbol, _ := strings.Cut(program, "__")
+			if available[symbol] {
+				selected = append(selected, program)
+			}
+		}
+		return attachLibraryProgramsWithUID(runtime, path, pinnedPath, target.UID, selected, addresses)
 	}
 }
 
-func NewDetachFunc(runtime *bpfutil.Runtime, programs []string) func(string) error {
+func attachLibraryPrograms(runtime *bpfutil.Runtime, path string, programs []string) error {
+	return attachLibraryProgramsAt(runtime, path, path, programs, nil)
+}
+func attachLibraryProgramsAt(runtime *bpfutil.Runtime, path, stablePath string, programs []string, addresses map[string]uint64) error {
+	return attachLibraryProgramsWithUID(runtime, path, stablePath, shortID(path), programs, addresses)
+}
+func attachLibraryProgramsWithUID(runtime *bpfutil.Runtime, path, stablePath, uid string, programs []string, addresses map[string]uint64) error {
+	if runtime == nil {
+		return fmt.Errorf("library runtime is nil")
+	}
+	var attached []bpfutil.HookID
+	for _, program := range programs {
+		id := bpfutil.HookID{UID: uid, Program: program}
+		_, existed := runtime.LookupHook(id)
+		_, symbol, _ := strings.Cut(program, "__")
+		offset := addresses[symbol]
+		if addresses != nil && offset == 0 {
+			return fmt.Errorf("unresolved TLS symbol %s", symbol)
+		}
+		if err := runtime.AttachHook(bpfutil.HookSpec{ID: id, BinaryPath: stablePath, UprobeOffset: offset}); err != nil {
+			failures := []error{fmt.Errorf("attach %s to %s: %w", program, path, err)}
+			for _, added := range attached {
+				if detachErr := runtime.DetachHookSpec(added); detachErr != nil {
+					failures = append(failures, detachErr)
+				}
+			}
+			return errors.Join(failures...)
+		}
+		if !existed {
+			attached = append(attached, id)
+		}
+	}
+	log.Infof("attached %d library probes to %s", len(programs), path)
+	return nil
+}
+
+func NewDetachFunc(runtime *bpfutil.Runtime, programs []string) func(LibraryTarget) error {
 	progList := append([]string(nil), programs...)
-	return func(path string) error {
-		uid := shortID(path)
+	return func(target LibraryTarget) error {
+		path, uid := target.Path, target.UID
 		log.Info("DetachHook: ", path, " ShortID: ", uid)
 		for _, program := range progList {
 			hookID := bpfutil.HookID{UID: uid, Program: program}
@@ -300,7 +519,7 @@ func NewDetachFunc(runtime *bpfutil.Runtime, programs []string) func(string) err
 			}
 			prog := hook.Program()
 			if err := runtime.DetachHookSpec(hookID); err != nil {
-				log.Error(err)
+				return err
 			}
 			if prog != nil {
 				if err := prog.Close(); err != nil {

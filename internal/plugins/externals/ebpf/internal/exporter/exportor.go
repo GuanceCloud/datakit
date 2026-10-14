@@ -17,6 +17,7 @@ import (
 
 	"github.com/GuanceCloud/cliutils/logger"
 	"github.com/GuanceCloud/cliutils/point"
+
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/pkg/stats"
 )
 
@@ -70,7 +71,7 @@ const (
 	dkLastErr = "/v1/lasterror"
 
 	maxPtSendCount   = 64
-	senderQueueSize  = 32
+	senderQueueSize  = 1024
 	senderWorkerSize = 4
 
 	defaultSenderEnqueueTimeout = time.Second
@@ -152,8 +153,11 @@ func Init(ctx context.Context, opts ...opt) {
 		stats.MustRegister(eAggFlushPointsVec)
 		stats.MustRegister(eAggFlushDurationVec)
 		stats.MustRegister(eCacheEntriesVec)
+		stats.MustRegister(eCacheBytesVec)
 		stats.MustRegister(eCacheEvictionsTotalVec)
 		stats.MustRegister(eSenderQueueLen)
+		stats.MustRegister(eSenderQueueBytes)
+		stats.MustRegister(eDeliveryPoints)
 		stats.MustRegister(eSenderBatchPoints)
 		stats.MustRegister(eSenderBatchBytes)
 		stats.MustRegister(eSenderRequestTotal)
@@ -164,7 +168,15 @@ func Init(ctx context.Context, opts ...opt) {
 		stats.MustRegister(eNetpathPendingCandidates)
 		stats.MustRegister(ePerfLostTotal)
 		stats.MustRegister(ePerfReadErrorsTotal)
+		stats.MustRegister(threadCorrelationMisses)
+		stats.MustRegister(fileReadBytes)
+		stats.MustRegister(fileReads)
+		stats.MustRegister(fileReadErrors)
 		stats.MustRegister(eTPacketStatsTotal)
+		stats.MustRegister(eL7PayloadRecovery)
+		stats.MustRegister(eL7PayloadBytes)
+		stats.MustRegister(eL7PayloadCache)
+		stats.MustRegister(eL7PayloadNamespaces)
 		stats.MustRegister(eNICGroupCountVec)
 		stats.MustRegister(eNICGroupRouteCountVec)
 		stats.MustRegister(eAsyncQueueWaitDurationVec)
@@ -184,16 +196,28 @@ func Init(ctx context.Context, opts ...opt) {
 
 type task struct {
 	targetURL string
-	data      []*point.Point
+	input     string
+	payload   []byte
+	points    int
+	reserved  bool
 }
 
 type Sender struct {
+	workers        sync.WaitGroup
+	cancel         context.CancelFunc
 	ctx            context.Context
 	ch             chan *task
 	httpCli        *http.Client
 	target         *target
 	sampling       *sampling
 	enqueueTimeout time.Duration
+	queueMu        sync.Mutex
+	stopping       bool
+	space          chan struct{}
+	queueBytes     int
+	maxQueueBytes  int
+	retryMin       time.Duration
+	retryMax       time.Duration
 }
 
 type marshaler struct {
@@ -238,9 +262,12 @@ func NewSender(ctx context.Context, target *target, sampling *sampling) *Sender 
 		ctx = context.Background()
 	}
 
+	workCtx, workCancel := context.WithCancel(ctx)
 	sender := &Sender{
-		ctx: ctx,
-		ch:  make(chan *task, senderQueueSize),
+		cancel: workCancel,
+		ctx:    workCtx,
+		ch:     make(chan *task, senderQueueSize),
+		space:  make(chan struct{}, 1),
 		httpCli: &http.Client{
 			Transport: newHTTPTransport(),
 			Timeout:   senderRequestTimeout(),
@@ -248,45 +275,128 @@ func NewSender(ctx context.Context, target *target, sampling *sampling) *Sender 
 		target:         target,
 		sampling:       sampling,
 		enqueueTimeout: senderEnqueueTimeout(),
+		maxQueueBytes:  16 << 20,
+		retryMin:       time.Second,
+		retryMax:       30 * time.Second,
 	}
 	for i := 0; i < senderWorkerSize; i++ {
-		go sender.runner(ctx)
+		sender.workers.Add(1)
+		go func() { defer sender.workers.Done(); sender.runner(workCtx) }()
 	}
 	return sender
 }
 
 func (sender *Sender) runner(ctx context.Context) {
-	m := &marshaler{}
-	var pending *task
-
+	defer func() { sender.queueMu.Lock(); sender.stopping = true; sender.queueMu.Unlock(); sender.discardQueued() }()
 	for {
-		t, nextPending, ok := sender.nextTask(ctx, pending)
-		if !ok {
+		select {
+		case <-ctx.Done():
+			return
+		case t := <-sender.ch:
+			select {
+			case sender.space <- struct{}{}:
+			default:
+			}
+			if t == nil {
+				continue
+			}
+			sender.deliver(ctx, t)
+		}
+	}
+}
+
+func (sender *Sender) deliver(ctx context.Context, t *task) {
+	defer sender.releaseTask(t)
+	delay := sender.retryMin
+	if delay <= 0 {
+		delay = time.Second
+	}
+	maximum := sender.retryMax
+	if maximum <= 0 {
+		maximum = 30 * time.Second
+	}
+	for {
+		result, err := sender.postData(ctx, t.payload, point.Protobuf, t.targetURL)
+		if err == nil {
+			ObserveDelivery(t.input, "delivered", t.points)
 			return
 		}
-		pending = nextPending
-		if t == nil {
-			continue
+		if ctx.Err() != nil {
+			AddSenderDropped("context_canceled", t.points)
+			ObserveDelivery(t.input, "shutdown", t.points)
+			return
 		}
+		if result == "http_bad_payload" {
+			AddSenderDropped(result, t.points)
+			ObserveDelivery(t.input, result, t.points)
+			return
+		}
+		ObserveDelivery(t.input, "retry", t.points)
+		log.Warnf("send %s failed; retain %d points and retry in %s: %v", t.input, t.points, delay, err)
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			AddSenderDropped("context_canceled", t.points)
+			ObserveDelivery(t.input, "shutdown", t.points)
+			return
+		case <-timer.C:
+		}
+		delay = min(delay*2, maximum)
+	}
+}
 
-		t, pending = sender.collectTask(t, pending)
-		if err := sender.request(ctx, m, t); err != nil {
-			log.Error(err)
+func (sender *Sender) releaseTask(t *task) {
+	if t == nil {
+		return
+	}
+	if t.reserved {
+		sender.queueMu.Lock()
+		sender.queueBytes -= len(t.payload)
+		ObserveSenderQueueBytes(sender.queueBytes)
+		sender.queueMu.Unlock()
+		t.reserved = false
+	}
+	t.payload = nil
+	ObserveSenderQueue(len(sender.ch))
+	select {
+	case sender.space <- struct{}{}:
+	default:
+	}
+}
+
+func (sender *Sender) discardQueued() {
+	for {
+		select {
+		case t := <-sender.ch:
+			if t != nil {
+				AddSenderDropped("context_canceled", t.points)
+				ObserveDelivery(t.input, "shutdown", t.points)
+				sender.releaseTask(t)
+			}
+		default:
+			return
 		}
 	}
 }
 
 func (sender *Sender) feed(name string, cat point.Category, data []*point.Point) error {
+	return sender.feedWithSampling(name, cat, data, true)
+}
+
+func (sender *Sender) feedWithSampling(name string, cat point.Category, data []*point.Point, sample bool) error {
 	if sender == nil {
 		return fmt.Errorf("sender not init")
 	}
 
 	catStr := cat.String()
 
-	ePtsVec.WithLabelValues(name, catStr).Add(float64(len(data)))
+	if sample {
+		ePtsVec.WithLabelValues(name, catStr).Add(float64(len(data)))
+	}
 
 	// sampling
-	if sender.sampling != nil {
+	if sample && sender.sampling != nil {
 		data = sender.sampling.sampling(catStr, data)
 	}
 
@@ -299,157 +409,99 @@ func (sender *Sender) feed(name string, cat point.Category, data []*point.Point)
 		return err
 	}
 
+	// Encode before accepting ownership. Retrying never reads mutable points,
+	// changes timestamps or applies sampling a second time.
+	defer clearPointSlice(data)
+	m := &marshaler{}
 	for start := 0; start < len(data); start += maxPtSendCount {
-		end := start + maxPtSendCount
-		if end > len(data) {
-			end = len(data)
+		end := min(start+maxPtSendCount, len(data))
+		payload, err := m.marshalOwned(data[start:end])
+		if err != nil {
+			AddSenderDropped("encode_error", len(data)-start)
+			return err
 		}
-
-		task := &task{
-			targetURL: targetURL,
-			data:      data[start:end:end],
-		}
-
-		reason, err := sender.enqueueTask(task)
+		t := &task{targetURL: targetURL, input: name, payload: payload, points: end - start}
+		reason, err := sender.enqueueTask(t)
 		if err != nil {
 			if remaining := len(data) - end; remaining > 0 {
 				AddSenderDropped(reason, remaining)
-				clearPointSlice(data[end:])
 			}
 			return err
 		}
+		clearPointSlice(data[start:end])
+		ObserveDelivery(name, "queued", t.points)
 	}
 
 	return nil
 }
 
-func (sender *Sender) enqueueTask(task *task) (string, error) {
-	if sender == nil {
-		return "enqueue_error", fmt.Errorf("sender not init")
+func (sender *Sender) enqueueTask(t *task) (string, error) {
+	if sender == nil || sender.ch == nil {
+		return "enqueue_error", fmt.Errorf("sender queue not initialized")
 	}
-	if sender.ch == nil {
-		return "enqueue_error", fmt.Errorf("sender queue not init")
-	}
-	if task == nil || len(task.data) == 0 {
+	if t == nil || t.points == 0 {
 		return "", nil
 	}
-
-	select {
-	case sender.ch <- task:
-		ObserveSenderQueue(len(sender.ch))
-		return "", nil
-	default:
+	if sender.ctx != nil && sender.ctx.Err() != nil {
+		AddSenderDropped("context_canceled", t.points)
+		return "context_canceled", sender.ctx.Err()
 	}
-
+	sender.queueMu.Lock()
+	limit := sender.maxQueueBytes
+	if limit <= 0 {
+		limit = 16 << 20
+	}
+	if len(t.payload) > limit-sender.queueBytes {
+		sender.queueMu.Unlock()
+		AddSenderDropped("byte_limit", t.points)
+		ObserveDelivery(t.input, "byte_limit", t.points)
+		return "byte_limit", fmt.Errorf("sender memory budget full")
+	}
+	sender.queueBytes += len(t.payload)
+	t.reserved = true
+	ObserveSenderQueueBytes(sender.queueBytes)
+	sender.queueMu.Unlock()
 	timeout := sender.enqueueTimeout
 	if timeout <= 0 {
 		timeout = defaultSenderEnqueueTimeout
 	}
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
-
 	var done <-chan struct{}
 	if sender.ctx != nil {
 		done = sender.ctx.Done()
 	}
-
-	select {
-	case sender.ch <- task:
-		ObserveSenderQueue(len(sender.ch))
-		return "", nil
-	case <-done:
-		AddSenderDropped("context_canceled", len(task.data))
-		releaseTaskPoints(task)
-		return "context_canceled", sender.ctx.Err()
-	case <-timer.C:
-		AddSenderDropped("queue_full", len(task.data))
-		releaseTaskPoints(task)
-		return "queue_full", fmt.Errorf("sender queue full for %s after %s", task.targetURL, timeout)
-	}
-}
-
-func (sender *Sender) nextTask(ctx context.Context, pending *task) (*task, *task, bool) {
-	if pending != nil {
-		return pending, nil, true
-	}
-
-	select {
-	case t, ok := <-sender.ch:
-		ObserveSenderQueue(len(sender.ch))
-		return t, nil, ok
-	case <-ctx.Done():
-		return nil, nil, false
-	}
-}
-
-func (sender *Sender) collectTask(current *task, pending *task) (*task, *task) {
-	if current == nil {
-		return nil, pending
-	}
-
-	if pending != nil {
-		if merged, rest, ok := mergeTask(current, pending); ok {
-			current = merged
-			pending = rest
-		} else {
-			return current, pending
+	for {
+		sender.queueMu.Lock()
+		stopped := sender.stopping || (sender.ctx != nil && sender.ctx.Err() != nil)
+		if !stopped {
+			select {
+			case sender.ch <- t:
+				sender.queueMu.Unlock()
+				ObserveSenderQueue(len(sender.ch))
+				return "", nil
+			default:
+			}
 		}
-	}
-
-	for len(current.data) < maxPtSendCount {
+		sender.queueMu.Unlock()
+		if stopped {
+			AddSenderDropped("context_canceled", t.points)
+			sender.releaseTask(t)
+			return "context_canceled", context.Canceled
+		}
 		select {
-		case next, ok := <-sender.ch:
-			if !ok {
-				return current, nil
-			}
-			if next == nil {
-				continue
-			}
-
-			merged, rest, ok := mergeTask(current, next)
-			if !ok {
-				return current, next
-			}
-			current = merged
-			pending = rest
-			if pending != nil {
-				return current, pending
-			}
-		default:
-			return current, pending
+		case <-sender.space:
+		case <-done:
+			AddSenderDropped("context_canceled", t.points)
+			sender.releaseTask(t)
+			return "context_canceled", sender.ctx.Err()
+		case <-timer.C:
+			AddSenderDropped("queue_full", t.points)
+			ObserveDelivery(t.input, "queue_full", t.points)
+			sender.releaseTask(t)
+			return "queue_full", fmt.Errorf("sender queue full for %s after %s", t.targetURL, timeout)
 		}
 	}
-
-	return current, pending
-}
-
-func mergeTask(current, next *task) (*task, *task, bool) {
-	switch {
-	case current == nil:
-		return next, nil, true
-	case next == nil:
-		return current, nil, true
-	case current.targetURL != next.targetURL:
-		return current, nil, false
-	}
-
-	if len(current.data) >= maxPtSendCount || len(next.data) == 0 {
-		return current, nil, true
-	}
-
-	remain := maxPtSendCount - len(current.data)
-	if remain <= 0 {
-		return current, next, true
-	}
-
-	if remain >= len(next.data) {
-		current.data = append(current.data, next.data...)
-		return current, nil, true
-	}
-
-	current.data = append(current.data, next.data[:remain]...)
-	next.data = next.data[remain:]
-	return current, next, true
 }
 
 func (sender *Sender) buildRequestURL(name string, cat point.Category) (string, error) {
@@ -466,42 +518,6 @@ func (sender *Sender) buildRequestURL(name string, cat point.Category) (string, 
 	}
 
 	return targetURL + "?input=" + url.QueryEscape(name), nil
-}
-
-func (sender *Sender) request(ctx context.Context, m *marshaler, data *task) error {
-	if data == nil || len(data.data) == 0 {
-		return nil
-	}
-	defer releaseTaskPoints(data)
-	if sender == nil {
-		return fmt.Errorf("sender not init")
-	}
-	if m == nil {
-		return fmt.Errorf("no marshaler")
-	}
-	if sender.httpCli == nil {
-		return fmt.Errorf("no http client")
-	}
-
-	payload, err := m.marshal(data.data)
-	if err != nil {
-		return fmt.Errorf("encode %d pts: %w", len(data.data), err)
-	}
-	ObserveSenderBatch(len(data.data), len(payload))
-
-	if _, err := sender.postData(ctx, payload, point.Protobuf, data.targetURL); err != nil {
-		return fmt.Errorf("post %d pts: %w", len(data.data), err)
-	}
-
-	return nil
-}
-
-func releaseTaskPoints(t *task) {
-	if t == nil {
-		return
-	}
-	clearPointSlice(t.data)
-	t.data = nil
 }
 
 func clearPointSlice(pts []*point.Point) {
@@ -542,6 +558,14 @@ func (m *marshaler) marshal(pts []*point.Point) ([]byte, error) {
 	return m.buf[:n], nil
 }
 
+// Hand the encoded allocation directly to its single owner. Subsequent batches
+// must allocate their own bytes; retries never observe a reused scratch buffer.
+func (m *marshaler) marshalOwned(pts []*point.Point) ([]byte, error) {
+	payload, err := m.marshal(pts)
+	m.buf = nil
+	return payload, err
+}
+
 func (m *marshaler) releasePBPoints() {
 	if m == nil {
 		return
@@ -580,13 +604,21 @@ func (sender *Sender) postData(ctx context.Context, buf []byte, enc point.Encodi
 
 	if resp.StatusCode != http.StatusOK {
 		result := "http_error"
-		switch resp.StatusCode / 100 {
-		case 4:
+		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusRequestEntityTooLarge {
+			result = "http_bad_payload"
+		}
+		switch {
+		case result == "http_bad_payload":
+		case resp.StatusCode/100 == 4:
 			result = "http_4xx"
-		case 5:
+		case resp.StatusCode/100 == 5:
 			result = "http_5xx"
 		}
+
 		ObserveSenderRequest(result, time.Since(start))
+		if result == "http_bad_payload" {
+			return result, fmt.Errorf("%w: url %s, http status code: %d", ErrBadPayload, url, resp.StatusCode)
+		}
 		return result, fmt.Errorf("url %s, http status code: %d",
 			url, resp.StatusCode)
 	}
@@ -633,4 +665,40 @@ func FeedLastError(extnlErr ExternalLastErr) error {
 	}
 
 	return nil
+}
+
+// Close retains accepted immutable batches until delivered or the caller's
+// bounded shutdown deadline. Producers must stop before invoking it.
+func (sender *Sender) Close(ctx context.Context) {
+	if sender == nil || sender.cancel == nil {
+		return
+	}
+	sender.queueMu.Lock()
+	sender.stopping = true
+	sender.queueMu.Unlock()
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		sender.queueMu.Lock()
+		empty := sender.queueBytes == 0
+		sender.queueMu.Unlock()
+		if empty {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			sender.cancel()
+			sender.workers.Wait()
+			return
+		case <-sender.space:
+		case <-ticker.C:
+		}
+	}
+	sender.cancel()
+	sender.workers.Wait()
+}
+func Close(ctx context.Context) { globalSender.Close(ctx) }
+
+func FeedSelectedPoint(name string, cat point.Category, data []*point.Point) error {
+	return globalSender.feedWithSampling(name, cat, data, false)
 }

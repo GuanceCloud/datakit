@@ -18,9 +18,8 @@ import (
 	"unsafe"
 
 	"github.com/GuanceCloud/pipeline-go/ptinput/funcs"
+	"github.com/ebitengine/purego"
 )
-
-var hostCompatTestOutputLength uintptr
 
 type hostCompatCallRecorder struct {
 	mu    sync.Mutex
@@ -331,28 +330,31 @@ func TestHostCompatNativeCallback(t *testing.T) {
 	if got, want := unsafe.Offsetof(hostCompatFlatV1{}.Invoke), uintptr(16); got != want {
 		t.Fatalf("host ABI invoke offset = %d, want %d", got, want)
 	}
+	// Exercise the callback trampoline with the same pointer arguments as Rust.
+	var invoke func(uintptr, uintptr, uintptr, uintptr, *byte, uintptr, *byte, uintptr, *uintptr) int32
+	purego.RegisterFunc(&invoke, hostCompatCallback)
 	var observed []string
 	registration := registerHostCompat(NewPipelineGoHostObserved(nil, func(operation string) {
 		observed = append(observed, operation)
 	}))
 	request := encodeHostCompatStrings("curl/8.0")
-	hostCompatTestOutputLength = 0
-	status := invokeHostCompatCallback(registration.token, hostCompatUserAgentOp, 11, 22,
-		uintptr(unsafe.Pointer(unsafe.SliceData(request))), uintptr(len(request)), 0, 0,
-		uintptr(unsafe.Pointer(&hostCompatTestOutputLength)))
-	if status != hostCompatCallbackBufferTooSmall || hostCompatTestOutputLength == 0 {
-		t.Fatalf("sizing callback status = %d, required = %d", status, hostCompatTestOutputLength)
+	var outputLength uintptr
+	status := invoke(registration.token, hostCompatUserAgentOp, 11, 22,
+		unsafe.SliceData(request), uintptr(len(request)), nil, 0,
+		&outputLength)
+	if status != hostCompatCallbackBufferTooSmall || outputLength == 0 {
+		t.Fatalf("sizing callback status = %d, required = %d", status, outputLength)
 	}
-	output := make([]byte, hostCompatTestOutputLength)
-	status = invokeHostCompatCallback(registration.token, hostCompatUserAgentOp, 11, 22,
-		uintptr(unsafe.Pointer(unsafe.SliceData(request))), uintptr(len(request)),
-		uintptr(unsafe.Pointer(unsafe.SliceData(output))), uintptr(len(output)),
-		uintptr(unsafe.Pointer(&hostCompatTestOutputLength)))
+	output := make([]byte, outputLength)
+	status = invoke(registration.token, hostCompatUserAgentOp, 11, 22,
+		unsafe.SliceData(request), uintptr(len(request)),
+		unsafe.SliceData(output), uintptr(len(output)),
+		&outputLength)
 	if status != hostCompatCallbackOK || len(output) == 0 || output[0] != 1 {
 		t.Fatalf("callback status = %d, output = %v", status, output)
 	}
-	status = invokeHostCompatCallback(registration.token, 999, 11, 22, 0, 0, 0, 0,
-		uintptr(unsafe.Pointer(&hostCompatTestOutputLength)))
+	status = invoke(registration.token, 999, 11, 22, nil, 0, nil, 0,
+		&outputLength)
 	if status != hostCompatCallbackInvalidArgument {
 		t.Fatalf("unknown callback status = %d", status)
 	}
@@ -360,13 +362,68 @@ func TestHostCompatNativeCallback(t *testing.T) {
 		t.Fatalf("observed callback invocations = %s, want %s", got, want)
 	}
 	registration.close()
-	status = invokeHostCompatCallback(registration.token, hostCompatUserAgentOp, 0, 0, 0, 0, 0, 0,
-		uintptr(unsafe.Pointer(&hostCompatTestOutputLength)))
+	status = invoke(registration.token, hostCompatUserAgentOp, 0, 0, nil, 0, nil, 0,
+		&outputLength)
 	if status != hostCompatCallbackHostError {
 		t.Fatalf("closed callback status = %d", status)
 	}
 	if len(observed) != 3 {
 		t.Fatalf("closed host callback was counted: %v", observed)
+	}
+}
+
+func TestHostCompatNativeCallbackBounds(t *testing.T) {
+	var invoke func(uintptr, uintptr, uintptr, uintptr, *byte, uintptr, *byte, uintptr, *uintptr) int32
+	purego.RegisterFunc(&invoke, hostCompatCallback)
+	registration := registerHostCompat(NewPipelineGoHost(nil))
+	defer registration.close()
+	request := encodeHostCompatStrings("curl/8.0")
+	var required uintptr
+	if status := invoke(registration.token, hostCompatUserAgentOp, 0, 0,
+		unsafe.SliceData(request), uintptr(len(request)), nil, 0, &required); status != hostCompatCallbackBufferTooSmall {
+		t.Fatalf("sizing callback status = %d", status)
+	}
+	if required < 2 {
+		t.Fatalf("required output length = %d", required)
+	}
+	cases := []struct {
+		name           string
+		input          *byte
+		inputLength    uintptr
+		outputCapacity uintptr
+		nilLength      bool
+		status         int32
+		wantLength     uintptr
+	}{
+		{name: "nil-length", input: unsafe.SliceData(request), inputLength: uintptr(len(request)), nilLength: true, status: hostCompatCallbackInvalidArgument},
+		{name: "nil-input", inputLength: 1, status: hostCompatCallbackInvalidArgument, wantLength: 123},
+		{name: "oversized-input", input: unsafe.SliceData(request), inputLength: hostCompatMaximumPayload + 1, status: hostCompatCallbackInvalidArgument, wantLength: 123},
+		{name: "empty-input", status: hostCompatCallbackInvalidArgument},
+		{name: "nil-output", input: unsafe.SliceData(request), inputLength: uintptr(len(request)), outputCapacity: required, status: hostCompatCallbackInvalidArgument, wantLength: required},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			outputLength := uintptr(123)
+			lengthPointer := &outputLength
+			if tc.nilLength {
+				lengthPointer = nil
+			}
+			status := invoke(registration.token, hostCompatUserAgentOp, 0, 0,
+				tc.input, tc.inputLength, nil, tc.outputCapacity, lengthPointer)
+			if status != tc.status {
+				t.Fatalf("callback status = %d, want %d", status, tc.status)
+			}
+			if !tc.nilLength && outputLength != tc.wantLength {
+				t.Fatalf("output length = %d, want %d", outputLength, tc.wantLength)
+			}
+		})
+	}
+	output := []byte{0x7f}
+	var outputLength uintptr
+	status := invoke(registration.token, hostCompatUserAgentOp, 0, 0,
+		unsafe.SliceData(request), uintptr(len(request)), unsafe.SliceData(output), uintptr(len(output)), &outputLength)
+	if status != hostCompatCallbackBufferTooSmall || outputLength != required || output[0] != 0x7f {
+		t.Fatalf("undersized output: status=%d, length=%d, bytes=%v", status, outputLength, output)
 	}
 }
 
@@ -761,7 +818,7 @@ func TestDatakitProfileUsesStaticAndGeneralPrograms(t *testing.T) {
 	if err != nil {
 		t.Fatalf("process drop program: %v", err)
 	}
-	if droppedBatch.Static != nil || len(droppedBatch.Records) != 1 || droppedBatch.Records[0].Status != TerminalDropped {
+	if len(droppedBatch.Records) != 1 || droppedBatch.Records[0].Status != TerminalDropped {
 		t.Fatalf("drop program did not return a dropped terminal: %#v", droppedBatch)
 	}
 

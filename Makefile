@@ -66,7 +66,7 @@ FLAMESHOT_VERSION            ?= NOT_SET
 DCA_VERSION                  ?= NOT_SET
 DATAWAY_URL                  ?= NOT_SET
 GIT_BRANCH                   ?= $(shell git rev-parse --abbrev-ref HEAD)
-DATAKIT_EBPF_ARCHS           ?= linux/arm64,linux/amd64
+DATAKIT_EBPF_ARCHS           ?= linux/arm64,linux/amd64,linux/386
 RACE_DETECTION               ?= off
 AUTO_FIX                     ?= false
 UT_EXCLUDE                   ?= "-"
@@ -92,7 +92,7 @@ EXTERNAL_EBPF_ARGS           ?=
 EXTERNAL_EBPF_TARGET         ?= build
 DK_BPF_KERNEL_SRC_PATH       ?=
 EXTERNAL_SYSROOT_BASE        ?= /opt/sysroots/debian10
-EBPF_CI_ARCHS                ?= amd64 arm64
+EBPF_CI_ARCHS                ?= amd64 arm64 386
 EBPF_CI_DOCKER_PLATFORM      ?= linux/$(shell go env GOARCH)
 
 AWS_REGIONS ?= ""
@@ -296,10 +296,12 @@ ebpf_nocgo_ci: prepare
 	rm -rf .tmp/dk-ebpf-ci-* .tmp/datakit-ebpf-linux-*-nocgo; \
 	mkdir -p .tmp; \
 	for arch in $(EBPF_CI_ARCHS); do \
+		header_arch="$$arch"; \
+		if [ "$$header_arch" = "386" ]; then header_arch=amd64; fi; \
 		echo "===== build ebpf objects in dk build env: linux/$$arch ====="; \
 		docker run --rm --platform "$(EBPF_CI_DOCKER_PLATFORM)" \
 			-v "$(CURDIR):/work" -w /work "$$image" \
-			bash -lc "make --no-print-directory -C externals build_external_local EXTERNAL_NAME=ebpf EXTERNAL_GOOS=linux EXTERNAL_ARCH=$$arch EXTERNAL_OUTDIR=/work/.tmp/dk-ebpf-ci-$$arch EXTERNAL_OUTPUT=datakit-ebpf GO_MODULE_MODE=$(GO_MODULE_MODE) DK_BPF_KERNEL_SRC_PATH=/usr/src/linux-headers-$$arch EXTERNAL_EBPF_TARGET=bpfobjs"; \
+			bash -lc "make --no-print-directory -C externals build_external_local EXTERNAL_NAME=ebpf EXTERNAL_GOOS=linux EXTERNAL_ARCH=$$arch EXTERNAL_OUTDIR=/work/.tmp/dk-ebpf-ci-$$arch EXTERNAL_OUTPUT=datakit-ebpf GO_MODULE_MODE=$(GO_MODULE_MODE) DK_BPF_KERNEL_SRC_PATH=/usr/src/linux-headers-$$header_arch EXTERNAL_EBPF_TARGET=bpfobjs"; \
 		docker run --rm --platform "$(EBPF_CI_DOCKER_PLATFORM)" \
 			-v "$(CURDIR):/work" -w /work "$$image" \
 			chown -R "$$(id -u):$$(id -g)" "/work/.tmp/dk-ebpf-ci-$$arch" "/work/internal/plugins/externals/ebpf/internal/c/elf/linux_$$arch"; \

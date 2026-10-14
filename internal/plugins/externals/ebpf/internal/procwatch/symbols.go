@@ -7,18 +7,15 @@ import (
 	"debug/buildinfo"
 	"debug/dwarf"
 	"debug/elf"
-	"debug/gosym"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
 
-	gosym2 "github.com/grafana/pyroscope/ebpf/symtab/gosym"
 	bpfutil "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
 )
 
-const defaultRuntimeGGoidOffset = uint64(152)
+var errDWARFFieldMissing = errors.New("DWARF struct field missing")
 
 var goVersionPattern = regexp.MustCompile(`\bgo(\d+)\.(\d+)\b`)
 
@@ -29,19 +26,7 @@ type symbolLocation struct {
 }
 
 func findSymbol(elfFile *elf.File, funcName string) ([]elf.Symbol, error) {
-	symbols, err := elfFile.Symbols()
-	if err != nil {
-		return nil, fmt.Errorf("failed to obtain symbol table: %w", err)
-	}
-
-	var matched []elf.Symbol
-	for _, sym := range symbols {
-		if elf.ST_TYPE(sym.Info) == elf.STT_FUNC && sym.Name == funcName {
-			matched = append(matched, sym)
-		}
-	}
-	bpfutil.SanitizeUprobeAddresses(elfFile, matched)
-	return matched, nil
+	return bpfutil.ELFFunctions(elfFile, elf.SHT_SYMTAB, map[string]struct{}{funcName: {}}, 32<<20)
 }
 
 func parseGoVersion(version string) ([2]int, bool) {
@@ -82,43 +67,15 @@ func findGoRuntimeExecuteWithSource(elfFile *elf.File, symbolName string) (*symb
 		return findGoRuntimeExecuteFromSymtab(elfFile, symbolName)
 	}
 
-	pclntab, err := pclnSection.Data()
-	if err != nil {
-		return findGoRuntimeExecuteFromSymtab(elfFile, symbolName)
-	}
-
-	textStart := gosym2.ParseRuntimeTextFromPclntab18(pclntab)
-	if textStart == 0 {
-		textStart = textSection.Addr
-	}
-	if textStart < textSection.Addr || textStart >= textSection.Addr+textSection.Size {
-		return findGoRuntimeExecuteFromSymtab(elfFile, symbolName)
-	}
-
-	symbol, err := findGoRuntimeExecuteFromPCLN(elfFile, pclntab, textStart, symbolName)
+	symbol, err := findGoPCLNSymbol(elfFile, pclnSection, symbolName)
 	if err == nil {
 		return symbol, "gopclntab", nil
 	}
-
-	if len(pclntab) < 4 || binary.LittleEndian.Uint32(pclntab[0:4]) != 0xFFFFFFF1 {
-		return findGoRuntimeExecuteFromSymtab(elfFile, symbolName)
+	fallback, source, fallbackErr := findGoRuntimeExecuteFromSymtab(elfFile, symbolName)
+	if fallbackErr == nil {
+		return fallback, source, nil
 	}
-
-	patched := append([]byte(nil), pclntab...)
-	binary.LittleEndian.PutUint32(patched[0:4], 0xFFFFFFF0)
-
-	patchedSymbol, patchedErr := findGoRuntimeExecuteFromPCLN(elfFile, patched, textStart, symbolName)
-	if patchedErr == nil {
-		return patchedSymbol, "gopclntab-patched", nil
-	}
-	symtabSymbol, source, symtabErr := findGoRuntimeExecuteFromSymtab(elfFile, symbolName)
-	if symtabErr == nil {
-		return symtabSymbol, source, nil
-	}
-	return nil, "", fmt.Errorf(
-		"resolve %s from gopclntab failed before and after Go 1.20 magic patch: %w / %v / symtab: %v",
-		symbolName, err, patchedErr, symtabErr,
-	)
+	return nil, "", fmt.Errorf("resolve %s: pclntab: %w; symtab: %v", symbolName, err, fallbackErr)
 }
 
 func findGoRuntimeExecuteFromSymtab(elfFile *elf.File, symbolName string) (*symbolLocation, string, error) {
@@ -143,34 +100,19 @@ func findGoRuntimeExecuteFromSymtab(elfFile *elf.File, symbolName string) (*symb
 	return location, "symtab", nil
 }
 
-func findGoRuntimeExecuteFromPCLN(elfFile *elf.File, pclntab []byte, textStart uint64, symbolName string) (*symbolLocation, error) {
-	lineTable := gosym.NewLineTable(pclntab, textStart)
-	table, err := gosym.NewTable(nil, lineTable)
-	if err != nil {
-		return nil, err
-	}
-	if len(table.Funcs) == 0 {
-		return nil, errors.New("gosymtab: no symbols found")
-	}
-
-	for _, fn := range table.Funcs {
-		if fn.Name == symbolName {
-			return normalizeSymbolLocation(elfFile, &symbolLocation{
-				Name:  fn.Name,
-				Start: fn.Entry,
-				End:   fn.End,
-			}), nil
-		}
-	}
-
-	return nil, fmt.Errorf("symbol %s not found", symbolName)
-}
-
 func resolveGoVersion(binPath string, elfFile *elf.File) ([2]int, bool) {
 	if binPath != "" {
-		if buildInfo, err := buildinfo.ReadFile(binPath); err == nil {
-			if version, ok := parseGoVersion(buildInfo.GoVersion); ok {
-				return version, true
+		file, openErr := bpfutil.OpenRegularFile(binPath)
+		if openErr == nil {
+			defer file.Close() //nolint:errcheck
+			reader := bpfutil.NewReadBudgetReader(file, 4<<20)
+			if _, err := bpfutil.NewELFFile(reader); err != nil {
+				return [2]int{}, false
+			}
+			if buildInfo, err := buildinfo.Read(reader); err == nil {
+				if version, ok := parseGoVersion(buildInfo.GoVersion); ok {
+					return version, true
+				}
 			}
 		}
 	}
@@ -179,7 +121,7 @@ func resolveGoVersion(binPath string, elfFile *elf.File) ([2]int, bool) {
 		return [2]int{}, false
 	}
 
-	dw, err := elfFile.DWARF()
+	dw, err := boundedDWARF(elfFile)
 	if err != nil {
 		return [2]int{}, false
 	}
@@ -215,23 +157,44 @@ func resolveGoVersionFromDWARF(data *dwarf.Data) ([2]int, bool) {
 
 func resolveGoRuntimeGoidOffset(elfFile *elf.File) (uint64, string, error) {
 	if elfFile == nil {
-		return 0, "", errors.New("nil elf file")
+		return 0, "unavailable", errors.New("nil elf file")
 	}
-
-	dw, err := elfFile.DWARF()
+	dw, err := boundedDWARF(elfFile)
 	if err != nil {
-		return defaultRuntimeGGoidOffset, "fallback", nil
+		return 0, "unavailable", err
 	}
-
 	offset, err := getStructFieldOffsetFromDWARF(dw, []string{"runtime.g", "g"}, "goid")
 	if err != nil {
-		// Some Go toolchains emit DWARF that our lightweight struct walker
-		// cannot reliably resolve even though the runtime layout is otherwise
-		// compatible. Fall back to the long-standing default offset instead of
-		// disabling tracing for the whole process.
-		return defaultRuntimeGGoidOffset, "fallback", nil
+		return 0, "unavailable", err
 	}
 	return offset, "dwarf", nil
+}
+
+// Layouts are checked against runtime2.go for released Go 1.15 through 1.26.
+// syscallbp arrived in 1.23; gobuf.ret disappeared in 1.25. Unknown toolchains
+// require real DWARF rather than guessing an offset from the collector's ABI.
+func knownRuntimeGoidOffset(version [2]int, arch string) (uint64, bool) {
+	if version[0] != 1 || version[1] < 15 || version[1] > 26 {
+		return 0, false
+	}
+	var pointerSize uint64
+	switch arch {
+	case "386":
+		pointerSize = 4
+	case "amd64", "arm64":
+		pointerSize = 8
+	default:
+		return 0, false
+	}
+	pointers := uint64(18)
+	if version[1] == 23 || version[1] == 24 {
+		pointers++
+	}
+	return pointers*pointerSize + 8, true
+}
+
+func boundedDWARF(f *elf.File) (*dwarf.Data, error) {
+	return bpfutil.BoundedDWARF(f, 64<<20)
 }
 
 func resolveGoRuntimeRegisterABI(goVersion [2]int, known bool, arch string) (bool, error) {
@@ -244,6 +207,8 @@ func resolveGoRuntimeRegisterABI(goVersion [2]int, known bool, arch string) (boo
 	}
 
 	switch arch {
+	case "386":
+		return false, nil
 	case "amd64":
 		return goVersion[1] >= 17, nil
 	case "arm64":
@@ -268,13 +233,20 @@ func getStructFieldOffsetFromDWARF(data *dwarf.Data, structNames []string, field
 			if name, _ := ent.Val(dwarf.AttrName).(string); name != "" {
 				for _, candidate := range structNames {
 					if name == candidate {
-						return getStructFieldOffsetFromDWARFEntry(r, ent, fieldName)
+						offset, fieldErr := getStructFieldOffsetFromDWARFEntry(r, ent, fieldName)
+						if fieldErr == nil {
+							return offset, nil
+						}
+						if !errors.Is(fieldErr, errDWARFFieldMissing) {
+							return 0, fieldErr
+						}
+						break
 					}
 				}
 			}
 		}
 
-		if ent.Children {
+		if ent.Children && ent.Tag != dwarf.TagCompileUnit {
 			r.SkipChildren()
 		}
 	}
@@ -284,7 +256,7 @@ func getStructFieldOffsetFromDWARF(data *dwarf.Data, structNames []string, field
 
 func getStructFieldOffsetFromDWARFEntry(r *dwarf.Reader, ent *dwarf.Entry, fieldName string) (uint64, error) {
 	if !ent.Children {
-		return 0, fmt.Errorf("struct has no children")
+		return 0, fmt.Errorf("%w: struct has no children", errDWARFFieldMissing)
 	}
 
 	for {
@@ -307,7 +279,7 @@ func getStructFieldOffsetFromDWARFEntry(r *dwarf.Reader, ent *dwarf.Entry, field
 		}
 	}
 
-	return 0, fmt.Errorf("field %q not found", fieldName)
+	return 0, fmt.Errorf("%w: %q", errDWARFFieldMissing, fieldName)
 }
 
 func dwarfFieldOffset(ent *dwarf.Entry) (uint64, error) {
@@ -335,4 +307,29 @@ func normalizeSymbolLocation(elfFile *elf.File, sym *symbolLocation) *symbolLoca
 		}
 	}
 	return sym
+}
+
+// Linux x86 prefixes are checked against released runtime2.go/signal_unix.go.
+// Go1.19..1.24 explicitly pad m.divmod on386; Go1.25 removes gobuf.ret.
+func knownRuntimeMachineLayout(version [2]int, arch string) (gm, curg uint64, known bool) {
+	if version[0] != 1 || version[1] < 15 || version[1] > 26 {
+		return 0, 0, false
+	}
+	width := uint64(8)
+	curg = 192
+	switch arch {
+	case "amd64":
+	case "386":
+		width = 4
+		curg = 104
+		if version[1] >= 19 && version[1] <= 24 {
+			curg += 4
+		}
+	default:
+		return 0, 0, false
+	}
+	if version[1] >= 25 {
+		curg -= width
+	}
+	return 6 * width, curg, true
 }

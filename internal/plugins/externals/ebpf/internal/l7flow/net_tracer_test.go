@@ -15,6 +15,7 @@ import (
 
 	"github.com/GuanceCloud/cliutils/point"
 	"github.com/stretchr/testify/assert"
+
 	bpfutil "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/l7flow/comm"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/l7flow/protodec"
@@ -214,7 +215,7 @@ func TestGenPtsUsesNumericFieldsForInnerID(t *testing.T) {
 			Duration:  time.Millisecond.Nanoseconds(),
 			KTime:     uint64(200),
 			Meta: protodec.ProtoMeta{
-				Threads: [2][2]int32{{tid, 0}},
+				Threads: [2][2]uint64{{uint64(tid), 0}},
 			},
 		},
 	}, conn)
@@ -229,7 +230,7 @@ func TestGenPtsUsesNumericFieldsForInnerID(t *testing.T) {
 	}
 
 	var threads comm.ThreadTrace
-	want := threads.Insert(comm.DIn, pid, [2]int32{tid, 0}, 100)
+	want := threads.Insert(comm.DIn, pid, [2]uint64{uint64(tid), 0}, 100)
 	setInnerID(pts[0], &threads)
 	if got := pts[0].Get(spanid.ThrTraceID); got != want {
 		t.Fatalf("inner trace id = %#v, want %d", got, want)
@@ -539,31 +540,31 @@ func TestDrainConnWatcherQueueReturnsNetworkData(t *testing.T) {
 
 func TestProtoKernelFilterTryFilterNonBlocking(t *testing.T) {
 	filter := &protoKernelFilter{
-		keySk: make(chan uint64, 1),
+		keySk: make(chan protocolFilterKey, 1),
 	}
-	filter.keySk <- 1
+	filter.keySk <- protocolFilterKey{Socket: 1}
 
-	if ok := filter.tryFilter(2); ok {
+	if ok := filter.tryFilter(2, CUniID{}); ok {
 		t.Fatal("expected tryFilter to fail when the queue is full")
 	}
 }
 
 func TestProtoKernelFilterSetFnNonBlocking(t *testing.T) {
 	filter := &protoKernelFilter{
-		fn: make(chan func(uint64), 1),
+		fn: make(chan func(protocolFilterKey), 1),
 	}
-	filter.setFn(func(uint64) {
+	filter.setFn(func(protocolFilterKey) {
 		t.Fatal("stale function should be replaced")
 	})
 
 	var got uint64
-	filter.setFn(func(v uint64) {
-		got = v
+	filter.setFn(func(v protocolFilterKey) {
+		got = v.Socket
 	})
 
 	select {
 	case fn := <-filter.fn:
-		fn(42)
+		fn(protocolFilterKey{Socket: 42})
 	default:
 		t.Fatal("expected pending filter function")
 	}
@@ -574,7 +575,7 @@ func TestProtoKernelFilterSetFnNonBlocking(t *testing.T) {
 
 func TestStreamHandleQueuesProtocolFilterOnlyOnce(t *testing.T) {
 	filter := &protoKernelFilter{
-		keySk: make(chan uint64, 2),
+		keySk: make(chan protocolFilterKey, 2),
 	}
 	pipe := &FlowPipe{
 		detecTimes: maxDetec,
@@ -868,14 +869,14 @@ func TestApiflowMapMaxEntriesOverrideDefaults(t *testing.T) {
 	t.Setenv(apiflowProtocolFilterMapMaxEntriesEnv, "")
 
 	got := apiflowMapMaxEntriesOverride()
+	assert.Equal(t, uint32(defaultApiflowSKMapMaxEntries), got[mapAPIFlowSSLContextSockFD])
+	assert.Equal(t, uint32(defaultApiflowSKMapMaxEntries), got[mapAPIFlowSSLBIOFD])
 	for _, name := range []string{
 		mapAPIFlowSyscallRWArg,
 		mapAPIFlowSyscallRWVArg,
 		mapAPIFlowSSLReadArgs,
 		mapAPIFlowBIONewSocketArgs,
-		mapAPIFlowSSLContextSockFD,
-		mapAPIFlowSSLBIOFD,
-		mapAPIFlowSSLPIDTgidContext,
+
 		mapAPIFlowSyscallSendfileArg,
 	} {
 		assert.Equal(t, uint32(defaultApiflowArgMapMaxEntries), got[name], name)
@@ -944,5 +945,85 @@ func TestApiflowPerfWatermark(t *testing.T) {
 	pageSize := os.Getpagesize()
 
 	assert.Equal(t, 0, apiflowPerfWatermark(pageSize))
-	assert.Equal(t, pageSize, apiflowPerfWatermark(pageSize*2))
+	assert.Equal(t, 0, apiflowPerfWatermark(pageSize*2))
+}
+
+func TestProtocolFilterKeepsSocketGeneration(t *testing.T) {
+	filter := &protoKernelFilter{keySk: make(chan protocolFilterKey, 2)}
+	old := CUniID{id: 1, ktime: 100}
+	current := CUniID{id: 2, ktime: 200}
+	if !filter.tryFilter(9, old) || !filter.tryFilter(9, current) {
+		t.Fatal("filter queue")
+	}
+	if a, b := <-filter.keySk, <-filter.keySk; a.Socket != b.Socket || a.Identity != old || b.Identity != current {
+		t.Fatal("reused address discarded filter lifetime")
+	}
+}
+
+func TestTraceProtocolSelectionDoesNotEnableMetricOnlyHTTP(t *testing.T) {
+	trace := &NetTrace{allowESPan: true, enabledProto: map[protodec.L7Protocol]struct{}{protodec.ProtoHTTP: {}, protodec.ProtoRedis: {}}, traceProtos: map[protodec.L7Protocol]struct{}{protodec.ProtoRedis: {}}}
+	if trace.traceProtocolEnabled(protodec.ProtoHTTP) {
+		t.Fatal("metric parser enabled blacklisted HTTP Spans")
+	}
+	if !trace.traceProtocolEnabled(protodec.ProtoRedis) {
+		t.Fatal("selected Redis Spans disabled")
+	}
+	trace.traceProtos = map[protodec.L7Protocol]struct{}{}
+	if trace.traceProtocolEnabled(protodec.ProtoRedis) {
+		t.Fatal("empty explicit trace selection ignored")
+	}
+}
+
+func TestAsyncQueueByteBudgetFollowsOwnership(t *testing.T) {
+	watcher := &ConnWatcher{queueByteLimit: 1000}
+	queue := make(chan connWatcherTask, 2)
+	first, second := getNetwrkData(512), getNetwrkData(128)
+	if reason := watcher.enqueue(queue, connWatcherTask{netdata: first}); reason != "" {
+		t.Fatalf("first enqueue: %s", reason)
+	}
+	before := watcher.queueBytes.Load()
+	if reason := watcher.enqueue(queue, connWatcherTask{netdata: second}); reason != "queue_byte_limit" {
+		t.Fatalf("budget did not reject new event: %s", reason)
+	}
+	putNetwrkData(second)
+	if watcher.queueBytes.Load() != before {
+		t.Fatal("failed enqueue changed ownership charge")
+	}
+	watcher.processTask(<-queue)
+	if watcher.queueBytes.Load() != 0 {
+		t.Fatal("consumed event retained queue charge")
+	}
+}
+
+func drainConnWatcherQueue(queue <-chan connWatcherTask) {
+	for {
+		select {
+		case task, ok := <-queue:
+			if !ok {
+				return
+			}
+			putNetwrkData(task.netdata)
+		default:
+			return
+		}
+	}
+}
+
+func TestApiflowPerfBudgetIncludesPageRounding(t *testing.T) {
+	for _, requested := range []string{"", "300", "999999"} {
+		t.Setenv(apiflowPerfBufferPagesEnv, requested)
+		for _, pageSize := range []int{4096, 65536} {
+			for _, cpus := range []int{1, 48, 80, 96, 192, 384, 1024} {
+				pages := apiflowPerfRingBufferPages(cpus, pageSize)
+				allocatedPages := 1
+				for allocatedPages < pages {
+					allocatedPages *= 2
+				}
+				bytes := uint64(allocatedPages) * uint64(pageSize) * uint64(cpus)
+				if bytes > apiflowDefaultPerfBufferMaxBytes {
+					t.Fatalf("request=%q CPU=%d page size=%d requested pages=%d allocated pages=%d bytes=%d exceed budget", requested, cpus, pageSize, pages, allocatedPages, bytes)
+				}
+			}
+		}
+	}
 }

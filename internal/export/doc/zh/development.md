@@ -681,7 +681,7 @@ Generating report in profile001.pdf
 用同样的方式，可查看总分配内存 pprof 文件 `allocs`。PDF 的效果大概如下：
 
 <figure markdown>
-  ![](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/datakit-pprof-pdf.png){ width="800" }
+  ![DataKit 性能分析报告](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/datakit-pprof-pdf.png){ width="800" }
 </figure>
 
 更多 pprof 的使用方法，参见[这里](https://www.freecodecamp.org/news/how-i-investigated-memory-leaks-in-go-using-pprof-on-a-large-codebase-4bec4325e192/){:target="_blank"}。

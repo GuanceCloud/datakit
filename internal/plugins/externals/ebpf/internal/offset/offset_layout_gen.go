@@ -5,6 +5,8 @@
 
 package offset
 
+import "unsafe"
+
 type _Ctype_uchar = uint8
 type _Ctype_ushort = uint16
 type _Ctype_uint = uint32
@@ -23,6 +25,27 @@ type CTConnC struct {
 	_pad     uint8
 }
 
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [40 - unsafe.Sizeof(CTConnC{})]byte
+	_ [unsafe.Sizeof(CTConnC{}) - 40]byte
+	_ [0 - unsafe.Offsetof(CTConnC{}.src_ip)]byte
+	_ [unsafe.Offsetof(CTConnC{}.src_ip) - 0]byte
+	_ [16 - unsafe.Offsetof(CTConnC{}.dst_ip)]byte
+	_ [unsafe.Offsetof(CTConnC{}.dst_ip) - 16]byte
+	_ [32 - unsafe.Offsetof(CTConnC{}.src_port)]byte
+	_ [unsafe.Offsetof(CTConnC{}.src_port) - 32]byte
+	_ [34 - unsafe.Offsetof(CTConnC{}.dst_port)]byte
+	_ [unsafe.Offsetof(CTConnC{}.dst_port) - 34]byte
+	_ [36 - unsafe.Offsetof(CTConnC{}.l3num)]byte
+	_ [unsafe.Offsetof(CTConnC{}.l3num) - 36]byte
+	_ [38 - unsafe.Offsetof(CTConnC{}.l4proto)]byte
+	_ [unsafe.Offsetof(CTConnC{}.l4proto) - 38]byte
+	_ [39 - unsafe.Offsetof(CTConnC{}._pad)]byte
+	_ [unsafe.Offsetof(CTConnC{}._pad) - 39]byte
+)
+
 type OffsetConntrackC struct {
 	process_name             [16]uint8
 	err                      int64
@@ -38,6 +61,37 @@ type OffsetConntrackC struct {
 	_pad                     uint32
 }
 
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [160 - unsafe.Sizeof(OffsetConntrackC{})]byte
+	_ [unsafe.Sizeof(OffsetConntrackC{}) - 160]byte
+	_ [0 - unsafe.Offsetof(OffsetConntrackC{}.process_name)]byte
+	_ [unsafe.Offsetof(OffsetConntrackC{}.process_name) - 0]byte
+	_ [16 - unsafe.Offsetof(OffsetConntrackC{}.err)]byte
+	_ [unsafe.Offsetof(OffsetConntrackC{}.err) - 16]byte
+	_ [24 - unsafe.Offsetof(OffsetConntrackC{}.state)]byte
+	_ [unsafe.Offsetof(OffsetConntrackC{}.state) - 24]byte
+	_ [32 - unsafe.Offsetof(OffsetConntrackC{}.pid_tgid)]byte
+	_ [unsafe.Offsetof(OffsetConntrackC{}.pid_tgid) - 32]byte
+	_ [40 - unsafe.Offsetof(OffsetConntrackC{}.offset_ct_origin_tuple)]byte
+	_ [unsafe.Offsetof(OffsetConntrackC{}.offset_ct_origin_tuple) - 40]byte
+	_ [48 - unsafe.Offsetof(OffsetConntrackC{}.offset_ct_reply_tuple)]byte
+	_ [unsafe.Offsetof(OffsetConntrackC{}.offset_ct_reply_tuple) - 48]byte
+	_ [56 - unsafe.Offsetof(OffsetConntrackC{}.offset_ct_net)]byte
+	_ [unsafe.Offsetof(OffsetConntrackC{}.offset_ct_net) - 56]byte
+	_ [64 - unsafe.Offsetof(OffsetConntrackC{}.offset_ct_ns_common_inum)]byte
+	_ [unsafe.Offsetof(OffsetConntrackC{}.offset_ct_ns_common_inum) - 64]byte
+	_ [72 - unsafe.Offsetof(OffsetConntrackC{}.origin)]byte
+	_ [unsafe.Offsetof(OffsetConntrackC{}.origin) - 72]byte
+	_ [112 - unsafe.Offsetof(OffsetConntrackC{}.reply)]byte
+	_ [unsafe.Offsetof(OffsetConntrackC{}.reply) - 112]byte
+	_ [152 - unsafe.Offsetof(OffsetConntrackC{}.netns)]byte
+	_ [unsafe.Offsetof(OffsetConntrackC{}.netns) - 152]byte
+	_ [156 - unsafe.Offsetof(OffsetConntrackC{}._pad)]byte
+	_ [unsafe.Offsetof(OffsetConntrackC{}._pad) - 156]byte
+)
+
 type OffsetGuessC struct {
 	offset_sk_num            uint64
 	offset_inet_sport        uint64
@@ -49,6 +103,9 @@ type OffsetGuessC struct {
 	offset_sk_dport          uint64
 	offset_tcp_sk_srtt_us    uint64
 	offset_tcp_sk_mdev_us    uint64
+	offset_tcp_segs_in       uint64
+	offset_tcp_segs_out      uint64
+	offset_inet_cork_fl      uint64
 	offset_flowi4_saddr      uint64
 	offset_flowi4_daddr      uint64
 	offset_flowi4_sport      uint64
@@ -91,8 +148,133 @@ type OffsetGuessC struct {
 	meta                     uint32
 	rtt                      uint32
 	rtt_var                  uint32
+	segs_in                  uint32
+	segs_out                 uint32
 	_pad                     uint32
 }
+
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [424 - unsafe.Sizeof(OffsetGuessC{})]byte
+	_ [unsafe.Sizeof(OffsetGuessC{}) - 424]byte
+	_ [0 - unsafe.Offsetof(OffsetGuessC{}.offset_sk_num)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_sk_num) - 0]byte
+	_ [8 - unsafe.Offsetof(OffsetGuessC{}.offset_inet_sport)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_inet_sport) - 8]byte
+	_ [16 - unsafe.Offsetof(OffsetGuessC{}.offset_sk_family)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_sk_family) - 16]byte
+	_ [24 - unsafe.Offsetof(OffsetGuessC{}.offset_sk_rcv_saddr)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_sk_rcv_saddr) - 24]byte
+	_ [32 - unsafe.Offsetof(OffsetGuessC{}.offset_sk_daddr)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_sk_daddr) - 32]byte
+	_ [40 - unsafe.Offsetof(OffsetGuessC{}.offset_sk_v6_rcv_saddr)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_sk_v6_rcv_saddr) - 40]byte
+	_ [48 - unsafe.Offsetof(OffsetGuessC{}.offset_sk_v6_daddr)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_sk_v6_daddr) - 48]byte
+	_ [56 - unsafe.Offsetof(OffsetGuessC{}.offset_sk_dport)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_sk_dport) - 56]byte
+	_ [64 - unsafe.Offsetof(OffsetGuessC{}.offset_tcp_sk_srtt_us)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_tcp_sk_srtt_us) - 64]byte
+	_ [72 - unsafe.Offsetof(OffsetGuessC{}.offset_tcp_sk_mdev_us)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_tcp_sk_mdev_us) - 72]byte
+	_ [80 - unsafe.Offsetof(OffsetGuessC{}.offset_tcp_segs_in)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_tcp_segs_in) - 80]byte
+	_ [88 - unsafe.Offsetof(OffsetGuessC{}.offset_tcp_segs_out)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_tcp_segs_out) - 88]byte
+	_ [96 - unsafe.Offsetof(OffsetGuessC{}.offset_inet_cork_fl)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_inet_cork_fl) - 96]byte
+	_ [104 - unsafe.Offsetof(OffsetGuessC{}.offset_flowi4_saddr)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_flowi4_saddr) - 104]byte
+	_ [112 - unsafe.Offsetof(OffsetGuessC{}.offset_flowi4_daddr)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_flowi4_daddr) - 112]byte
+	_ [120 - unsafe.Offsetof(OffsetGuessC{}.offset_flowi4_sport)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_flowi4_sport) - 120]byte
+	_ [128 - unsafe.Offsetof(OffsetGuessC{}.offset_flowi4_dport)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_flowi4_dport) - 128]byte
+	_ [136 - unsafe.Offsetof(OffsetGuessC{}.offset_flowi6_saddr)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_flowi6_saddr) - 136]byte
+	_ [144 - unsafe.Offsetof(OffsetGuessC{}.offset_flowi6_daddr)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_flowi6_daddr) - 144]byte
+	_ [152 - unsafe.Offsetof(OffsetGuessC{}.offset_flowi6_sport)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_flowi6_sport) - 152]byte
+	_ [160 - unsafe.Offsetof(OffsetGuessC{}.offset_flowi6_dport)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_flowi6_dport) - 160]byte
+	_ [168 - unsafe.Offsetof(OffsetGuessC{}.offset_skaddr_sin_port)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_skaddr_sin_port) - 168]byte
+	_ [176 - unsafe.Offsetof(OffsetGuessC{}.offset_skaddr6_sin6_port)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_skaddr6_sin6_port) - 176]byte
+	_ [184 - unsafe.Offsetof(OffsetGuessC{}.offset_sk_net)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_sk_net) - 184]byte
+	_ [192 - unsafe.Offsetof(OffsetGuessC{}.offset_ns_common_inum)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_ns_common_inum) - 192]byte
+	_ [200 - unsafe.Offsetof(OffsetGuessC{}.offset_socket_sk)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_socket_sk) - 200]byte
+	_ [208 - unsafe.Offsetof(OffsetGuessC{}.offset_copied_seq)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_copied_seq) - 208]byte
+	_ [216 - unsafe.Offsetof(OffsetGuessC{}.offset_write_seq)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_write_seq) - 216]byte
+	_ [224 - unsafe.Offsetof(OffsetGuessC{}.offset_task_struct_files)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_task_struct_files) - 224]byte
+	_ [232 - unsafe.Offsetof(OffsetGuessC{}.offset_files_struct_fdt)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_files_struct_fdt) - 232]byte
+	_ [240 - unsafe.Offsetof(OffsetGuessC{}.offset_socket_file)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_socket_file) - 240]byte
+	_ [248 - unsafe.Offsetof(OffsetGuessC{}.offset_file_private_data)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_file_private_data) - 248]byte
+	_ [256 - unsafe.Offsetof(OffsetGuessC{}.offset_ct_net)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_ct_net) - 256]byte
+	_ [264 - unsafe.Offsetof(OffsetGuessC{}.offset_ct_ns_common_inum)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_ct_ns_common_inum) - 264]byte
+	_ [272 - unsafe.Offsetof(OffsetGuessC{}.offset_origin_tuple)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_origin_tuple) - 272]byte
+	_ [280 - unsafe.Offsetof(OffsetGuessC{}.offset_reply_tuple)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.offset_reply_tuple) - 280]byte
+	_ [288 - unsafe.Offsetof(OffsetGuessC{}.process_name)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.process_name) - 288]byte
+	_ [304 - unsafe.Offsetof(OffsetGuessC{}.err)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.err) - 304]byte
+	_ [312 - unsafe.Offsetof(OffsetGuessC{}.state)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.state) - 312]byte
+	_ [320 - unsafe.Offsetof(OffsetGuessC{}.pid_tgid)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.pid_tgid) - 320]byte
+	_ [328 - unsafe.Offsetof(OffsetGuessC{}.conn_type)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.conn_type) - 328]byte
+	_ [332 - unsafe.Offsetof(OffsetGuessC{}.sport)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.sport) - 332]byte
+	_ [334 - unsafe.Offsetof(OffsetGuessC{}.dport)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.dport) - 334]byte
+	_ [336 - unsafe.Offsetof(OffsetGuessC{}.sport_skt)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.sport_skt) - 336]byte
+	_ [338 - unsafe.Offsetof(OffsetGuessC{}.dport_skt)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.dport_skt) - 338]byte
+	_ [340 - unsafe.Offsetof(OffsetGuessC{}.family_skt)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.family_skt) - 340]byte
+	_ [342 - unsafe.Offsetof(OffsetGuessC{}._pad1)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}._pad1) - 342]byte
+	_ [344 - unsafe.Offsetof(OffsetGuessC{}.saddr)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.saddr) - 344]byte
+	_ [360 - unsafe.Offsetof(OffsetGuessC{}.daddr)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.daddr) - 360]byte
+	_ [376 - unsafe.Offsetof(OffsetGuessC{}.daddr_skt)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.daddr_skt) - 376]byte
+	_ [392 - unsafe.Offsetof(OffsetGuessC{}.netns)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.netns) - 392]byte
+	_ [396 - unsafe.Offsetof(OffsetGuessC{}.netns_skt)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.netns_skt) - 396]byte
+	_ [400 - unsafe.Offsetof(OffsetGuessC{}.meta)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.meta) - 400]byte
+	_ [404 - unsafe.Offsetof(OffsetGuessC{}.rtt)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.rtt) - 404]byte
+	_ [408 - unsafe.Offsetof(OffsetGuessC{}.rtt_var)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.rtt_var) - 408]byte
+	_ [412 - unsafe.Offsetof(OffsetGuessC{}.segs_in)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.segs_in) - 412]byte
+	_ [416 - unsafe.Offsetof(OffsetGuessC{}.segs_out)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}.segs_out) - 416]byte
+	_ [420 - unsafe.Offsetof(OffsetGuessC{}._pad)]byte
+	_ [unsafe.Offsetof(OffsetGuessC{}._pad) - 420]byte
+)
 
 type OffsetHTTPFlowC struct {
 	process_name             [16]uint8
@@ -112,6 +294,43 @@ type OffsetHTTPFlowC struct {
 	offset_socket_sk         int32
 }
 
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [96 - unsafe.Sizeof(OffsetHTTPFlowC{})]byte
+	_ [unsafe.Sizeof(OffsetHTTPFlowC{}) - 96]byte
+	_ [0 - unsafe.Offsetof(OffsetHTTPFlowC{}.process_name)]byte
+	_ [unsafe.Offsetof(OffsetHTTPFlowC{}.process_name) - 0]byte
+	_ [16 - unsafe.Offsetof(OffsetHTTPFlowC{}.pid_tgid)]byte
+	_ [unsafe.Offsetof(OffsetHTTPFlowC{}.pid_tgid) - 16]byte
+	_ [24 - unsafe.Offsetof(OffsetHTTPFlowC{}.offset_task_struct_files)]byte
+	_ [unsafe.Offsetof(OffsetHTTPFlowC{}.offset_task_struct_files) - 24]byte
+	_ [28 - unsafe.Offsetof(OffsetHTTPFlowC{}.offset_files_struct_fdt)]byte
+	_ [unsafe.Offsetof(OffsetHTTPFlowC{}.offset_files_struct_fdt) - 28]byte
+	_ [32 - unsafe.Offsetof(OffsetHTTPFlowC{}.offset_fdtable_fd)]byte
+	_ [unsafe.Offsetof(OffsetHTTPFlowC{}.offset_fdtable_fd) - 32]byte
+	_ [36 - unsafe.Offsetof(OffsetHTTPFlowC{}.offset_socket_file)]byte
+	_ [unsafe.Offsetof(OffsetHTTPFlowC{}.offset_socket_file) - 36]byte
+	_ [40 - unsafe.Offsetof(OffsetHTTPFlowC{}.offset_file_private_data)]byte
+	_ [unsafe.Offsetof(OffsetHTTPFlowC{}.offset_file_private_data) - 40]byte
+	_ [44 - unsafe.Offsetof(OffsetHTTPFlowC{}.times)]byte
+	_ [unsafe.Offsetof(OffsetHTTPFlowC{}.times) - 44]byte
+	_ [48 - unsafe.Offsetof(OffsetHTTPFlowC{}.state)]byte
+	_ [unsafe.Offsetof(OffsetHTTPFlowC{}.state) - 48]byte
+	_ [52 - unsafe.Offsetof(OffsetHTTPFlowC{}.fd)]byte
+	_ [unsafe.Offsetof(OffsetHTTPFlowC{}.fd) - 52]byte
+	_ [56 - unsafe.Offsetof(OffsetHTTPFlowC{}.sport)]byte
+	_ [unsafe.Offsetof(OffsetHTTPFlowC{}.sport) - 56]byte
+	_ [58 - unsafe.Offsetof(OffsetHTTPFlowC{}.dport)]byte
+	_ [unsafe.Offsetof(OffsetHTTPFlowC{}.dport) - 58]byte
+	_ [60 - unsafe.Offsetof(OffsetHTTPFlowC{}.saddr)]byte
+	_ [unsafe.Offsetof(OffsetHTTPFlowC{}.saddr) - 60]byte
+	_ [76 - unsafe.Offsetof(OffsetHTTPFlowC{}.daddr)]byte
+	_ [unsafe.Offsetof(OffsetHTTPFlowC{}.daddr) - 76]byte
+	_ [92 - unsafe.Offsetof(OffsetHTTPFlowC{}.offset_socket_sk)]byte
+	_ [unsafe.Offsetof(OffsetHTTPFlowC{}.offset_socket_sk) - 92]byte
+)
+
 type OffsetTCPSeqC struct {
 	process_name      [16]uint8
 	pid_tgid          uint64
@@ -120,3 +339,22 @@ type OffsetTCPSeqC struct {
 	offset_write_seq  int32
 	state             int32
 }
+
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [40 - unsafe.Sizeof(OffsetTCPSeqC{})]byte
+	_ [unsafe.Sizeof(OffsetTCPSeqC{}) - 40]byte
+	_ [0 - unsafe.Offsetof(OffsetTCPSeqC{}.process_name)]byte
+	_ [unsafe.Offsetof(OffsetTCPSeqC{}.process_name) - 0]byte
+	_ [16 - unsafe.Offsetof(OffsetTCPSeqC{}.pid_tgid)]byte
+	_ [unsafe.Offsetof(OffsetTCPSeqC{}.pid_tgid) - 16]byte
+	_ [24 - unsafe.Offsetof(OffsetTCPSeqC{}.gs_rtt)]byte
+	_ [unsafe.Offsetof(OffsetTCPSeqC{}.gs_rtt) - 24]byte
+	_ [28 - unsafe.Offsetof(OffsetTCPSeqC{}.offset_copied_seq)]byte
+	_ [unsafe.Offsetof(OffsetTCPSeqC{}.offset_copied_seq) - 28]byte
+	_ [32 - unsafe.Offsetof(OffsetTCPSeqC{}.offset_write_seq)]byte
+	_ [unsafe.Offsetof(OffsetTCPSeqC{}.offset_write_seq) - 32]byte
+	_ [36 - unsafe.Offsetof(OffsetTCPSeqC{}.state)]byte
+	_ [unsafe.Offsetof(OffsetTCPSeqC{}.state) - 36]byte
+)

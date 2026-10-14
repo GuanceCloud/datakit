@@ -6,7 +6,6 @@
 package installer
 
 import (
-	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -21,7 +20,6 @@ import (
 	"github.com/kardianos/service"
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/cmd/upgrader/upgrader"
-	cp "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/colorprint"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/config"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/resourcelimit"
@@ -129,6 +127,9 @@ type InstallerArgs struct {
 	FlagLite,
 	FlagELinker,
 	FlagSrc string
+
+	// LegacyInstallDir is set when the installer moves an older installation.
+	LegacyInstallDir string
 
 	IsELinker,
 	IsLite bool
@@ -310,7 +311,7 @@ func (args *InstallerArgs) setupServiceOptions() *service.Config {
 	return dkservice.ApplyOptions(dkservice.DefaultServiceConfig(), svcopts...)
 }
 
-// SetupService detect if datakit is installed, and try to stop service before install/upgrade.
+// SetupService creates the service with the requested installer options.
 func (args *InstallerArgs) SetupService() (service.Service, error) {
 	svc, err := dkservice.NewServiceOnConfigure(args.setupServiceOptions())
 	if err != nil {
@@ -318,31 +319,18 @@ func (args *InstallerArgs) SetupService() (service.Service, error) {
 		return nil, err
 	}
 
-	svcStatus, err := svc.Status()
-	if err != nil {
-		if errors.Is(err, service.ErrNotInstalled) {
-			l.Infof("datakit service not installed before")
-		} else {
-			l.Warnf("svc.Status: %s, ignored", err.Error())
-		}
-	} else {
-		switch svcStatus {
-		case service.StatusUnknown: // not installed
-			cp.Infof("DataKit service maybe not installed\n")
-		case service.StatusStopped: // pass
-			cp.Infof("DataKit service stopped\n")
-		case service.StatusRunning:
-			cp.Infof("Stopping running DataKit...\n")
-			if err = service.Control(svc, "stop"); err != nil {
-				cp.Warnf("stop service failed %s, ignored\n", err.Error())
-			}
-		}
-	}
-
 	return svc, nil
 }
 
-func (args *InstallerArgs) SetupUpgraderService() {
+// StopService stops DataKit before replacing its files.
+func (args *InstallerArgs) StopService(svc service.Service) error {
+	return dkservice.DefaultLifecycle().Stop(svc)
+}
+
+func (args *InstallerArgs) SetupUpgraderService() error {
+	if args.FlagDKUpgrade && args.FlagUpgraderEnabled == 0 {
+		return nil
+	}
 	// Apply options from exist datakit.conf.
 	// During upgrade, we still able to re-install dk-upgrader service, at the
 	// time, we should reuse datakit's exist configures(such as datakit HTTP API host),
@@ -363,9 +351,7 @@ func (args *InstallerArgs) SetupUpgraderService() {
 		opts = append(opts, upgrader.WithInstallUserName(mc.DatakitUser))
 	}
 
-	if err := upgrader.InstallUpgradeService(opts...); err != nil {
-		cp.Warnf("upgrader service install/start failed: %s, ignored", err.Error())
-	}
+	return upgrader.InstallUpgradeService(opts...)
 }
 
 func (args *InstallerArgs) SetupUserGroup(mc *config.Config) (err error) {

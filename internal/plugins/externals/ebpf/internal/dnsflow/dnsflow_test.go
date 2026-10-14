@@ -42,10 +42,10 @@ func TestDNSFlowTracerDropsQueryWhenPendingLimitReached(t *testing.T) {
 		QueryDomain: "second.example",
 	}, nil)
 
-	if len(tracer.statsMap) != 1 {
-		t.Fatalf("pending query map len = %d, want 1", len(tracer.statsMap))
+	if tracer.statsMap.Len() != 1 {
+		t.Fatalf("pending query map len = %d, want 1", tracer.statsMap.Len())
 	}
-	if _, ok := tracer.statsMap[DNSQAKey{TransactionID: 1, ClientPort: 53001, ServerPort: 53}]; !ok {
+	if _, ok := tracer.statsMap.Get(DNSQAKey{TransactionID: 1, ClientPort: 53001, ServerPort: 53}); !ok {
 		t.Fatal("expected first query to remain when limit is reached")
 	}
 }
@@ -63,8 +63,8 @@ func TestDNSFlowTracerStoresQueryWithoutEmittingStats(t *testing.T) {
 	if stats != nil {
 		t.Fatalf("expected query to be stored for response matching without immediate stats, got %+v", *stats)
 	}
-	if len(tracer.statsMap) != 1 {
-		t.Fatalf("pending query map len = %d, want 1", len(tracer.statsMap))
+	if tracer.statsMap.Len() != 1 {
+		t.Fatalf("pending query map len = %d, want 1", tracer.statsMap.Len())
 	}
 }
 
@@ -83,8 +83,8 @@ func TestDNSFlowTracerUpdateHandlesNilAndZeroValue(t *testing.T) {
 	if stats != nil {
 		t.Fatalf("query update returned %+v, want nil", *stats)
 	}
-	if len(tracer.statsMap) != 1 {
-		t.Fatalf("zero-value tracer pending map len = %d, want 1", len(tracer.statsMap))
+	if tracer.statsMap.Len() != 1 {
+		t.Fatalf("zero-value tracer pending map len = %d, want 1", tracer.statsMap.Len())
 	}
 }
 
@@ -174,8 +174,8 @@ func TestDNSFlowTracerEmitsStatsOnResponse(t *testing.T) {
 	if stats.RespTime != 5*time.Millisecond {
 		t.Fatalf("unexpected response time: %s", stats.RespTime)
 	}
-	if len(tracer.statsMap) != 0 {
-		t.Fatalf("expected matched query to be removed, got %d pending queries", len(tracer.statsMap))
+	if tracer.statsMap.Len() != 0 {
+		t.Fatalf("expected matched query to be removed, got %d pending queries", tracer.statsMap.Len())
 	}
 }
 
@@ -304,13 +304,50 @@ func TestDNSFlowTracerClearsTimedOutQueriesBeforeApplyingLimit(t *testing.T) {
 		QueryDomain: "new.example",
 	}, nil)
 
-	if len(tracer.statsMap) != 1 {
-		t.Fatalf("pending query map len = %d, want 1", len(tracer.statsMap))
+	if tracer.statsMap.Len() != 1 {
+		t.Fatalf("pending query map len = %d, want 1", tracer.statsMap.Len())
 	}
-	if _, ok := tracer.statsMap[expiredKey]; ok {
+	if _, ok := tracer.statsMap.Get(expiredKey); ok {
 		t.Fatal("expected expired query to be evicted before enforcing limit")
 	}
-	if _, ok := tracer.statsMap[newKey]; !ok {
+	if _, ok := tracer.statsMap.Get(newKey); !ok {
 		t.Fatal("expected new query to be accepted after expired query eviction")
+	}
+}
+
+func TestDNSFullTableExpirySweepIsRateLimited(t *testing.T) {
+	tracer := NewDNSFlowTracer()
+	tracer.pendingQueryLimit = 1
+	oldKey := DNSQAKey{TransactionID: 1, ClientPort: 53001, ServerPort: 53}
+	tracer.statsMap.Set(oldKey, DNSStats{TS: time.Now()})
+	packet := &DNSPacketInfo{Key: DNSQAKey{TransactionID: 2, ClientPort: 53002, ServerPort: 53}, TS: time.Now(), QueryDomain: "next.example"}
+	tracer.updateDNSStats(packet, nil)
+	firstSweep := tracer.nextLimitSweep
+	tracer.statsMap.Set(oldKey, DNSStats{TS: time.Now().Add(-time.Minute)})
+	tracer.updateDNSStats(packet, nil)
+	if tracer.nextLimitSweep != firstSweep || tracer.statsMap.Len() != 1 {
+		t.Fatal("full table scanned on every rejected request")
+	}
+	if _, old := tracer.statsMap.Get(oldKey); !old {
+		t.Fatal("sweep did not respect rate limit")
+	}
+	tracer.nextLimitSweep = time.Now().Add(-time.Second)
+	tracer.updateDNSStats(packet, nil)
+	if _, fresh := tracer.statsMap.Get(packet.Key); !fresh {
+		t.Fatal("expiration did not reopen admission on next sweep")
+	}
+}
+
+func BenchmarkDNSFullPendingTable(b *testing.B) {
+	tracer := NewDNSFlowTracer()
+	tracer.pendingQueryLimit = 65536
+	for n := 0; n < 65536; n++ {
+		tracer.statsMap.Set(DNSQAKey{TransactionID: uint16(n), ClientPort: 1, ServerPort: 53}, DNSStats{TS: time.Now()})
+	}
+	packet := &DNSPacketInfo{Key: DNSQAKey{TransactionID: 0, ClientPort: 2, ServerPort: 53}, TS: time.Now(), QueryDomain: "rejected.example"}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for n := 0; n < b.N; n++ {
+		tracer.updateDNSStats(packet, nil)
 	}
 }

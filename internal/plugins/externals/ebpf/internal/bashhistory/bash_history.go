@@ -87,10 +87,20 @@ func NewBashRuntime(bashReadlineEventHandler bpfutil.PerfHandler) (*bpfutil.Runt
 	return runtime, nil
 }
 
+type bashTask struct {
+	event BashEventC
+	at    time.Time
+}
+
+const bashQueueCapacity = 256
+
 type BashTracer struct {
-	ch        chan *point.Point
+	ch        chan bashTask
 	stopCh    chan struct{}
 	stopOnce  sync.Once
+	done      chan struct{}
+	runtime   *bpfutil.Runtime
+	feed      func(string, point.Category, []*point.Point) error
 	gTags     map[string]string
 	userMu    sync.RWMutex
 	userCache map[uint32]string
@@ -100,7 +110,7 @@ const bashUserCacheLimit = 4096
 
 func NewBashTracer() *BashTracer {
 	return &BashTracer{
-		ch:        make(chan *point.Point, 32),
+		ch:        make(chan bashTask, bashQueueCapacity),
 		stopCh:    make(chan struct{}),
 		userCache: make(map[uint32]string),
 	}
@@ -119,7 +129,7 @@ func (tracer *BashTracer) lookupUser(uid uint32) string {
 
 	u, err := user.LookupId(strconv.FormatUint(uint64(uid), 10))
 	if err == nil && u != nil {
-		name = u.Name
+		name = u.Username
 	} else {
 		l.Debugf("lookup user for uid %d failed: %v", uid, err)
 	}
@@ -147,11 +157,28 @@ func (tracer *BashTracer) readlineCallBack(cpu int, data []byte,
 	stream *bpfutil.PerfStream, runtime *bpfutil.Runtime,
 ) {
 	if len(data) < bashEventSize {
+		exporter.IncBPFEventDrop("bashhistory", "readline", "short_record")
 		l.Debugf("drop short bash event: got %d want >= %d", len(data), bashEventSize)
 		return
 	}
 
-	eventC := (*BashEventC)(unsafe.Pointer(&data[0])) //nolint:gosec
+	if !exporter.SelectDetail(inputNameBash, point.Logging) {
+		return
+	}
+	task := bashTask{event: *(*BashEventC)(unsafe.Pointer(&data[0])), at: ntp.Now()} //nolint:gosec
+	select {
+	case <-tracer.stopCh:
+		exporter.IncBPFEventDrop("bashhistory", "readline", "shutdown")
+	case tracer.ch <- task:
+	default:
+		exporter.IncBPFEventDrop("bashhistory", "readline", "queue_full")
+	}
+}
+
+// The perf callback transfers an owned fixed-size record. User lookup and Point
+// construction belong to the bounded consumer, never the perf read goroutine.
+func (tracer *BashTracer) taskPoint(task bashTask) *point.Point {
+	eventC := task.event
 
 	mTags := map[string]string{}
 
@@ -166,7 +193,7 @@ func (tracer *BashTracer) readlineCallBack(cpu int, data []byte,
 	lineChar := eventC.line
 	mFields["cmd"] = unix.ByteSliceToString(lineChar[:])
 
-	uid := uint32(eventC.uid_gid >> 32)
+	uid := uint32(eventC.uid_gid)
 	userName := tracer.lookupUser(uid)
 	if userName == "" {
 		userName = strconv.FormatUint(uint64(uid), 10)
@@ -175,18 +202,11 @@ func (tracer *BashTracer) readlineCallBack(cpu int, data []byte,
 	mFields["pid"] = fmt.Sprintf("%d", int(eventC.pid_tgid>>32))
 
 	mFields["message"] = fmt.Sprintf("%s pid:`%s` user:`%s` cmd:`%s`",
-		ntp.Now().Format(time.RFC3339), mFields["pid"], mFields["user"], mFields["cmd"])
+		task.at.Format(time.RFC3339), mFields["pid"], mFields["user"], mFields["cmd"])
 
 	kvs := point.NewTags(mTags)
 	kvs = append(kvs, point.NewKVs(mFields)...)
-	pt := point.NewPoint(srcNameM, kvs, point.CommonLoggingOptions()...)
-
-	select {
-	case <-tracer.stopCh:
-	case tracer.ch <- pt:
-	default:
-		l.Debug("drop bash event: queue full")
-	}
+	return point.NewPoint(srcNameM, kvs, append(point.CommonLoggingOptions(), point.WithTime(task.at))...)
 }
 
 func (tracer *BashTracer) feedHandler(ctx context.Context, interval time.Duration) {
@@ -201,27 +221,47 @@ func (tracer *BashTracer) feedHandler(ctx context.Context, interval time.Duratio
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-	cache := []*point.Point{}
+	cache := make([]*point.Point, 0, 128)
+	feed := tracer.feed
+	if feed == nil {
+		feed = exporter.FeedSelectedPoint
+	}
+	flush := func() {
+		if len(cache) == 0 {
+			return
+		}
+		if err := feed(inputNameBash, point.Logging, cache); err != nil {
+			l.Error(err)
+		}
+		cache = make([]*point.Point, 0, 128)
+	}
+	appendPoint := func(pt *point.Point) {
+		if pt != nil {
+			cache = append(cache, pt)
+			if len(cache) >= 128 {
+				flush()
+			}
+		}
+	}
+	// Run stops and joins the perf producer before signaling stopCh. The
+	// consumer owns all accepted records until the shared sender accepts them.
+	defer func() {
+		for {
+			select {
+			case task := <-tracer.ch:
+				appendPoint(tracer.taskPoint(task))
+			default:
+				flush()
+				return
+			}
+		}
+	}()
 	for {
 		select {
 		case <-ticker.C:
-			if len(cache) > 0 {
-				if err := exporter.FeedPoint(inputNameBash, point.Logging, cache); err != nil {
-					l.Error(err)
-				}
-				cache = make([]*point.Point, 0)
-			}
-		case pt := <-tracer.ch:
-			if pt == nil {
-				continue
-			}
-			cache = append(cache, pt)
-			if len(cache) > 128 {
-				if err := exporter.FeedPoint(inputNameBash, point.Logging, cache); err != nil {
-					l.Error(err)
-				}
-				cache = make([]*point.Point, 0)
-			}
+			flush()
+		case task := <-tracer.ch:
+			appendPoint(tracer.taskPoint(task))
 		case <-tracer.stopCh:
 			return
 		case <-ctx.Done():
@@ -243,7 +283,7 @@ func (tracer *BashTracer) Run(ctx context.Context, gTags map[string]string,
 		interval = time.Minute
 	}
 	if tracer.ch == nil {
-		tracer.ch = make(chan *point.Point, 32)
+		tracer.ch = make(chan bashTask, bashQueueCapacity)
 	}
 	if tracer.stopCh == nil {
 		tracer.stopCh = make(chan struct{})
@@ -261,13 +301,32 @@ func (tracer *BashTracer) Run(ctx context.Context, gTags map[string]string,
 		return err
 	}
 
-	go tracer.feedHandler(ctx, interval)
+	tracer.runtime = runtime
+	tracer.done = make(chan struct{})
 	go func() {
-		<-ctx.Done()
-		_ = runtime.Shutdown()
-		tracer.stopOnce.Do(func() {
-			close(tracer.stopCh)
-		})
+		defer close(tracer.done)
+		tracer.feedHandler(context.Background(), interval)
+	}()
+	go func() {
+		select {
+		case <-ctx.Done():
+			tracer.Close()
+		case <-tracer.done:
+		}
 	}()
 	return nil
+}
+
+// Close joins the producer and final flush before the collector closes output.
+func (tracer *BashTracer) Close() {
+	if tracer == nil || tracer.done == nil {
+		return
+	}
+	tracer.stopOnce.Do(func() {
+		if err := tracer.runtime.Shutdown(); err != nil {
+			l.Warnf("stop bash runtime: %v", err)
+		}
+		close(tracer.stopCh)
+	})
+	<-tracer.done
 }

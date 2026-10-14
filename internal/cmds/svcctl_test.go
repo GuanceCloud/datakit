@@ -91,7 +91,7 @@ func TestNonSystemdServiceControl(t *testing.T) {
 
 	svc.calls = nil
 	require.NoError(t, startService(svc))
-	require.Equal(t, []string{"status", "install", "start"}, svc.calls)
+	require.Equal(t, []string{"status", "start"}, svc.calls)
 
 	svc.status = service.StatusRunning
 	svc.calls = nil
@@ -100,7 +100,7 @@ func TestNonSystemdServiceControl(t *testing.T) {
 
 	svc.calls = nil
 	require.NoError(t, restartService(svc))
-	require.Equal(t, []string{"status", "stop", "status", "install", "start"}, svc.calls)
+	require.Equal(t, []string{"status", "stop", "status", "start"}, svc.calls)
 
 	svc.status = service.StatusRunning
 	svc.calls = nil

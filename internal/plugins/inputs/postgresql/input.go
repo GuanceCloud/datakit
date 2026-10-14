@@ -1440,7 +1440,9 @@ func (ipt *Input) Run() {
 
 	// try init
 	for {
-		if err := ipt.initDB(); err != nil {
+		if ipt.pause.Load() {
+			l.Debug("not leader, database initialization skipped")
+		} else if err := ipt.initDB(); err != nil {
 			ipt.FeedCoByErr(err)
 			l.Errorf("failed to init postgresql: %s", err.Error())
 			ipt.feeder.FeedLastError(err.Error(),

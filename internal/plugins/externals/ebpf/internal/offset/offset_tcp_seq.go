@@ -25,26 +25,18 @@ import (
 )
 
 func newOffsetTCPSeqRuntime(skFd int, cnt []bpfutil.ConstantPatch) (*bpfutil.Runtime, error) {
+	return newTCPGuessRuntime(cnt, []*bpfutil.HookSpec{
+		{ID: bpfutil.HookID{EBPFFuncName: "socket__packet_tcp_header"}, SocketFD: skFd},
+		{ID: bpfutil.HookID{EBPFFuncName: "kprobe__tcp_getsockopt", UID: "tcp_getsockopt_tcp_seq"}},
+	})
+}
+
+func newTCPGuessRuntime(cnt []bpfutil.ConstantPatch, probes []*bpfutil.HookSpec) (*bpfutil.Runtime, error) {
 	useLegacyConsts, _, err := bpfutil.UseLegacyConstObjects()
 	if err != nil {
 		return nil, err
 	}
-	m := &bpfutil.Runtime{
-		Probes: []*bpfutil.HookSpec{
-			{
-				ID: bpfutil.HookID{
-					EBPFFuncName: "socket__packet_tcp_header",
-				},
-				SocketFD: skFd,
-			},
-			{
-				ID: bpfutil.HookID{
-					EBPFFuncName: "kprobe__tcp_getsockopt",
-					UID:          "tcp_getsockopt_tcp_seq",
-				},
-			},
-		},
-	}
+	m := &bpfutil.Runtime{Probes: probes}
 
 	loadSpec := bpfutil.LoadSpec{
 		RLimit: &unix.Rlimit{

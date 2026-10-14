@@ -14,7 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,16 +24,16 @@ import (
 	"github.com/GuanceCloud/cliutils/logger"
 	"github.com/GuanceCloud/cliutils/point"
 	"github.com/cilium/ebpf"
+	"golang.org/x/sys/unix"
+
 	bpfutil "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
 	dkebpf "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/c"
-	dkct "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/conntrack"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/l7flow/comm"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/l7flow/protodec"
 	dknetflow "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/netflow"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/procwatch"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/pkg/cli"
-	"golang.org/x/sys/unix"
 )
 
 const HTTPPayloadMaxsize = 157
@@ -50,8 +50,8 @@ const (
 	apiflowArgMapMaxEntriesEnv            = "DK_EBPF_L7FLOW_ARG_MAP_MAX_ENTRIES"
 	apiflowSKMapMaxEntriesEnv             = "DK_EBPF_L7FLOW_SK_MAP_MAX_ENTRIES"
 	apiflowProtocolFilterMapMaxEntriesEnv = "DK_EBPF_L7FLOW_PROTOCOL_FILTER_MAP_MAX_ENTRIES"
-	defaultApiflowArgMapMaxEntries        = 2048
-	defaultApiflowSKMapMaxEntries         = 40960
+	defaultApiflowArgMapMaxEntries        = 16384
+	defaultApiflowSKMapMaxEntries         = 65536
 	defaultApiflowProtocolFilterEntries   = 65536
 	minApiflowArgMapMaxEntries            = 128
 	minApiflowStateMapMaxEntries          = 1024
@@ -63,10 +63,10 @@ const (
 	mapAPIFlowSyscallRWVArg      = "mp_syscall_rw_v_arg"
 	mapAPIFlowSKInfo             = "mp_sk_inf"
 	mapAPIFlowSSLReadArgs        = "bpfmap_ssl_read_args"
+	mapAPIFlowSSLSetFDArgs       = "bpfmap_ssl_set_fd_args"
 	mapAPIFlowBIONewSocketArgs   = "bpfmap_bio_new_socket_args"
 	mapAPIFlowSSLContextSockFD   = "bpfmap_ssl_ctx_sockfd"
 	mapAPIFlowSSLBIOFD           = "bpfmap_ssl_bio_fd"
-	mapAPIFlowSSLPIDTgidContext  = "bpfmap_ssl_pidtgid_ctx"
 	mapAPIFlowSyscallSendfileArg = "bpfmap_syscall_sendfile_arg"
 	mapAPIFlowProtocolFilter     = "mp_protocol_filter"
 )
@@ -145,12 +145,9 @@ func readMeta(buf *CNetEventComm, dst *comm.ConnectionInfo) {
 	dst.Netns = conn.netns
 	dst.Meta = conn.meta
 	dst.TaskName = taskCommString((*[KernelTaskCommLen]byte)(unsafe.Pointer(&buf.meta.comm))) //nolint:gosec
-	if dst.NATDport == 0 && (dst.NATDaddr[0]|dst.NATDaddr[1]|dst.NATDaddr[2]|dst.NATDaddr[3]) == 0 {
-		if natAddr, natPort, ok := dkct.LookupDNATTuple(dst.Saddr, dst.Daddr, dst.Sport, dst.Dport, dst.Netns); ok {
-			dst.NATDaddr = natAddr
-			dst.NATDport = natPort
-		}
-	}
+	dst.BirthMonoNS = buf.meta.sk_inf.uni_id.ktime
+	dst.ObservedMonoNS = buf.meta.ts
+	dst.NATDaddr, dst.NATDport = [4]uint32{}, 0
 }
 
 func taskCommString(comm *[KernelTaskCommLen]byte) string {
@@ -193,18 +190,10 @@ func Init(nl *logger.Logger) {
 }
 
 var (
-	libSSLSection = []string{
-		"uprobe__SSL_read",
-		"uretprobe__SSL_read",
-		"uprobe__SSL_write",
-		"uprobe__SSL_shutdown",
-		"uprobe__SSL_set_fd",
-		"uprobe__SSL_set_bio",
-	}
-	libcryptoSection = []string{
-		"uprobe__BIO_new_socket",
-		"uretprobe__BIO_new_socket",
-	}
+	libSSLRequired   = []string{"uprobe__SSL_read", "uretprobe__SSL_read", "uprobe__SSL_write", "uretprobe__SSL_write", "uprobe__SSL_free"}
+	libSSLOptional   = []string{"uprobe__SSL_read_ex", "uretprobe__SSL_read_ex", "uprobe__SSL_write_ex", "uretprobe__SSL_write_ex", "uprobe__SSL_set_fd", "uretprobe__SSL_set_fd", "uprobe__SSL_set_bio", "uretprobe__SSL_new"}
+	libSSLSection    = append(append([]string(nil), libSSLRequired...), libSSLOptional...)
+	libcryptoSection = []string{"uprobe__BIO_new_socket", "uretprobe__BIO_new_socket", "uprobe__BIO_free"}
 )
 
 type perferEventHandle = bpfutil.PerfHandler
@@ -249,7 +238,11 @@ func (l *perfLostWarningLimiter) format(cpu int, count uint64) string {
 }
 
 func apiflowPerfRingBufferSize() int {
-	return apiflowPerfRingBufferPages(runtime.NumCPU(), os.Getpagesize()) * os.Getpagesize()
+	numCPU, err := bpfutil.PossibleCPUCount()
+	if err != nil {
+		numCPU = goruntime.NumCPU()
+	}
+	return apiflowPerfRingBufferPages(numCPU, os.Getpagesize()) * os.Getpagesize()
 }
 
 func apiflowPerfRingBufferPages(numCPU, pageSize int) int {
@@ -295,19 +288,12 @@ func maxApiflowPerfBufferPages(numCPU, pageSize int) int {
 	if numCPU <= 0 || pageSize <= 0 {
 		return apiflowDefaultPerfBufferPages
 	}
-	pages := apiflowDefaultPerfBufferMaxBytes / pageSize / numCPU
-	if pages < 1 {
-		return 1
-	}
-	return pages
+	return bpfutil.PerfRingBufferPageLimit(apiflowDefaultPerfBufferMaxBytes, pageSize, numCPU)
 }
 
-func apiflowPerfWatermark(bufferSize int) int {
-	pageSize := os.Getpagesize()
-	if bufferSize <= pageSize || pageSize <= 0 {
-		return 0
-	}
-	return pageSize
+func apiflowPerfWatermark(int) int {
+	// Sparse traffic must wake the reader, including the final TLS or close event.
+	return 0
 }
 
 func apiflowMinCaptureSizePatch() (bpfutil.ConstantPatch, bool) {
@@ -357,17 +343,33 @@ func apiflowMapMaxEntriesOverride() map[string]uint32 {
 	)
 
 	return map[string]uint32{
+		"mp_socket_io_order":         argEntries,
+		"mp_connect_sk":              argEntries,
 		mapAPIFlowSyscallRWArg:       argEntries,
 		mapAPIFlowSyscallRWVArg:      argEntries,
 		mapAPIFlowSSLReadArgs:        argEntries,
+		mapAPIFlowSSLSetFDArgs:       argEntries,
 		mapAPIFlowBIONewSocketArgs:   argEntries,
-		mapAPIFlowSSLContextSockFD:   argEntries,
-		mapAPIFlowSSLBIOFD:           argEntries,
-		mapAPIFlowSSLPIDTgidContext:  argEntries,
+		mapAPIFlowSSLContextSockFD:   skEntries,
+		mapAPIFlowSSLBIOFD:           skEntries,
 		mapAPIFlowSyscallSendfileArg: argEntries,
 		mapAPIFlowSKInfo:             skEntries,
 		mapAPIFlowProtocolFilter:     protocolFilterEntries,
 	}
+}
+
+func apiflowMapMaxEntries(enableTLS bool) map[string]uint32 {
+	entries := apiflowMapMaxEntriesOverride()
+	if !enableTLS {
+		// Generic syscall programs still reference these maps, but their only
+		// producers are the disabled OpenSSL uprobes. Keep valid empty maps
+		// without preallocating the normal TLS connection/argument capacity.
+		for _, name := range []string{mapAPIFlowSSLReadArgs, mapAPIFlowSSLSetFDArgs,
+			mapAPIFlowBIONewSocketArgs, mapAPIFlowSSLContextSockFD, mapAPIFlowSSLBIOFD} {
+			entries[name] = 1
+		}
+	}
+	return entries
 }
 
 func apiflowMapMaxEntriesFromEnv(key string, fallback, min, max uint32) uint32 {
@@ -387,34 +389,6 @@ func apiflowMapMaxEntriesFromEnv(key string, fallback, min, max uint32) uint32 {
 		return max
 	}
 	return uint32(n)
-}
-
-func pruneLegacyHTTPFlowProbes(probes []*bpfutil.HookSpec) []*bpfutil.HookSpec {
-	if len(probes) == 0 {
-		return probes
-	}
-
-	skip := map[string]struct{}{
-		"tracepoint__sys_enter_sendfile64": {},
-		"tracepoint__sys_exit_sendfile64":  {},
-		"tracepoint__sys_enter_writev":     {},
-		"tracepoint__sys_exit_writev":      {},
-		"tracepoint__sys_enter_readv":      {},
-		"tracepoint__sys_exit_readv":       {},
-		"kprobe__tcp_close":                {},
-	}
-
-	trimmed := make([]*bpfutil.HookSpec, 0, len(probes))
-	for _, probe := range probes {
-		if probe == nil {
-			continue
-		}
-		if _, ok := skip[probe.ID.Program]; ok {
-			continue
-		}
-		trimmed = append(trimmed, probe)
-	}
-	return trimmed
 }
 
 func filterUnavailableAPIFlowKernelProbes(probes []*bpfutil.HookSpec) []*bpfutil.HookSpec {
@@ -504,6 +478,12 @@ func apiFlowTracepointEvent(probe *bpfutil.HookSpec) (string, string, bool) {
 	if probe == nil {
 		return "", "", false
 	}
+	if strings.HasPrefix(probe.ID.Program, "tracepoint__socketcall_") {
+		return "syscalls", "sys_exit_socketcall", true
+	}
+	if probe.ID.Program == "tracepoint__sched_process_exit" {
+		return "sched", "sched_process_exit", true
+	}
 	const tracepointProgramPrefix = "tracepoint__sys_"
 	if !strings.HasPrefix(probe.ID.Program, tracepointProgramPrefix) {
 		return "", "", false
@@ -558,18 +538,8 @@ func tracepointEventExistsInRoots(roots []string, group, event string) (bool, er
 	return false, nil
 }
 
-const (
-	apiflowSchedGetAffinityProgram = "kprobe__sched_getaffinity"
-	apiflowSchedGetAffinityUID     = "kprobe_sched_getaffinity_apiflow"
-)
-
-var apiflowKpFlushHookID = bpfutil.HookID{
-	Program: apiflowSchedGetAffinityProgram,
-	UID:     apiflowSchedGetAffinityUID,
-}
-
 func NewHTTPFlowRuntime(patches []bpfutil.ConstantPatch, bmaps map[string]*ebpf.Map,
-	bufHandler perferEventHandle, enableTLS bool,
+	bufHandler perferEventHandle, enableTLS bool, onLost ...func(),
 ) (*bpfutil.Runtime, *procwatch.LibraryTracker, error) {
 	lostWarnLimiter := newPerfLostWarningLimiter(nil)
 	if patch, ok := apiflowMinCaptureSizePatch(); ok {
@@ -582,64 +552,6 @@ func NewHTTPFlowRuntime(patches []bpfutil.ConstantPatch, bmaps map[string]*ebpf.
 	perfRingBufferSize := apiflowPerfRingBufferSize()
 
 	runtime := &bpfutil.Runtime{
-		Probes: []*bpfutil.HookSpec{
-			{
-				ID: bpfutil.HookID{
-					Program: "tracepoint__sys_enter_read",
-				},
-			},
-			{
-				ID: bpfutil.HookID{Program: "tracepoint__sys_exit_read"},
-			},
-			{
-				ID: bpfutil.HookID{Program: "tracepoint__sys_enter_write"},
-			},
-			{
-				ID: bpfutil.HookID{Program: "tracepoint__sys_exit_write"},
-			},
-			{
-				ID: bpfutil.HookID{Program: "tracepoint__sys_enter_recvfrom"},
-			},
-			{
-				ID: bpfutil.HookID{Program: "tracepoint__sys_exit_recvfrom"},
-			},
-			{
-				ID: bpfutil.HookID{Program: "tracepoint__sys_enter_sendto"},
-			},
-			{
-				ID: bpfutil.HookID{Program: "tracepoint__sys_exit_sendto"},
-			},
-			{
-				ID: bpfutil.HookID{Program: "tracepoint__sys_enter_writev"},
-			},
-			{
-				ID: bpfutil.HookID{Program: "tracepoint__sys_exit_writev"},
-			},
-			{
-				ID: bpfutil.HookID{Program: "tracepoint__sys_enter_readv"},
-			},
-			{
-				ID: bpfutil.HookID{Program: "tracepoint__sys_exit_readv"},
-			},
-			{
-				ID: bpfutil.HookID{
-					Program: "kprobe__tcp_close",
-					UID:     "tcp_close_apiflow",
-				},
-			},
-			{
-				ID: bpfutil.HookID{
-					Program: apiflowSchedGetAffinityProgram,
-					UID:     apiflowSchedGetAffinityUID,
-				},
-			},
-			{
-				ID: bpfutil.HookID{Program: "tracepoint__sys_enter_sendfile64"},
-			},
-			{
-				ID: bpfutil.HookID{Program: "tracepoint__sys_exit_sendfile64"},
-			},
-		},
 		Streams: []*bpfutil.PerfStream{
 			{
 				Map: bpfutil.Map{
@@ -651,6 +563,11 @@ func NewHTTPFlowRuntime(patches []bpfutil.ConstantPatch, bmaps map[string]*ebpf.
 					DataHandler:        bufHandler,
 					LostHandler: func(CPU int, count uint64, stream *bpfutil.PerfStream, runtime *bpfutil.Runtime) {
 						exporter.AddPerfLost("l7flow", stream.Name, count)
+						for _, fn := range onLost {
+							if fn != nil {
+								fn()
+							}
+						}
 						if msg := lostWarnLimiter.format(CPU, count); msg != "" {
 							log.Warn(msg)
 						}
@@ -671,7 +588,7 @@ func NewHTTPFlowRuntime(patches []bpfutil.ConstantPatch, bmaps map[string]*ebpf.
 			},
 			Constants:       patches,
 			LegacyConstants: legacy,
-			MapMaxEntries:   apiflowMapMaxEntriesOverride(),
+			MapMaxEntries:   apiflowMapMaxEntries(enableTLS),
 		}
 		if bmaps != nil {
 			loadSpec.MapReplacements = bmaps
@@ -723,12 +640,6 @@ func NewHTTPFlowRuntime(patches []bpfutil.ConstantPatch, bmaps map[string]*ebpf.
 				},
 			},
 			{
-				ID: bpfutil.HookID{
-					Program: apiflowSchedGetAffinityProgram,
-					UID:     apiflowSchedGetAffinityUID,
-				},
-			},
-			{
 				ID: bpfutil.HookID{Program: "tracepoint__sys_enter_sendfile64"},
 			},
 			{
@@ -739,16 +650,39 @@ func NewHTTPFlowRuntime(patches []bpfutil.ConstantPatch, bmaps map[string]*ebpf.
 		binName := "apiflow.o"
 		binLoader := dkebpf.APIFlowBin
 		if legacy {
-			log.Warnf("kernel %#x uses degraded legacy apiflow probes: only read/write syscall tracepoints are enabled", kernelVersion)
-			runtime.Probes = pruneLegacyHTTPFlowProbes(runtime.Probes)
+			log.Infof("kernel %#x uses legacy constant encoding for apiflow", kernelVersion)
 			binName = "apiflow_legacy.o"
 			binLoader = dkebpf.APIFlowLegacyBin
 			log.Infof("kernel %#x loading legacy apiflow object", kernelVersion)
 		}
+		for _, name := range []string{"sendmsg", "recvmsg", "splice"} {
+			for _, phase := range []string{"enter", "exit"} {
+				runtime.Probes = append(runtime.Probes, &bpfutil.HookSpec{ID: bpfutil.HookID{Program: "tracepoint__sys_" + phase + "_" + name}})
+			}
+		}
+		if goruntime.GOARCH == "386" {
+			runtime.Probes = append(runtime.Probes, &bpfutil.HookSpec{ID: bpfutil.HookID{Program: "tracepoint__sys_enter_socketcall"}})
+			for _, operation := range []string{"read", "write", "readv", "writev"} {
+				runtime.Probes = append(runtime.Probes, &bpfutil.HookSpec{ID: bpfutil.HookID{Program: "tracepoint__socketcall_" + operation}})
+			}
+		}
+		runtime.Probes = append(runtime.Probes, &bpfutil.HookSpec{ID: bpfutil.HookID{Program: "tracepoint__sched_process_exit", UID: "sched_process_exit_apiflow"}})
+		for _, name := range []string{"kprobe__tcp_v4_connect", "kretprobe__tcp_v4_connect", "kprobe__tcp_v6_connect", "kretprobe__tcp_v6_connect", "kretprobe__inet_csk_accept", "kprobe__tcp_finish_connect", "kprobe__sk_destruct", "kprobe__tcp_sendmsg_locked", "kretprobe__tcp_sendmsg_locked", "kprobe__tcp_recvmsg", "kretprobe__tcp_recvmsg", "kprobe__tcp_cleanup_rbuf", "kprobe__tcp_sendpage", "kretprobe__tcp_sendpage", "kprobe__tcp_sendpage_locked", "kretprobe__tcp_sendpage_locked", "kprobe__tcp_read_sock", "kretprobe__tcp_read_sock", "kprobe__tcp_splice_read", "kretprobe__tcp_splice_read", "kprobe__do_tcp_sendpages", "kretprobe__do_tcp_sendpages"} {
+			hook := &bpfutil.HookSpec{ID: bpfutil.HookID{Program: name}, TraceFSPrefix: "datakit_api_order"}
+			if strings.HasPrefix(name, "kretprobe__") {
+				caps := bpfutil.DetectKprobeCapability()
+				if caps.TraceFSKprobeEvents != "" || caps.DebugFSKprobeEvents != "" {
+					hook.KProbeMaxActive = 4096
+				}
+			}
+			runtime.Probes = append(runtime.Probes, hook)
+		}
 		runtime.Probes = filterUnavailableAPIFlowKernelProbes(runtime.Probes)
 		runtime.Probes = filterUnavailableAPIFlowTracepoints(runtime.Probes)
-		if !hasAPIFlowSyscallTracepoint(runtime.Probes) {
-			return fmt.Errorf("no apiflow syscall tracepoints available")
+		for _, required := range []string{"kprobe__tcp_v4_connect", "kretprobe__tcp_v4_connect", "kprobe__tcp_v6_connect", "kretprobe__tcp_v6_connect", "kretprobe__inet_csk_accept", "kprobe__tcp_finish_connect", "kprobe__sk_destruct", "kprobe__tcp_sendmsg_locked", "kretprobe__tcp_sendmsg_locked", "kprobe__tcp_recvmsg", "kretprobe__tcp_recvmsg", "kprobe__tcp_cleanup_rbuf", "kprobe__tcp_splice_read", "kretprobe__tcp_splice_read", "kprobe__tcp_close", "tracepoint__sys_enter_read", "tracepoint__sys_exit_read", "tracepoint__sys_enter_write", "tracepoint__sys_exit_write"} {
+			if !hasAPIFlowProgram(runtime.Probes, required) {
+				return fmt.Errorf("required apiflow hook %s unavailable", required)
+			}
 		}
 
 		buf, err := binLoader()
@@ -763,7 +697,6 @@ func NewHTTPFlowRuntime(patches []bpfutil.ConstantPatch, bmaps map[string]*ebpf.
 			return nil, nil, err
 		}
 		log.Warnf("load modern apiflow object failed, fallback to legacy minimal object: %v", err)
-		enableTLS = false
 		if err := loadRuntime(true); err != nil {
 			return nil, nil, err
 		}
@@ -774,12 +707,12 @@ func NewHTTPFlowRuntime(patches []bpfutil.ConstantPatch, bmaps map[string]*ebpf.
 		opensslRules := []procwatch.HookRule{
 			{
 				Re:     RegexpLibSSL,
-				Attach: procwatch.NewAttachFunc(runtime, libSSLSection),
+				Attach: procwatch.NewLibraryAttachFunc(runtime, libSSLRequired, libSSLOptional),
 				Detach: procwatch.NewDetachFunc(runtime, libSSLSection),
 			},
 			{
 				Re:     RegexpLibCrypto,
-				Attach: procwatch.NewAttachFunc(runtime, libcryptoSection),
+				Attach: procwatch.NewLibraryAttachFunc(runtime, libcryptoSection, nil),
 				Detach: procwatch.NewDetachFunc(runtime, libcryptoSection),
 			},
 		}
@@ -795,16 +728,11 @@ func NewHTTPFlowRuntime(patches []bpfutil.ConstantPatch, bmaps map[string]*ebpf.
 	return runtime, r, nil
 }
 
-func hasAPIFlowKpFlushHook(runtime *bpfutil.Runtime) bool {
-	if runtime == nil {
-		return false
-	}
-	_, ok := runtime.LookupHook(apiflowKpFlushHookID)
-	return ok
-}
-
 type APIFlowTracer struct {
+	ctx    context.Context
+	done   chan struct{}
 	tracer *Tracer
+	cfg    *apiTracerConfig
 	cancel context.CancelFunc
 }
 
@@ -816,6 +744,7 @@ type apiTracerConfig struct {
 	enableTrace bool
 	catalog     *procwatch.Catalog
 	protos      map[protodec.L7Protocol]struct{}
+	traceProtos map[protodec.L7Protocol]struct{}
 	k8sNetInfo  *cli.K8sInfo
 	selfPid     int
 }
@@ -856,6 +785,11 @@ func WithProtos(protos map[protodec.L7Protocol]struct{}) APITracerOpt {
 	}
 }
 
+// WithTraceProtos separates Span selection from protocol aggregation.
+func WithTraceProtos(protos map[protodec.L7Protocol]struct{}) APITracerOpt {
+	return func(cfg *apiTracerConfig) { cfg.traceProtos = protos }
+}
+
 func WithK8sNetInfo(k8sNetInfo *cli.K8sInfo) APITracerOpt {
 	return func(cfg *apiTracerConfig) {
 		cfg.k8sNetInfo = k8sNetInfo
@@ -876,7 +810,8 @@ func NewAPIFlowTracer(ctx context.Context, opts ...APITracerOpt) *APIFlowTracer 
 
 	tracerCtx, cancel := context.WithCancel(ctx)
 	return &APIFlowTracer{
-		tracer: newTracer(tracerCtx, &cfg),
+		ctx:    tracerCtx,
+		cfg:    &cfg,
 		cancel: cancel,
 	}
 }
@@ -889,13 +824,37 @@ func (tracer *APIFlowTracer) Run(ctx context.Context, patches []bpfutil.Constant
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if tracer == nil || tracer.tracer == nil {
+	if tracer == nil || tracer.cfg == nil {
 		return fmt.Errorf("api flow tracer is not initialized")
 	}
+	if err := tracer.ctx.Err(); err != nil {
+		return err
+	}
+	if tracer.tracer != nil {
+		return fmt.Errorf("api flow tracer has already run")
+	}
+
+	// Perf shutdown still delivers events after the caller cancels. Decoders
+	// must outlive both producers and packet-ring draining, then flush once.
+	decoderCtx, stopDecoder := context.WithCancel(context.Background())
+	tracer.tracer = newTracer(decoderCtx, tracer.cfg)
+	started := false
+	defer func() {
+		if !started {
+			stopDecoder()
+			tracer.tracer.connWatcher.finish()
+			tracer.stop()
+		}
+	}()
+
+	payload := newPayloadCapture()
+	payload.start()
+	tracer.tracer.connWatcher.trace.payload = payload.cache
 
 	runtime, r, err := NewHTTPFlowRuntime(patches, bmaps,
-		tracer.tracer.PerfEventHandle, enableTLS)
+		tracer.tracer.PerfEventHandle, enableTLS, tracer.tracer.markLoss)
 	if err != nil {
+		payload.close()
 		tracer.stop()
 		return err
 	}
@@ -903,47 +862,54 @@ func (tracer *APIFlowTracer) Run(ctx context.Context, patches []bpfutil.Constant
 	if err := runtime.StartRuntime(); err != nil {
 		log.Error(err)
 		_ = runtime.Shutdown()
+		payload.close()
 		tracer.stop()
 		return err
 	}
 
-	go tracer.tracer.Start(ctx, interval)
-
-	if hasAPIFlowKpFlushHook(runtime) {
-		newKpFlushTrigger(ctx)
-	} else {
-		log.Infof("l7flow kernel flush trigger skipped: %s hook is not loaded",
-			apiflowSchedGetAffinityProgram)
-	}
+	tracer.done = make(chan struct{})
+	aggregateDone := make(chan struct{})
+	go func() { defer close(aggregateDone); tracer.tracer.Start(decoderCtx, interval) }()
+	go observeAPIFlowFailures(ctx, runtime, tracer.tracer)
 
 	log.Info("api tracer starting ...")
 
-	var fn func(uint64)
+	var fn func(protocolFilterKey)
 	if mp, err := runtime.LookupMap(bpfMapProtocolFilter); err == nil {
-		fn = func() func(u uint64) {
-			return func(u uint64) {
-				val := uint8(1)
-				if err := mp.Update(&u, &val, ebpf.UpdateExist); err != nil {
-					log.Debug(err)
-				}
+		fn = func(key protocolFilterKey) {
+			if err := mp.Update(&key.Socket, &key.Identity, ebpf.UpdateExist); err != nil {
+				log.Debug(err)
 			}
-		}()
+		}
 	} else {
-		fn = func(u uint64) {}
+		fn = func(protocolFilterKey) {}
 	}
 
 	tracer.tracer.protocolFilter.setFn(fn)
 
+	libraryCancel := func() {}
 	if r != nil {
-		r.Run(ctx, time.Second*30)
+		libraryCtx, cancel := context.WithCancel(tracer.ctx)
+		libraryCancel = cancel
+		r.Run(libraryCtx, 5*time.Second)
 	}
 
 	go func() {
-		<-ctx.Done()
-		_ = runtime.Shutdown()
-		tracer.stop()
+		defer close(tracer.done)
+		<-tracer.ctx.Done()
+		libraryCancel()
+		r.Wait()
+		if err := runtime.Shutdown(); err != nil {
+			log.Warn(err)
+		}
+		payload.close()
+		stopDecoder()
+		<-aggregateDone
+		tracer.tracer.connWatcher.finish()
+		tracer.tracer.flushAggregates()
 	}()
 
+	started = true
 	return nil
 }
 
@@ -972,4 +938,23 @@ func feedEBPFSpan(name string, cat point.Category, data []*point.Point) error {
 		return err
 	}
 	return nil
+}
+
+func hasAPIFlowProgram(probes []*bpfutil.HookSpec, program string) bool {
+	for _, probe := range probes {
+		if probe != nil && probe.ID.Program == program {
+			return true
+		}
+	}
+	return false
+}
+
+func (tracer *APIFlowTracer) Close() {
+	if tracer == nil {
+		return
+	}
+	tracer.stop()
+	if tracer.done != nil {
+		<-tracer.done
+	}
 }

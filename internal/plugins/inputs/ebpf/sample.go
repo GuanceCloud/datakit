@@ -58,6 +58,20 @@ const configSample = `
     "ebpf-net",
   ]
 
+  ## Collect UDP flows in addition to TCP.
+  enable_udp = false
+
+  ## Network diagnostic metrics and bounded structured problem logs.
+  ## These use their own budgets, independent of netflow sampling.
+  network_diagnostics = true
+  ## Default: 40 node metric timelines with stable global tags.
+  ## Full metrics add collector fields and per-netns/interface timelines.
+  network_diagnostics_full_metrics = false
+  # network_diagnostics_max_groups = 4096
+  ## Both limits apply; allow four minutes of burst tokens.
+  # network_diagnostics_log_bytes_per_minute = 524288
+  # network_diagnostics_log_points_per_minute = 240
+
   ## If you enable the ebpf-net plugin, you can configure:
   ##  - "httpflow" (* enabled by default)
   ##  - "httpflow-tls"

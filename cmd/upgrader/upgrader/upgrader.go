@@ -183,7 +183,9 @@ func (u *upgraderImpl) upgrade(opts ...upgradeOpt) error {
 		// doUpgrade stops datakit before running the installer: if the upgrade
 		// failed, bring the (old) datakit back instead of leaving the host
 		// offline until someone notices
-		u.tryStartService()
+		if startErr := u.tryStartService(); startErr != nil {
+			l.Warnf("restart DataKit after failed upgrade: %s", startErr)
+		}
 
 		return uhttp.Errorf(httpapi.ErrUpgradeFailed, "doUpgrade: %s", err)
 	}
@@ -194,7 +196,9 @@ func (u *upgraderImpl) upgrade(opts ...upgradeOpt) error {
 
 	// If the backened upgrading procedure failed to start the service,
 	// we tried here to start it.
-	u.tryStartService()
+	if err := u.tryStartService(); err != nil {
+		return uhttp.Errorf(httpapi.ErrUpgradeFailed, "start upgraded datakit: %s", err)
+	}
 
 	return nil
 }
@@ -270,39 +274,35 @@ func (u *upgraderImpl) saveUpgradeScript(downloadURL, version string) (string, e
 	return fileABSPath, nil
 }
 
-func (u *upgraderImpl) tryStartService() {
+func (u *upgraderImpl) tryStartService() error {
 	svc, err := dkservice.NewService()
 	if err != nil {
-		l.Warnf("new %s service failed: %s, ignored", runtime.GOOS, err.Error())
+		return err
+	}
+	status, err := svc.Status()
+	if err != nil {
+		return err
+	}
+	// The installer normally starts DataKit itself. launchctl load fails for
+	// an already loaded service; only Windows needs to inspect pending states.
+	if status == service.StatusRunning && runtime.GOOS != datakit.OSWindows {
+		return nil
 	}
 
 	l.Infof("try starting Datakit...")
-	if err = service.Control(svc, "start"); err != nil {
-		l.Warnf("stop service failed %s, ignored", err.Error())
-	} else {
-		l.Infof("Start datakit ok")
+	if err := svc.Start(); err != nil {
+		return err
 	}
+	l.Infof("Start datakit ok")
+	return nil
 }
 
 func (u *upgraderImpl) forceStopService() error {
 	svc, err := dkservice.NewService()
 	if err != nil {
-		l.Warnf("new %s service failed: %s, ignored", runtime.GOOS, err.Error())
+		return err
 	}
-
-	if status, err := svc.Status(); err == nil {
-		if status == service.StatusRunning {
-			l.Infof("stopping running datakit...")
-			if err = service.Control(svc, "stop"); err != nil {
-				l.Warnf("stop service failed: %s, ignored", err.Error())
-				return err
-			}
-		}
-	} else {
-		l.Warnf("get status of datakit service failed: %s, ignored", err.Error())
-	}
-
-	return nil
+	return dkservice.DefaultLifecycle().Stop(svc)
 }
 
 func (u *upgraderImpl) restartService() error {
@@ -314,13 +314,7 @@ func (u *upgraderImpl) restartService() error {
 }
 
 func (u *upgraderImpl) doUpgrade(scriptFile, installBaseURL string) error {
-	// Force stop current running datakit service.
-	// dk-install may failed to stop(why?) the datakit service, and during
-	// download new version datakit binary, we'll get `text file busy' error.
-	//
-	// I don't know why backed-started upgrade procedure failed to operate on datakit service,
-	// such as get current service status/stop service/start service. So it's better to start/stop
-	// datakit service within dk_upgrader, not within the installer.
+	// Release the running executable before the installer replaces it.
 	if err := u.forceStopService(); err != nil {
 		return err
 	}
@@ -329,11 +323,8 @@ func (u *upgraderImpl) doUpgrade(scriptFile, installBaseURL string) error {
 	args := []string{scriptFile}
 	if runtime.GOOS == datakit.OSWindows {
 		shell = "powershell"
-		// Powershell can not invoke a script at a path with blanks
-		// see: https://stackoverflow.com/questions/18537098/spaces-cause-split-in-path-with-powershell
 		args = []string{
-			"-c",
-			fmt.Sprintf(`Set-ExecutionPolicy Bypass -scope Process -Force;& "%s"`, scriptFile),
+			"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptFile,
 		}
 	}
 

@@ -27,13 +27,13 @@ func DumpStderr2File(dir string) error {
 	if err != nil {
 		return err
 	}
+	defer f.Close() //nolint:errcheck
 	_, err = f.WriteString(fmt.Sprintf("\n========= %s =========\n", time.Now().UTC()))
 	if err != nil {
 		return err
 	}
-	_ = syscall.Dup3(int(f.Fd()), int(os.Stderr.Fd()), 0) // for arm64 arch
-	if err = f.Close(); err != nil {
-		return err
+	if err := syscall.Dup3(int(f.Fd()), int(os.Stderr.Fd()), 0); err != nil {
+		return fmt.Errorf("redirect stderr: %w", err)
 	}
 	return nil
 }

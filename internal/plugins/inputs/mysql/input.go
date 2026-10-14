@@ -847,7 +847,9 @@ func (ipt *Input) Run() {
 
 	// Try until init OK.
 	for {
-		if err := ipt.initCfg(); err != nil {
+		if ipt.pause.Load() {
+			l.Debug("not leader, database initialization skipped")
+		} else if err := ipt.initCfg(); err != nil {
 			ipt.setInptErrCOMsg(err.Error())
 			ipt.setIptErrCOStatus()
 			pts := ipt.getCoPointByColErr()

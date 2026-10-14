@@ -103,6 +103,7 @@ NetFlow
 Ning
 Ningxia
 ODBC
+OIDC
 OceanBase
 OpenSSL
 OpenTelemetry
@@ -408,3 +409,15 @@ golangci
 Dianping
 Meituan
 Kingsoft
+NXDOMAIN
+PMTU
+REUSEPORT
+SERVFAIL
+SRTT
+ebpf
+errno
+ioctls
+kprobes
+netlink
+netns
+veth

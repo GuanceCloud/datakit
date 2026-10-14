@@ -7,57 +7,44 @@
 package installer
 
 import (
-	"errors"
+	"fmt"
+	"os"
 	"strings"
 
 	"github.com/kardianos/service"
+
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/cmds"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/config"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 	dkservice "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/service"
 )
 
-func (args *InstallerArgs) uninstallDKService(svc service.Service) {
-	svcStatus, err := svc.Status()
-	if err != nil {
-		if errors.Is(err, service.ErrNotInstalled) {
-			l.Infof("datakit service not installed before")
-			// pass
-		} else {
-			l.Warnf("svc.Status: %s", err.Error())
-		}
-	} else {
-		switch svcStatus {
-		case service.StatusUnknown: // pass
-		case service.StatusStopped:
-			if err := service.Control(svc, "uninstall"); err != nil {
-				l.Warnf("uninstall service failed: %s", err.Error())
-			}
-		case service.StatusRunning: // should not been here
-			l.Warnf("unexpected: datakit service should have stopped")
-			if err := service.Control(svc, "uninstall"); err != nil {
-				l.Warnf("uninstall service failed: %s", err.Error())
-			}
-		}
-	}
-}
-
 // Install will stop/uninstall/install svc.
 func (args *InstallerArgs) Install(mc *config.Config, svc service.Service) (err error) {
-	args.uninstallDKService(svc)
-
 	if err := args.injectDefInputs(mc); err != nil {
-		l.Warnf("WriteDefInputs: %s, ignored", err)
+		return fmt.Errorf("write default inputs: %w", err)
 	}
 
 	// build datakit main config
+	if err := moveDeprecatedMainConfig(); err != nil {
+		return err
+	}
+	if previous, err := os.ReadFile(datakit.MainConfPath); err == nil {
+		backup := config.DKConfBackupName(datakit.MainConfPath)
+		if err := os.WriteFile(backup, previous, datakit.ConfPerm); err != nil {
+			return fmt.Errorf("backup existing datakit configuration: %w", err)
+		}
+		l.Infof("backup existing datakit configuration to %s", backup)
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("read existing datakit configuration: %w", err)
+	}
 	if err := mc.InitCfg(datakit.MainConfPath); err != nil {
-		l.Fatalf("failed to init datakit main config: %s", err.Error())
+		return fmt.Errorf("init datakit main config: %w", err)
 	}
 
 	l.Infof("Installing service %q...", dkservice.Name())
-	if err := service.Control(svc, "install"); err != nil {
-		l.Warnf("uninstall service failed %s", err.Error()) //nolint:lll
+	if err := dkservice.DefaultLifecycle().Replace(svc); err != nil {
+		return fmt.Errorf("install datakit service: %w", err)
 	}
 
 	if args.InstallRUMSymbolTools != 0 {
@@ -67,6 +54,29 @@ func (args *InstallerArgs) Install(mc *config.Config, svc service.Service) (err 
 		}
 	}
 
+	return nil
+}
+
+func moveDeprecatedMainConfig() error {
+	if err := os.MkdirAll(datakit.ConfdDir, datakit.ConfPerm); err != nil {
+		return fmt.Errorf("create configuration directory: %w", err)
+	}
+	if _, err := os.Stat(datakit.MainConfPathDeprecated); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("check deprecated configuration: %w", err)
+	}
+	target := datakit.MainConfPath
+	if _, err := os.Stat(target); err == nil {
+		// Do not leave the deprecated file in place: DataKit's startup migration
+		// would otherwise overwrite the current configuration with it.
+		target = config.DKConfBackupName(datakit.MainConfPathDeprecated)
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("check current configuration: %w", err)
+	}
+	if err := os.Rename(datakit.MainConfPathDeprecated, target); err != nil {
+		return fmt.Errorf("move deprecated configuration: %w", err)
+	}
 	return nil
 }
 

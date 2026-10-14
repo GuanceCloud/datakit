@@ -4,9 +4,11 @@
 package conntrack
 
 import (
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"testing"
+	"unsafe"
 )
 
 func TestKernelSymbolsAvailable(t *testing.T) {
@@ -155,5 +157,26 @@ func TestConntrackTupleMapMaxEntriesEnv(t *testing.T) {
 	t.Setenv(conntrackTupleMapMaxEntriesEnv, "99999999")
 	if got := conntrackTupleMapMaxEntries(); got != maxConntrackTupleMapMaxEntries {
 		t.Fatalf("max-clamped tuple map entries = %d, want %d", got, maxConntrackTupleMapMaxEntries)
+	}
+}
+
+func TestDNATIdentityPartitionsProtocolFamilyAndNamespace(t *testing.T) {
+	seen := map[originTupleKey]bool{}
+	// IPv4 and compatible-looking IPv6 addresses deliberately have the same
+	// backing bytes; metadata, not address shape, supplies their identity.
+	for _, ns := range []uint32{1, 2, 3} {
+		for _, meta := range []uint32{0, 1, 0x100, 0x101} {
+			key, ok := makeOriginTupleKey([4]uint32{0, 0, 0, 1}, [4]uint32{0, 0, 0, 2}, 20008, 19089, ns, meta)
+			if !ok || seen[key] {
+				t.Fatalf("colliding identity: namespace=%d meta=%x", ns, meta)
+			}
+			seen[key] = true
+		}
+	}
+	if binary.Size(originTupleKey{}) != 44 || unsafe.Sizeof(originTupleKey{}) != 44 || binary.Size(replyTupleValue{}) != 64 || unsafe.Sizeof(replyTupleValue{}) != 64 {
+		t.Fatal("private BPF tuple ABI changed")
+	}
+	if _, ok := makeOriginTupleKey([4]uint32{}, [4]uint32{}, 1, 2, 1, 0x200); ok {
+		t.Fatal("unverified transport accepted")
 	}
 }

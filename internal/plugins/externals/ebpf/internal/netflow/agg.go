@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/GuanceCloud/cliutils/point"
+
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/ntp"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/pkg/cli"
 )
@@ -55,6 +56,7 @@ type aggKey struct {
 }
 
 type aggValue struct {
+	extra        networkSummary
 	bytesRead    int64
 	bytesWritten int64
 	packetsRead  int64
@@ -71,7 +73,8 @@ type aggValue struct {
 	tcpLastAck     int64
 	tcpTimeWait    int64
 
-	count int
+	count      int
+	rttSamples uint64
 }
 
 func avgLatency(total int64, count int) int64 {
@@ -141,7 +144,13 @@ func kv2point(key *aggKey, value *aggValue, pTime time.Time,
 	if domain := LookupPeerDomain(baseKey.DAddr, baseKey.DPort, baseKey.Transport, baseKey.NetNS); domain != "" {
 		tags["dst_domain"] = domain
 	} else if dnsRecord != nil {
-		tags["dst_domain"] = dnsRecord.LookupAddr(baseKey.DAddr)
+		if scoped, ok := dnsRecord.(interface {
+			LookupScoped(string, string, string) string
+		}); ok {
+			tags["dst_domain"] = scoped.LookupScoped(baseKey.DAddr, baseKey.SAddr, baseKey.NetNS)
+		} else {
+			tags["dst_domain"] = dnsRecord.LookupAddr(baseKey.DAddr)
+		}
 	}
 
 	for k, v := range addTags {
@@ -159,8 +168,8 @@ func kv2point(key *aggKey, value *aggValue, pTime time.Time,
 			"packets_read":         value.packetsRead,
 			"packets_written":      value.packetsWrite,
 			"retransmits":          value.retransmits,
-			"rtt":                  avgLatency(value.rtt, value.count),
-			"rtt_var":              avgLatency(value.rttVar, value.count),
+			"rtt":                  avgLatency(value.rtt, int(value.rttSamples)),
+			"rtt_var":              avgLatency(value.rttVar, int(value.rttSamples)),
 			"tcp_closed":           value.tcpClosed,
 			"tcp_established":      value.tcpEstablished,
 			"tcp_connect_attempts": value.tcpConnects,
@@ -178,6 +187,7 @@ func kv2point(key *aggKey, value *aggValue, pTime time.Time,
 		}
 	}
 
+	value.extra.fields(fields, baseKey.Transport == transportTCP)
 	tags = AddK8sTags2Map(k8sNetInfo, &baseKey, tags)
 
 	tags, fields = AddClientServerInf(tags, fields)
@@ -199,6 +209,10 @@ func (agg *FlowAgg) Len() int {
 }
 
 func (agg *FlowAgg) Append(info ConnectionInfo, stats ConnFullStats) error {
+	return agg.appendWithRTT(info, stats, 1, uint64(stats.TCPStats.Rtt), uint64(stats.TCPStats.RttVar))
+}
+
+func (agg *FlowAgg) appendWithRTT(info ConnectionInfo, stats ConnFullStats, samples, rtt, rttVar uint64) error {
 	if !ConnNotNeedToFilter(&info, &stats) {
 		return nil
 	}
@@ -215,9 +229,6 @@ func (agg *FlowAgg) Append(info ConnectionInfo, stats ConnFullStats) error {
 	if info.Saddr[0] == 0 && info.Saddr[1] == 0 &&
 		info.Daddr[0] == 0 && info.Daddr[1] == 0 {
 		if info.Saddr[2] == 0xffff0000 && info.Daddr[2] == 0xffff0000 {
-			isV6 = false
-		} else if info.Saddr[2] == 0 && info.Daddr[2] == 0 &&
-			info.Saddr[3] > 1 && info.Daddr[3] > 1 {
 			isV6 = false
 		}
 	}
@@ -237,10 +248,17 @@ func (agg *FlowAgg) Append(info ConnectionInfo, stats ConnFullStats) error {
 	key.isIPv6 = isV6
 	key.sAddr = info.Saddr
 	key.dAddr = info.Daddr
+	if !isV6 {
+		key.sAddr = [4]uint32{0, 0, 0, info.Saddr[3]}
+		key.dAddr = [4]uint32{0, 0, 0, info.Daddr[3]}
+	}
 	if info.NATDport != 0 && (info.NATDaddr[0]|
 		info.NATDaddr[1]|info.NATDaddr[2]|info.NATDaddr[3]) != 0 {
 		key.dnatPort = info.NATDport
 		key.dnatAddr = info.NATDaddr
+		if !isV6 {
+			key.dnatAddr = [4]uint32{0, 0, 0, info.NATDaddr[3]}
+		}
 	}
 
 	key.netns = info.Netns
@@ -261,7 +279,7 @@ func (agg *FlowAgg) Append(info ConnectionInfo, stats ConnFullStats) error {
 	key.processName = info.ProcessName
 	key.pid = int(info.Pid)
 
-	if k8sNetInfo != nil && IsIncomingFromK8s(k8sNetInfo, key.pid, U32BEToIP(key.sAddr, key.isIPv6).String(),
+	if stats.Stats.Direction != ConnDirectionIncoming && stats.Stats.Direction != ConnDirectionOutgoing && k8sNetInfo != nil && IsIncomingFromK8s(k8sNetInfo, key.pid, U32BEToIP(key.sAddr, key.isIPv6).String(),
 		key.sPort, key.transport) {
 		key.direction = DirectionIncoming
 	}
@@ -280,14 +298,18 @@ func (agg *FlowAgg) Append(info ConnectionInfo, stats ConnFullStats) error {
 		agg.data[key] = value
 	}
 
+	if stats.Extra != nil {
+		value.extra.add(*stats.Extra)
+	}
 	value.bytesRead += int64(stats.Stats.RecvBytes)
 	value.bytesWritten += int64(stats.Stats.SentBytes)
 	value.packetsRead += int64(stats.Stats.RecvPackets)
 	value.packetsWrite += int64(stats.Stats.SentPackets)
 
 	if key.transport == transportTCP {
-		value.rtt += int64(stats.TCPStats.Rtt)
-		value.rttVar += int64(stats.TCPStats.RttVar)
+		value.rtt += int64(rtt)
+		value.rttSamples += samples
+		value.rttVar += int64(rttVar)
 		value.retransmits += int64(stats.TCPStats.Retransmits)
 		value.tcpClosed += stats.TotalClosed
 		value.tcpEstablished += stats.TotalEstablished
@@ -316,6 +338,20 @@ func (agg *FlowAgg) ToPoint(tags map[string]string,
 	}
 
 	return result
+}
+
+func (agg *FlowAgg) ForEachPoint(tags map[string]string, k8sInfo *cli.K8sInfo, emit func(*point.Point) error) error {
+	pTime := ntp.Now()
+	for k, v := range agg.data {
+		pt, err := kv2point(&k, v, pTime, tags, k8sInfo)
+		if err != nil {
+			return err
+		}
+		if err := emit(pt); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (agg *FlowAgg) Clean() {

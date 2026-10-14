@@ -10,6 +10,7 @@ import (
 	"fmt"
 
 	"github.com/GuanceCloud/cliutils/point"
+
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/l7flow/comm"
 )
 
@@ -67,196 +68,13 @@ type amqpInfo struct {
 	isHeader   bool
 
 	readyToExport bool
+	noWait        bool
 
-	reqBytes  int
-	respBytes int
+	reqBytes  int64
+	respBytes int64
 
-	reqResp int
-	ktime   [4]uint64
-	ts      int64
-	dur     [2]uint64
-}
-
-func (dec *amqpDecPipe) decode(txRx comm.NICDirection, data *comm.NetwrkData,
-	ts int64, thrTr threadTrace,
-) error {
-	payload := data.Payload
-	if len(payload) < AMQPMinHeaderLen {
-		return errors.New("payload len must gt AMQPMinHeaderLen")
-	}
-
-	header := payload[:AMQPMinHeaderLen]
-	if bytes.Equal(header, []byte(AMQPHeader)) {
-		inf := &amqpInfo{}
-		inf.reqResp = AMQPPacketSession
-		inf.meta.ReqTCPSeq = data.TCPSeq
-		inf.reqMethod = AMQP091
-		inf.classID = AMQPVersion
-		inf.isHeader = true
-		inf.readyToExport = true
-		inf.ts = ts
-
-		inf.reqBytes += data.FnCallSize
-
-		if dec.direction == comm.DUnknown {
-			switch txRx { //nolint:exhaustive
-			case comm.NICDIngress:
-				dec.direction = comm.DIn
-			case comm.NICDEgress:
-				dec.direction = comm.DOut
-			}
-		}
-
-		inf.ktime[3], inf.ktime[2] = data.TSTail, data.TSTail
-		inf.ktime[0], inf.ktime[1] = data.TS, data.TS
-
-		dec.inf = inf
-
-		return nil
-	}
-
-	infArr := []*amqpInfo{}
-	for {
-		if len(payload) < AMQPMinLen {
-			break
-		}
-		inf := &amqpInfo{}
-		inf.frameType = payload[0]
-		if !checkFrameType(inf.frameType) {
-			return errors.New("amqp frameType unknown")
-		}
-
-		inf.channelID = binary.BigEndian.Uint16(payload[1:3])
-		inf.size = binary.BigEndian.Uint32(payload[3:7])
-
-		payload = payload[AMQPClassOffset:]
-		if uint64(inf.size) >= uint64(len(payload)) {
-			return errors.New("amqp frame size exceeds payload length")
-		}
-		if payload[inf.size] != AMQPEnd {
-			return errors.New("payload should end with 'ce'")
-		}
-
-		switch inf.frameType {
-		case AMQPFrameMethodType:
-			if inf.size < 4 {
-				return errors.New("amqp method size should ge 4")
-			}
-			inf.classID = binary.BigEndian.Uint16(payload[:2])
-			inf.methodID = binary.BigEndian.Uint16(payload[2:4])
-			if ok, _ := checkAMQPClassMethod(inf.classID, inf.methodID); !ok {
-				return errors.New("classID methodID should match")
-			}
-			inf.queue = inf.parseQueue(payload[AMQPArgumentOffset:])
-			inf.exchange = inf.parseExchange(payload[AMQPArgumentOffset:])
-			inf.routingKey = inf.parseRoutingKey(payload[AMQPArgumentOffset:])
-		case AMQPFrameHeaderType:
-			if inf.size < AMQPMinFrameHeaderLen {
-				return errors.New("amqp header size should ge 14")
-			}
-			inf.classID = binary.BigEndian.Uint16(payload[:2])
-			// usually weight equals 0
-			weight := binary.BigEndian.Uint16(payload[2:4])
-			if weight != 0 {
-				return errors.New("weight should eq 0")
-			}
-			inf.bodySize = binary.BigEndian.Uint64(payload[4:12])
-		case AMQPFrameBodyType:
-		case AMQPFrameHeartBeatType:
-		default:
-		}
-
-		// Connection Open for vhost
-		if inf.classID == AMQPConnectionClass && inf.methodID == 40 {
-			if str, _, err := readStr(payload, AMQPArgumentOffset); err == nil {
-				dec.vhost = str
-			}
-		}
-		inf.vhost = dec.vhost
-		if inf.classID == AMQPConnectionClass && inf.methodID == 51 {
-			dec.vhost = ""
-		}
-
-		payload = payload[inf.size:]
-		if payload[0] != AMQPEnd {
-			break
-		}
-		payload = payload[1:]
-
-		infArr = append(infArr, inf)
-	}
-	if len(infArr) == 0 {
-		return nil
-	}
-	for _, inf := range infArr[:1] {
-		reqResp := inf.checkReqResp()
-		_, name := checkAMQPClassMethod(inf.classID, inf.methodID)
-		switch reqResp {
-		case AMQPPacketRequest:
-			inf.reqMethod = name
-
-			inf.meta.Threads[0] = data.Thread
-			inf.ts = ts
-
-			if dec.direction == comm.DIn {
-				inf.meta.InnerID = thrTr.Insert(dec.direction, int32(data.Conn.Pid),
-					data.Thread, data.TSTail)
-			}
-
-			inf.meta.ReqTCPSeq = data.TCPSeq
-			inf.dur[0] = data.TS
-			inf.ktime[0] = data.TSTail
-
-			dec.inf = inf
-		case AMQPPacketResponse:
-			dec.inf.respMethod = name
-			dec.inf.meta.RespTCPSeq = data.TCPSeq
-			dec.inf.meta.Threads[1] = data.Thread
-
-			dec.inf.readyToExport = true
-
-			dec.inf.dur[1] = data.TS
-			dec.inf.ktime[2] = data.TSTail
-
-		case AMQPPacketSession:
-			inf.meta.ReqTCPSeq = data.TCPSeq
-			inf.reqMethod = name
-			inf.ts = ts
-
-			inf.dur[0] = data.TS
-			inf.dur[1] = data.TSTail
-
-			inf.ktime[3], inf.ktime[2] = data.TSTail, data.TSTail
-			inf.ktime[0], inf.ktime[1] = data.TS, data.TS
-			inf.readyToExport = true
-			dec.inf = inf
-		}
-
-		switch dec.direction { //nolint:exhaustive
-		case comm.DIn:
-			switch txRx { //nolint:exhaustive
-			case comm.NICDIngress:
-				dec.inf.reqBytes += data.FnCallSize
-			case comm.NICDEgress:
-				dec.inf.respBytes += data.FnCallSize
-			}
-		case comm.DOut:
-			switch txRx { //nolint:exhaustive
-			case comm.NICDIngress:
-				dec.inf.respBytes += data.FnCallSize
-			case comm.NICDEgress:
-				dec.inf.reqBytes += data.FnCallSize
-			}
-		}
-
-		switch reqResp { //nolint:exhaustive
-		case AMQPPacketRequest:
-			dec.inf.ktime[1] = data.TSTail
-		case AMQPPacketResponse:
-			dec.inf.ktime[3] = data.TSTail
-		}
-	}
-	return nil
+	ktime [4]uint64
+	ts    int64
 }
 
 func (a *amqpInfo) parseQueue(payload []byte) string {
@@ -392,34 +210,13 @@ func (a *amqpInfo) parseRoutingKey(payload []byte) string {
 }
 
 type amqpDecPipe struct {
-	direction  comm.Direcion
-	connClosed bool
-	vhost      string
-	inf        *amqpInfo
-	infCache   []*amqpInfo
-}
-
-func (dec *amqpDecPipe) Decode(txRx comm.NICDirection, data *comm.NetwrkData,
-	ts int64, thrTr threadTrace,
-) {
-	if len(data.Payload) == 0 {
-		return
-	}
-
-	if dec.inf == nil {
-		dec.inf = &amqpInfo{}
-	}
-
-	inf := dec.inf
-	if inf.readyToExport {
-		dec.infCache = append(dec.infCache, inf)
-		inf = &amqpInfo{}
-		dec.inf = inf
-	}
-
-	if err := dec.decode(txRx, data, ts, thrTr); err != nil {
-		return
-	}
+	memory    decoderMemory
+	direction comm.Direcion
+	vhost     string
+	infCache  []*amqpInfo
+	streams   [2]redisStream
+	pending   map[uint16]*amqpCall
+	content   map[amqpContentKey]*amqpContent
 }
 
 func (dec *amqpDecPipe) Proto() L7Protocol {
@@ -428,8 +225,7 @@ func (dec *amqpDecPipe) Proto() L7Protocol {
 
 func (dec *amqpDecPipe) Export(force bool) []*ProtoData {
 	if force {
-		dec.infCache = append(dec.infCache, dec.inf)
-		dec.inf = nil
+		dec.resetStream("incomplete_close")
 	}
 
 	var result []*ProtoData
@@ -443,11 +239,11 @@ func (dec *amqpDecPipe) Export(force bool) []*ProtoData {
 
 		switch dec.direction { //nolint:exhaustive
 		case comm.DIn:
-			kvs = kvs.Set(comm.FieldBytesRead, int64(inf.reqBytes))
-			kvs = kvs.Set(comm.FieldBytesWritten, int64(inf.respBytes))
+			kvs = kvs.Set(comm.FieldBytesRead, inf.reqBytes)
+			kvs = kvs.Set(comm.FieldBytesWritten, inf.respBytes)
 		default:
-			kvs = kvs.Set(comm.FieldBytesRead, int64(inf.respBytes))
-			kvs = kvs.Set(comm.FieldBytesWritten, int64(inf.reqBytes))
+			kvs = kvs.Set(comm.FieldBytesRead, inf.respBytes)
+			kvs = kvs.Set(comm.FieldBytesWritten, inf.reqBytes)
 		}
 		kvs = kvs.Set(comm.FieldResource, inf.reqMethod)
 		kvs = kvs.Set(comm.FieldAMQPRespMethod, inf.respMethod)
@@ -475,12 +271,13 @@ func (dec *amqpDecPipe) Export(force bool) []*ProtoData {
 		dec.infCache[i] = nil
 	}
 	dec.infCache = dec.infCache[:0]
+	dec.memory.completed = 0
 
 	return result
 }
 
 func (dec *amqpDecPipe) ConnClose() {
-	dec.connClosed = true
+	dec.resetStream("incomplete_close")
 }
 
 func newAMQPDecPipe(L7Protocol) ProtoDecPipe {
@@ -504,9 +301,9 @@ func (a *amqpInfo) checkReqResp() int {
 	method := amqpClassMethods[a.classID][a.methodID]
 
 	switch method {
-	case Start, Secure, Tune, Open, Close, Flow, Declare, Delete, Bind, Unbind, QOS, Consume, Cancel, Get, Recover, Select, Commit, Rollback:
+	case Start, Secure, Tune, Open, Close, Flow, Declare, Delete, Bind, Unbind, Purge, QOS, Consume, Cancel, Get, Recover, Select, Commit, Rollback:
 		return AMQPPacketRequest
-	case StartOk, SecureOk, TuneOk, OpenOk, CloseOk, FlowOk, DeclareOk, DeleteOk, BindOk, UnbindOk, QOSOk, ConsumeOk, CancelOk, GetOk,
+	case StartOk, SecureOk, TuneOk, OpenOk, CloseOk, FlowOk, DeclareOk, DeleteOk, BindOk, UnbindOk, PurgeOk, QOSOk, ConsumeOk, CancelOk, GetOk,
 		GetEmpty, RecoverOk, SelectOk, CommitOk, RollbackOk:
 		return AMQPPacketResponse
 	case Publish, Return, Deliver, ACK, Reject, RecoverAsync:
@@ -523,15 +320,6 @@ func checkAMQPClassMethod(classID, methodID uint16) (bool, string) {
 		}
 	}
 	return false, ""
-}
-
-func checkFrameType(b byte) bool {
-	switch b {
-	case AMQPFrameMethodType, AMQPFrameHeaderType, AMQPFrameBodyType, AMQPFrameHeartBeatType:
-		return true
-	default:
-		return false
-	}
 }
 
 func toClassName(classID uint16) string {
@@ -658,7 +446,6 @@ const (
 	RollbackOk   = "Rollback-Ok"
 )
 
-// TODO: 优化这个.
 var amqpClassMethods = map[uint16]map[uint16]string{
 	AMQPConnectionClass: {
 		10: Start, 11: StartOk, 20: Secure, 21: SecureOk,

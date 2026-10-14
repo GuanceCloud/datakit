@@ -59,6 +59,12 @@ When deploying in Kubernetes environment, you must mount the host's' `/sys/kerne
 
 ### Linux Kernel Version Requirement {#kernel}
 
+Native Linux i386/i686 kernels use the `linux/386` DataKit and `datakit-ebpf` binaries. The 32-bit collector checks the kernel architecture at startup. Use `linux/amd64` on an x86_64 kernel. The kernel must enable eBPF, kprobes and perf events, and the collector requires root privileges.
+
+i386 network statistics cover IPv4/IPv6 TCP and UDP, RTT, retransmits, connection failures, processes, network namespaces and DNS association. UDP is disabled by default. Set `enable_udp = true` in `[[inputs.ebpf]]` or use `ENV_INPUT_EBPF_ENABLE_UDP=true`. DNAT association also requires `ebpf-conntrack` and the corresponding kernel modules.
+
+Startup prefers BTF matching the running kernel. Without BTF, actual connections validate structure offsets. The cache is bound to the complete kernel release and architecture and is rediscovered after a kernel update. Failed discovery reports an error instead of using unverified i386 offsets.
+
 In addition to CentOS 7.6+ and Ubuntu 16.04, other distributions recommend that the Linux kernel version is higher than 4.9, otherwise the eBPF collector may not start.
 
 If you want to enable the  *eBPF-conntrack*  plugin, usually requires a higher kernel version, such as v5.4.0 etc., please confirm whether the symbols in the kernel contain `nf_ct_delete` and `__nf_conntrack_hash_insert`, you can execute the following command to view:
@@ -387,6 +393,131 @@ function:
     ```
 
     This rule returns `true` if the pod name is `datakit-kfez321`.
+
+## Network Diagnostics {#network-diagnostics}
+
+Network diagnostics are enabled by default with `ebpf-net`. Results are uploaded to DataKit and can be investigated without visiting the host's `/debug/netflow` endpoint.
+
+DNAT association uses address family, TCP/UDP protocol, source network namespace and the complete endpoint tuple. Multiple owners for one tuple suspend association only for that tuple. Association can recover without a collector restart once the source version and membership are stable and ownership is unique. Cross-namespace DNAT requires observed packet ingress and a veth relationship verified in both directions. Unverified associations remain `N/A`; not all CNI and traffic-offload paths are guaranteed to be covered. Map admission failures are reported as collection gaps.
+
+Enabling `httpflow-tls` alone starts its application runtime. Failure to initialize optional application offsets or probes preserves independently verified base network collection; startup logs and enabled network diagnostics report the unavailable application capability. DNS reassembly capacity drops invalidate affected pending requests instead of turning known capture gaps into DNS no-response incidents.
+
+| Data | Purpose | Reporting scope |
+| --- | --- | --- |
+| `netflow` (Network) | Existing traffic aggregates plus observed roles, connection outcomes, hard I/O errors, retransmission-related calls and SRTT snapshot summaries | Existing intervals, tags and sampling; existing field types, units and semantics are preserved |
+| `ebpf_network` (Metric) | Node fault trends, freshness, collection capabilities and evidence loss | Once per minute; 40 fixed node fields by default; full metrics add namespaces and interfaces with error increments |
+| `ebpf_network_event` (Logging) | Bounded samples with timestamps, process, endpoints, stage and attribution scope | Normally queued within 5 seconds after qualification; hard errors update once per minute per group, ordinary connection clues at most once every 5 minutes |
+
+```toml
+# Inside [[inputs.ebpf]]
+network_diagnostics = true
+network_diagnostics_full_metrics = false
+network_diagnostics_max_groups = 4096
+network_diagnostics_log_bytes_per_minute = 524288
+network_diagnostics_log_points_per_minute = 240
+```
+
+Environment variables: `ENV_INPUT_EBPF_NETWORK_DIAGNOSTICS`, `ENV_INPUT_EBPF_NETWORK_DIAGNOSTICS_FULL_METRICS`, `ENV_INPUT_EBPF_NETWORK_DIAGNOSTICS_MAX_GROUPS`, `ENV_INPUT_EBPF_NETWORK_DIAGNOSTICS_LOG_BYTES_PER_MINUTE`, and `ENV_INPUT_EBPF_NETWORK_DIAGNOSTICS_LOG_POINTS_PER_MINUTE`. Effective budgets are 4096–1048576 bytes/minute and 1–4096 records/minute; at most 4096 groups are admitted. Budgets apply per node. UDP collection remains controlled by `enable_udp`. Plaintext DNS capture and namespace counters have independent availability fields.
+
+The netflow `tcp_role_observed` string field describes TCP roles first observed in this metric window: `client`, `server`, or `unknown`; aggregates containing multiple roles use `mixed`. The field is omitted without new role observations. It is not a connection count and does not replace the compatible semantics of `direction` or `conn_side`.
+
+To reduce payload size, additional netflow counters are emitted only for nonzero increments. Connection-duration and SRTT fields are emitted only with a nonzero sample count; valid zero-valued measurements remain present. Existing fields are unaffected. Queries must tolerate absent additional fields and check collection capability and evidence completeness; an absent field alone does not prove the absence of network faults.
+
+### Default Metrics and Timeline Cardinality {#network-diagnostic-cardinality}
+
+With the default `network_diagnostics_full_metrics = false`, each node emits one group of 40 metric fields under its stable global tags, without `netns` or `interface` labels. Source counters, deltas, resets and expiry remain active for fault detection; logs retain namespace/interface attribution and samples. Netflow fields and semantics are unchanged.
+
+| Purpose | Default metric fields |
+| --- | --- |
+| Capabilities and completeness (8) | `diagnostics_enabled`, `connection_evidence_complete`, `tcp_socket_errno_available`, `tcp_queue_snapshots_available`, `listener_queue_snapshots_available`, `dns_capture_available`, `udp_collection_available`, `namespace_full_scan_available` |
+| Freshness and coverage (4) | `namespace_counter_sample_at_ns`, `namespace_candidates`, `namespace_samples`, `namespace_counter_limit_total` |
+| Output queues (4) | `diagnostic_queue_bytes`, `diagnostic_queue_oldest_age_seconds`, `netflow_pending_bytes`, `netflow_queue_oldest_age_seconds` |
+| Budgets and output loss (7) | `group_admission_failures_total`, `samples_omitted_total`, `logs_limited_total`, `output_dropped_points_total`, `output_rejected_points_total`, `netflow_queue_full_points_total`, `netflow_rejected_points_total` |
+| Collection issues (3) | `capture_loss_total`, `capture_unavailable_total`, `map_pressure_total` |
+| Connection failures (3) | `connect_refused_total`, `connect_timeout_total`, `connect_unreachable_total` |
+| TCP and listener pressure (4) | `tcp_retransmit_total`, `tcp_rto_total`, `listener_overflow_total`, `tcp_receive_drop_total` |
+| UDP, IP and interfaces (5) | `udp_receive_error_total`, `udp_receive_buffer_total`, `ip_discard_total`, `icmp_unreachable_total`, `interface_error_total` |
+| DNS (2) | `dns_no_response_total`, `dns_error_response_total` |
+
+With one collector instance per node and stable host/global tags, 100, 1000 and 10000 nodes produce approximately 4000, 40000 and 400000 timelines respectively, independently of connection, process, Pod and namespace counts. Changing global tags still creates new timelines. Longer reporting intervals reduce point counts, not the cardinality of distinct label combinations.
+
+For continuous per-source metrics, enable `network_diagnostics_full_metrics = true`, or use standalone `--network-diagnostics-full-metrics` / `DKE_NETWORK_DIAGNOSTICS_FULL_METRICS=true`. Full mode adds collector fields and source cumulative counters, deltas, timestamps and interface counters keyed by `host + netns`; cardinality grows with namespace count and churn. The complete metric definitions below include optional fields not emitted by default.
+
+Full-mode network stack and interface fields use lowercase snake case with explicit protocols and receive/send directions. `*_total` is the kernel source cumulative count; `*_delta` is the observed increase since the previous metric window. An initial or reset sample establishes a new baseline and contributes no increment for that sample; increments already observed earlier in the same metric window are retained. IPv4 uses `ipv4_*`; IPv6 uses `ipv6_*`, `icmpv6_*`, and `udpv6_*`. `icmp_*` and `udp_*` mean ICMPv4 and IPv4 UDP respectively. Counters can overlap and must not be added to derive unique faults or a wire loss rate.
+
+Node-level `udp_no_port_total` counts observed `udp_no_port` diagnostic increments during this collector session. In full mode, the same field under `scope=namespace` is the Linux `Udp.NoPorts` cumulative count and can include history before attachment. These scopes are different views of evidence and must not be summed.
+
+| Example field | Meaning |
+| --- | --- |
+| `icmpv6_receive_destination_unreachable_delta` | ICMPv6 destination-unreachable messages received during the window |
+| `icmpv6_receive_packet_too_big_delta` | ICMPv6 packet-too-big messages received during the window, useful for MTU investigation |
+| `tcp_listen_overflows_delta` | Kernel listen queue overflow count during the window |
+| `udp_receive_buffer_errors_delta` | IPv4 UDP receive buffer error count during the window |
+| `interface_receive_drops_delta` | Receive drop count on this interface during the window |
+
+### Rules and Attribution {#network-diagnostic-rules}
+
+| Observation | Classification | Investigation |
+| --- | --- | --- |
+| Final connect, socket and hard I/O errors | Refused, timeout, unreachable, resource, permission, message-size or reset errors. Pending, would-block, interrupted and kernel restart returns are excluded | Listener availability, routes, firewall, resource exhaustion; for UDP `EMSGSIZE`, inspect both message length and path MTU |
+| Connection pending for 10 seconds, or successful connect taking at least 3 seconds | Informational `connect_pending` / `connect_slow`; application cancellation (`connect_canceled`) and unavailable final outcomes (`connect_unknown`) retain counts and netflow outcomes only | Distinguish handshake waiting and application cancellation from confirmed failure |
+| Retransmissions, RTO timer fires, zero-window probes, active/received resets | Independent informational counts; log samples require qualification below | Correlate stage, queues, window, SRTT and both endpoints; hook calls are not wire loss counts |
+| Valid queue snapshots no older than 10 seconds | `tcp_ack_stall` when established/CLOSE_WAIT connections have outstanding sequence space and no observed ACK advancement for at least 10 seconds; `tcp_receive_backlog` counts at 64 KiB unread data, with logs requiring repeated fresh observations | Peer/path responsiveness, receive window and local consumer speed; sequence-space snapshots may include SYN/FIN |
+| SRTT at least 200 ms; CLOSE_WAIT at least 60 seconds | Informational `tcp_srtt_elevated` / `tcp_close_wait`, at most once per connection per minute | SRTT is a kernel sample; legal half-close is not automatically a network fault |
+| Listener pressure, stack discards, UDP buffer errors, ICMP and interface errors | Listener snapshots belong to the bound endpoint; other increments belong to the namespace or interface | Local service and stack pressure; overlapping counters must not be summed as unique losses |
+| DNS error response, response taking at least 1 second, no matched response after 6 seconds | Informational `dns_error_response` / `dns_slow` / `dns_no_response`; NXDOMAIN alone is normal | DNS service, transport and response; capture loss invalidates pending matches instead of creating false timeouts |
+| Map occupancy at least 90%, admission failure, missed probe/perf records, export backlog | `map_pressure`, `capture_loss`, `output_backlog`, plus cumulative metrics | Check collection quality first; map pressure and lost wake-up hints alone do not prove lost traffic accounting |
+
+Ordinary connection clues pass an additional log qualification step. Raw cumulative counts and netflow data remain available:
+
+| Log clue | Qualification |
+| --- | --- |
+| `tcp_retransmit`, `tcp_rto`, `tcp_zero_window_probe` | At least 5 observations in the same group during a 60-second count window starting with its first new observation; alternatively, a valid current snapshot shows a handshake waiting at least 10 seconds with at least 3 RTO fires, or an established/CLOSE_WAIT connection with outstanding sequence space and no ACK progress for at least 10 seconds |
+| `tcp_active_reset`, `tcp_received_reset` | At least 10 observations in a same-group 60-second count window; the threshold retains a clue rather than confirming a fault |
+| `listener_queue_full` | At least 3 pressure observations in a same-group 60-second count window; this does not prove SYN loss |
+| `tcp_receive_backlog`, `tcp_srtt_elevated` | Fresh snapshots from the same representative connection repeatedly meet the threshold over at least 30 seconds, with adjacent observations no more than 90 seconds apart; isolated receive bursts or RTT spikes remain counts |
+| `connect_pending`, `connect_slow`, `tcp_ack_stall`, `tcp_close_wait` | Retain logs when the handshake, connect duration, ACK stall or half-close rule above is met |
+| `connect_canceled`, `connect_unknown` | Application cancellation or an unknown result alone retains counts and netflow outcomes without a problem log |
+
+The first qualified ordinary connection clue normally enters the output queue within 5 seconds. Subsequent qualified updates for the same group are summarized at most once every 5 minutes. Confirmed connect/I/O errors, network stack drops, DNS and collection-quality events retain their one-minute update interval. Qualification does not automatically turn `info` into an alert or change metric fields, netflow fields or raw observation counts. `occurrences` includes observations since the preceding report, including earlier observations below the log threshold; it is not a unique connection count. Qualified evidence remains pending when output budgets are exhausted. Shutdown does not force an unqualified clue into a log.
+
+These are conservative initial investigation rules; informational clues do not automatically become fault alerts. See [connect(2)](https://man7.org/linux/man-pages/man2/connect.2.html){:target="_blank"} for connection results. [UDP asynchronous errors](https://man7.org/linux/man-pages/man7/udp.7.html){:target="_blank"} may refer to an earlier datagram, so UDP I/O error logs retain socket/process scope and omit an unverified peer. See [Linux SNMP counters](https://docs.kernel.org/networking/snmp_counter.html){:target="_blank"} for overlap/offload semantics, [TCP RFC 9293](https://www.rfc-editor.org/rfc/rfc9293.html){:target="_blank"} for half-close, zero windows and sequence space, and [RFC 1035](https://www.rfc-editor.org/rfc/rfc1035.html){:target="_blank"} for DNS response codes.
+
+### Volume, Retention and Delivery {#network-diagnostic-budgets}
+
+Problems are grouped by type and process/service/namespace/service endpoint, with at most three representative samples per group. Business payloads are not collected; plaintext DNS diagnostics may include query names. Logs have both encoded-byte and record token budgets: 512 KiB/minute and 240 records/minute sustained by default; either budget can defer emission. Bursts are capped at 2 MiB and 960 records. Each encoded record is capped at 16 KiB; oversized records increment `output_rejected_points_total`. Unchanged observations in the same group are not repeatedly encoded and rejected; new observations may retry, while factual counts remain retained. For one continuously running collector, sustained new-log admission is bounded by approximately 720 MiB and 345600 records/day per node, plus the initial burst, retries and transport overhead. Both maxima need not be reached together. Existing netflow, additional netflow fields and diagnostic metrics are outside this budget.
+
+Group accounting has a 16 MiB budget; the output queue has an 8 MiB / 2048-batch budget; the source counter table has at most 16384 keys. Groups and queues grow with observations and pending output, without preallocating their full budgets at startup. TCP fault values share the existing connection lifecycle and add 144 bytes plus map key/management overhead per admitted connection. These limits are not an overall RSS limit. Metrics do not use PID, connection ID or remote address as labels. Namespace/interface points are disabled by default; full mode also omits interfaces with no error increments.
+
+Listener endpoints release local slots after 30 minutes without an observed SYN, counted by `listener_idle_evictions_total`. Listener snapshots are sampled clues; a SYN racing idle retirement may be omitted. Inactive problem groups and stale source counters expire after 30 minutes. Restart does not replay memory, and no persistent directory is required. Platform retention is determined by the platform's storage policy. Silence is not recovery: only confirmed hard connect errors can emit `recovered`, after two complete quiet windows with successful connects in the same group. Other clues report observations and updates.
+
+Admission failures, omitted samples, rate limiting, full queues, permanent rejection and undelivered shutdown points are counted explicitly. Byte and record tokens are spent only when a new log enters the queue; queue rejection and metrics do not spend log tokens. Transient failures retry the same encoded batch and `event_id` without spending tokens again. The platform can deduplicate by `collector_session` + `event_id`; end-to-end exactly-once delivery is not guaranteed. Export blockage delays the first log.
+
+### Investigation and Capability Limits {#network-diagnostic-usage}
+
+Busy snapshots increment `flow_snapshot_deferred_total` and make that window incomplete; cumulative traffic waits for the next stable scan, without claiming actual loss.
+
+1. Check `connection_evidence_complete`, `*_available`, `namespace_counter_sample_at_ns`, coverage and collector loss counters in `ebpf_network`; full mode additionally exposes per-source `sample_at_ns` / `sample_age_seconds`. Missing capability or stale data does not mean no fault.
+2. Use netflow traffic, outcomes and observed roles to narrow the process, service and peer. Connections predating attachment may have unknown observed roles; existing `conn_side` compatibility behavior is preserved.
+3. Search `ebpf_network_event` by time, `problem_type` and `scope`. Its `message` contains `ebpf_network_event/v1`, `entity`, `samples`, `evidence_partial` and capabilities. Process/endpoints are fields; listener/namespace events do not invent a PID.
+4. Correlate both endpoints and stack evidence to identify connection stage, service queues, local consumption, DNS or collection problems. A single endpoint usually cannot identify the exact network hop dropping packets.
+
+Socket errno, TCP queues, send windows and listener queues prefer validated kernel BTF fields. Missing BTF or fields trigger startup validation on local TCP sockets. Socket waits and sampling share an eight-second deadline; temporary probes and packet sockets are then released, without increasing runtime sampling frequency. Failed or ambiguous validation, missing kernel functions or missing loopback capture permissions explicitly disable the affected optional capability. Traffic, connection outcomes, I/O errors and stack counters remain available. Terminal queue snapshots are marked unavailable, while socket errors and reset evidence are retained.
+
+Namespace sources cover candidates from observed connections and the collector itself; every 10 seconds at most 128 namespaces are rotated through, with at most 32 interfaces each. Coverage counts are reported. Encrypted DNS, inaccessible namespaces and transient queue pressure between scans are not guaranteed to be observed.
+
+## Network Diagnostic Metrics {#network-diagnostic-metrics}
+
+{{ range $i, $m := .Measurements }}
+
+{{if eq $m.Type "metric"}}
+
+### `{{$m.Name}}`
+
+{{$m.MarkdownTable}}
+{{end}}
+
+{{ end }}
 
 ## Network aggregation data {#network}
 

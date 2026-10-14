@@ -14,6 +14,7 @@ import (
 
 	bstoml "github.com/BurntSushi/toml"
 	"github.com/GuanceCloud/cliutils/logger"
+
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/config"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 )
@@ -146,10 +147,13 @@ func (c *MainConfig) createCfgFile() error {
 	}
 
 	if err := bstoml.NewEncoder(f).Encode(c); err != nil {
+		if closeErr := f.Close(); closeErr != nil {
+			l.Warnf("close main config file: %s", closeErr)
+		}
 		return fmt.Errorf("unable to encode toml: %w", err)
 	}
 
-	return nil
+	return f.Close()
 }
 
 func defaultMainConfig() *MainConfig {

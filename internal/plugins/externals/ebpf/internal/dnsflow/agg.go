@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/GuanceCloud/cliutils/point"
+
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/ntp"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
 	dknetflow "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/netflow"
@@ -215,6 +216,7 @@ func (agg *FlowAgg) Append(dnsKey DNSQAKey, stats DNSStats) error {
 
 	_, err := dknetflow.SrcIPPortRecorder.Query(dnsKey.ServerIP)
 	if err == nil {
+		key.direction = dknetflow.DirectionIncoming
 		// swap ip type
 		key.sType, key.dType = key.dType, key.sType
 		// swap ip addr

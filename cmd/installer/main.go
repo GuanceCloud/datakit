@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -241,33 +242,44 @@ func offlineExtract() error {
 		}
 
 		f = trimFileName(f, prefix)
-
-		fd, err := os.Open(filepath.Clean(f))
-		if err != nil {
-			return fmt.Errorf("Open(%q): %w", f, err)
+		if args.FlagDKUpgrade && args.FlagUpgraderEnabled == 0 && offlineExtractDestDir(f) == upgrader.InstallDir {
+			l.Infof("skip upgrader package %q during DataKit-only upgrade", f)
+			continue
 		}
 
-		if strings.HasSuffix(f, "dd-java-agent.jar") {
-			dstDir := filepath.Join(datakit.InstallDir,
-				apminjUtils.DirInject, apminjUtils.DirInjectSubLib, "java")
-
-			dstFile := filepath.Join(dstDir, "dd-java-agent.jar")
-			if err := copyFileAtomic(f, dstFile, os.ModePerm); err != nil {
-				l.Warnf("Copy %s to %s failed: %s", f, dstDir, err.Error())
-			}
-			continue // no need to extract, just copy to dir
-		}
-
-		destDir := offlineExtractDestDir(f)
-
-		l.Infof("extract %q to %q...", f, destDir)
-		if err := dl.Extract(fd, destDir); err != nil {
-			return fmt.Errorf("download Extract(%q, %q): %w", f, destDir, err)
-		} else if err := fd.Close(); err != nil {
-			l.Warnf("Close: %s, ignored", err)
+		if err := extractOfflineFile(f); err != nil {
+			return err
 		}
 	}
 
+	return nil
+}
+
+func extractOfflineFile(f string) error {
+	if strings.HasSuffix(f, "dd-java-agent.jar") {
+		dstFile := filepath.Join(datakit.InstallDir,
+			apminjUtils.DirInject, apminjUtils.DirInjectSubLib, "java", "dd-java-agent.jar")
+		if err := copyFileAtomic(f, dstFile, os.ModePerm); err != nil {
+			return fmt.Errorf("Copy(%q, %q): %w", f, dstFile, err)
+		}
+		return nil
+	}
+
+	fd, err := os.Open(filepath.Clean(f))
+	if err != nil {
+		return fmt.Errorf("Open(%q): %w", f, err)
+	}
+	defer func() {
+		if err := fd.Close(); err != nil {
+			l.Warnf("Close: %s, ignored", err)
+		}
+	}()
+
+	destDir := offlineExtractDestDir(f)
+	l.Infof("extract %q to %q...", f, destDir)
+	if err := dl.Extract(fd, destDir); err != nil {
+		return fmt.Errorf("download Extract(%q, %q): %w", f, destDir, err)
+	}
 	return nil
 }
 
@@ -300,21 +312,11 @@ Data           : %s
 
 	args.SetDatakitLiteAndELinker()
 
-	if !args.FlagDKUpgrade || args.FlagUpgraderEnabled == 1 {
-		upgrader.StopUpgradeService(mc.DatakitUser)
-	}
-
 	if args.FlagDownloadOnly {
 		if err = args.DownloadFiles(""); err != nil { // download 过程直接覆盖已有安装
-			cp.Errorf("download failed: %s", err.Error())
+			return fmt.Errorf("download failed: %w", err)
 		}
 		os.Exit(0)
-	}
-
-	if args.FlagSrc != "" && args.FlagOffline {
-		if err = offlineExtract(); err != nil {
-			l.Warnf("offlineExtract: %s, ignored", err)
-		}
 	}
 
 	// try add 'http://' prefix to proxy.
@@ -339,8 +341,10 @@ Data           : %s
 		return err
 	}
 
-	if err = args.SetupUserGroup(mc); err != nil {
-		l.Errorf("SetupUserGroup: %s, ignored", err)
+	if !args.FlagOffline {
+		if err = args.SetupUserGroup(mc); err != nil {
+			l.Errorf("SetupUserGroup: %s, ignored", err)
+		}
 	}
 
 	return nil
@@ -376,6 +380,45 @@ func ensureDatakitCLIExecutable() error {
 	return nil
 }
 
+func prepareInstall(svc service.Service) error {
+	if err := validateOfflineFiles(); err != nil {
+		return err
+	}
+	if !args.FlagDKUpgrade || args.FlagUpgraderEnabled != 0 {
+		if err := upgrader.StopUpgradeService(config.Cfg.DatakitUser); err != nil {
+			return fmt.Errorf("stop upgrader service: %w", err)
+		}
+	}
+	return prepareValidatedDatakitFiles(svc)
+}
+
+func prepareValidatedDatakitFiles(svc service.Service) error {
+	if err := args.StopService(svc); err != nil {
+		return fmt.Errorf("stop DataKit service: %w", err)
+	}
+
+	if err := moveOldDatakit(svc); err != nil {
+		return err
+	}
+
+	if args.FlagOffline {
+		if args.FlagSrc == "" {
+			return fmt.Errorf("--srcs is required for offline installation")
+		}
+		// Windows cannot overwrite an executable until its service has stopped.
+		if err := offlineExtract(); err != nil {
+			return fmt.Errorf("offlineExtract: %w", err)
+		}
+		// Apply ownership to the extracted files, as in the original offline flow.
+		if err := args.SetupUserGroup(config.Cfg); err != nil {
+			l.Errorf("SetupUserGroup: %s, ignored", err)
+		}
+		return nil
+	}
+
+	return retryingDownloadFiles(5)
+}
+
 func main() {
 	flag.Parse()
 	if err := applyFlags(config.Cfg); err != nil {
@@ -390,41 +433,14 @@ func main() {
 		os.Exit(-1)
 	}
 
-	cp.Infof("Stopping running DataKit...\n") // we should stop the service before install/upgrade
-	if err = service.Control(svc, "stop"); err != nil {
-		cp.Warnf("stop service failed %s, ignored\n", err.Error())
+	if err := prepareInstall(svc); err != nil {
+		cp.Errorf("Prepare install failed: %s. Check installer log at %s.\n", err, args.FlagInstallLog)
+		os.Exit(1)
 	}
 
-	// 迁移老版本 datakit 数据目录
-	moveOldDatakit(svc)
-
-	if !args.FlagOffline {
-		if err := retryingDownloadFiles(5); err != nil {
-			cp.Errorf("Download installer and data files failed, please check your network settings and check installer log at %s.\n", args.FlagInstallLog)
-			return
-		}
-	}
-
-	if args.FlagDKUpgrade { // upgrade new version
-		l.Infof("Upgrading to version %s...", DataKitVersion)
-		if err = args.Upgrade(config.Cfg, svc); err != nil {
-			l.Warnf("upgrade datakit failed: %s, ignored", err.Error())
-		}
-	} else { // install new datakit
-		l.Infof("Installing version %s...", DataKitVersion)
-		if err := args.Install(config.Cfg, svc); err != nil {
-			l.Fatalf("Install: %s", err)
-		}
-	}
-
-	if args.FlagInstallOnly != 0 {
-		l.Warnf("Only install service %q, NOT started", dkservice.Name())
-	} else {
-		if err = service.Control(svc, "start"); err != nil {
-			l.Warnf("Start service %q failed: %s", dkservice.Name(), err.Error())
-		} else {
-			l.Infof("Starting service %q ok", dkservice.Name())
-		}
+	if err := configureDatakitService(svc); err != nil {
+		cp.Errorf("Install/upgrade service failed: %s\n", err)
+		os.Exit(1)
 	}
 
 	if err := ensureDatakitCLIExecutable(); err != nil {
@@ -451,7 +467,10 @@ func main() {
 	}
 
 	// After datakit setup/upgrade ok, it's time for dk-upgrader service.
-	args.SetupUpgraderService()
+	if err := args.SetupUpgraderService(); err != nil {
+		cp.Errorf("upgrader service install/start failed: %s\n", err)
+		os.Exit(1)
+	}
 
 	if args.FlagDKUpgrade {
 		l.Infof("Upgrade OK.")
@@ -462,8 +481,32 @@ func main() {
 	promptReferences()
 }
 
+func configureDatakitService(svc service.Service) error {
+	if args.FlagDKUpgrade {
+		l.Infof("Upgrading to version %s...", DataKitVersion)
+		if err := args.Upgrade(config.Cfg, svc); err != nil {
+			return err
+		}
+	} else {
+		l.Infof("Installing version %s...", DataKitVersion)
+		if err := args.Install(config.Cfg, svc); err != nil {
+			return err
+		}
+	}
+	if args.FlagInstallOnly != 0 {
+		l.Infof("Only install service %q, NOT started", dkservice.Name())
+		return nil
+	}
+	if err := svc.Start(); err != nil {
+		return fmt.Errorf("start service %q: %w", dkservice.Name(), err)
+	}
+	l.Infof("Starting service %q ok", dkservice.Name())
+	return nil
+}
+
 // test if installed/upgraded to expected version.
 func checkIsNewVersion(host, version string) error {
+	client := &http.Client{Timeout: 5 * time.Second}
 	x := struct {
 		Content map[string]string `json:"content"`
 	}{}
@@ -471,7 +514,7 @@ func checkIsNewVersion(host, version string) error {
 	for i := 0; i < 10; i++ {
 		time.Sleep(time.Second * time.Duration(i+1))
 
-		resp, err := http.Get(host + "/v1/ping")
+		resp, err := client.Get(host + "/v1/ping")
 		if err != nil {
 			l.Warnf("get datakit current version failed: %s, %dth retrying...", err, i)
 			continue
@@ -499,59 +542,16 @@ func checkIsNewVersion(host, version string) error {
 }
 
 func copyFileAtomic(src, dst string, mode os.FileMode) error {
-	if err := os.MkdirAll(filepath.Dir(dst), os.ModePerm); err != nil {
-		return fmt.Errorf("MkdirAll: %w", err)
-	}
-
 	srcFile, err := os.Open(src) //nolint:gosec
 	if err != nil {
 		return fmt.Errorf("open: %w", err)
 	}
 	defer func() {
-		_ = srcFile.Close()
+		if err := srcFile.Close(); err != nil {
+			l.Warnf("close source file: %s", err)
+		}
 	}()
-
-	if runtime.GOOS == "windows" {
-		_ = os.RemoveAll(dst)
-		dstFile, err := os.OpenFile(dst, os.O_CREATE|os.O_RDWR|os.O_TRUNC, mode) //nolint:gosec
-		if err != nil {
-			return fmt.Errorf("OpenFile: %w", err)
-		}
-		if _, err := io.Copy(dstFile, srcFile); err != nil {
-			_ = dstFile.Close()
-			return fmt.Errorf("copy: %w", err)
-		}
-		if err := dstFile.Close(); err != nil {
-			return fmt.Errorf("close: %w", err)
-		}
-		return nil
-	}
-
-	tmpFile, err := os.CreateTemp(filepath.Dir(dst), ".copy.tmp.")
-	if err != nil {
-		return fmt.Errorf("CreateTemp: %w", err)
-	}
-	tmpName := tmpFile.Name()
-	defer func() {
-		_ = os.Remove(tmpName)
-	}()
-
-	if _, err := io.Copy(tmpFile, srcFile); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("copy: %w", err)
-	}
-	if err := tmpFile.Chmod(mode); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("chmod: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("close: %w", err)
-	}
-	if err := os.Rename(tmpName, dst); err != nil {
-		return fmt.Errorf("rename: %w", err)
-	}
-
-	return nil
+	return dl.WriteFileAtomic(srcFile, dst, mode)
 }
 
 func promptReferences() {
@@ -559,7 +559,7 @@ func promptReferences() {
 	cp.Infof("Use `datakit monitor` to see DataKit running status.\n")
 }
 
-func moveOldDatakit(svc service.Service) {
+func moveOldDatakit(svc service.Service) error {
 	olddir := oldInstallDir
 	switch runtime.GOOS + "/" + runtime.GOARCH {
 	case datakit.OSArchWinAmd64:
@@ -570,14 +570,49 @@ func moveOldDatakit(svc service.Service) {
 
 	if _, err := os.Stat(olddir); err != nil {
 		l.Infof("deprecated install path %s not found\n", olddir)
-		return
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("check deprecated install path: %w", err)
+	}
+	// InitDirs creates the new directory layout before this migration. Remove
+	// only empty directories; refuse to overwrite any existing installation.
+	if err := removeEmptyInstallTree(datakit.InstallDir); err != nil {
+		return fmt.Errorf("prepare legacy install migration: %w", err)
 	}
 
-	if err := service.Control(svc, "uninstall"); err != nil {
-		l.Warnf("uninstall service failed: %s", err.Error())
+	if err := dkservice.DefaultLifecycle().Uninstall(svc); err != nil {
+		return fmt.Errorf("uninstall legacy service: %w", err)
 	}
 
 	if err := os.Rename(olddir, datakit.InstallDir); err != nil {
-		l.Fatalf("move %s -> %s failed: %s", olddir, datakit.InstallDir, err.Error())
+		return fmt.Errorf("move %s -> %s: %w", olddir, datakit.InstallDir, err)
 	}
+	args.LegacyInstallDir = olddir
+	return nil
+}
+
+func removeEmptyInstallTree(root string) error {
+	var dirs []string
+	if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if os.IsNotExist(err) && path == root {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !entry.IsDir() {
+			return fmt.Errorf("new install directory already contains %q", path)
+		}
+		dirs = append(dirs, path)
+		return nil
+	}); err != nil {
+		return err
+	}
+	for i := len(dirs) - 1; i >= 0; i-- {
+		if err := os.Remove(dirs[i]); err != nil {
+			return err
+		}
+	}
+	return nil
 }

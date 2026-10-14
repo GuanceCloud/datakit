@@ -53,21 +53,18 @@ func feedObject(name string, feeder dkio.Feeder, pts []*point.Point, election bo
 	}
 }
 
-func feedLogging(name string, feeder dkio.Feeder, pts []*point.Point) {
+func feedLogging(name string, feeder dkio.Feeder, pts []*point.Point) error {
 	if feeder == nil || len(pts) == 0 {
-		return
+		return nil
 	}
 
 	collectPtsVec.WithLabelValues(name).Add(float64(len(pts)))
-
-	if err := feeder.Feed(
+	return feeder.Feed(
 		point.Logging,
 		pts,
 		dkio.WithElection(true),
 		dkio.WithSource("k8s-event"),
-	); err != nil {
-		klog.Warnf("%s feed failed, err: %s", name, err)
-	}
+	)
 }
 
 func processChange(cfg *Config, class, sourceName string, diffs []FieldDiff, obj metav1.Object) {

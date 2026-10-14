@@ -14,6 +14,9 @@ struct nf_origin_tuple
     __u16 dst_port;
 
     __u32 netns;
+    __u16 family;
+    __u8 protocol;
+    __u8 pad;
 };
 
 struct nf_reply_tuple
@@ -27,6 +30,66 @@ struct nf_reply_tuple
     __u16 dst_port;
 
     __u32 netns;
+    __u64 owner;
+    __u64 ambiguous;
 };
 
+struct nat_device
+{
+    char name[16];
+};
+struct nat_peer
+{
+    __u32 nat_ns;
+    __u32 socket_ns;
+};
+struct nat_rx
+{
+    struct nat_device dev;
+    __u64 seen;
+    __u32 local_ns;
+    __u32 pad;
+};
+struct nat_record
+{
+    __u64 writers;
+    __u64 version;
+    __u64 first_seen;
+    __u64 last_seen;
+    struct nf_origin_tuple origin;
+    __u32 pad;
+    __u32 translated[4];
+    __u16 port;
+    __u16 pad2;
+    __u32 source_ns;
+    struct nat_device ingress;
+    __u64 revision_epoch;
+};
+struct nat_revision
+{
+    __u64 epoch;
+    __u64 writers;
+    __u64 version;
+    __u64 members;
+};
+struct nat_index
+{
+    __u64 owner;
+    __u64 birth;
+    __u64 epoch;
+    __u64 version;
+    __u64 blocked;
+    __u32 target[4];
+    __u16 port;
+    __u16 pad;
+    __u32 nat_ns;
+};
+struct nat_command
+{
+    __u32 op;
+    __u32 pad;
+    __u64 owner;
+    __u64 birth;
+    __u64 last_seen;
+};
 #endif

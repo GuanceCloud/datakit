@@ -27,7 +27,7 @@ func (m *tcpWithDNSSupport) CanDecode() gopacket.LayerClass { return m.tcp.CanDe
 
 // Determine if a TCP segment contains a full DNS message (i.e. not fragmented).
 func (m *tcpWithDNSSupport) hasSelfContainedDNSPayload() bool {
-	payload := m.LayerPayload()
+	payload := m.tcp.LayerPayload()
 	if len(payload) < 2 {
 		return false
 	}

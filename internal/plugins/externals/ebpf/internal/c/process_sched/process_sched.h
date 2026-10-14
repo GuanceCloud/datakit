@@ -22,6 +22,7 @@ typedef struct rec_process_sched_status
     __s32 nxt_pid;
     __s32 __pad;
     __u8 comm[KERNEL_TASK_COMM_LEN];
+    __u64 timestamp;
 } rec_process_sched_status_t;
 
 typedef struct rec_process_sched_status_with_filename
@@ -63,6 +64,9 @@ typedef struct proc_inject
 {
     __u64 offset_go_runtime_g_goid;
     __u64 go_use_register;
+    __u64 exec_epoch;
+    __u64 offset_go_runtime_g_m;
+    __u64 offset_go_runtime_m_curg;
 } proc_inject_t;
 
 

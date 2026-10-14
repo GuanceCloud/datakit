@@ -104,6 +104,13 @@ MongoDB Database Monitoring (DBM) contains Query Metrics, Activity, and Slow Ope
     enabled = false
     interval = "10s"
     max_operations = 1000
+
+  [inputs.mongodb.dbm.execution_plans]
+    enabled = false
+    explain_timeout = "1s"
+    max_plans = 20
+    explain_cache_ttl = "5m"
+    plan_cache_ttl = "1h"
 ```
 
 Query Metrics and Activity are enabled by default when DBM is enabled. Slow Operations is disabled by default and must be enabled explicitly. All three collectors use the first MongoDB server that initializes successfully.
@@ -158,6 +165,33 @@ db.setProfilingLevel(1, { slowms: 100 })
 - `max_operations`: Maximum number of slow operations reported per collection interval. The default is `1000`.
 
 Each slow operation produces one `mongodb_dbm_slow_query` log. The log timestamp comes from `system.profile.ts`, the complete obfuscated command is stored in the `message` field, and tags such as `operation`, `command_type`, and `plan_summary` can be used to aggregate operation counts and durations.
+
+#### Execution Plans {#dbm-execution-plans}
+
+Set `dbm.execution_plans.enabled = true` to sample execution plans from enabled Activity and Slow Operations collectors and report `db_exec_plan` objects. Enable `dbm.enabled` and at least one sampling source. Execution plans do not depend on Query Metrics or `$queryStats`.
+
+- Activity runs `explain` for queries sampled from `$currentOp`.
+- Slow Operations runs `explain` for queries sampled from `system.profile`, without reusing profiler `execStats`. This source still requires MongoDB Profiler; it does not read plans from slow query log files.
+
+The monitoring account needs the privileges required by the sampled command. DataKit uses the original sampled command to obtain the plan and obfuscates the reported content. A new `explain` describes the plan at sampling time, which may differ from the original execution's plan.
+
+| Setting | Default | Description |
+| --- | --- | --- |
+| `enabled` | `false` | Enable execution plan sampling. |
+| `explain_timeout` | `1s` | Timeout for each explain request, applied to both the client deadline and server `maxTimeMS`. Allowed range: `1ms` to `30s`. |
+| `max_plans` | `20` | Maximum query samples per collection interval, counted separately for Activity and Slow Operations. Allowed range: `1` to `1000`. |
+| `explain_cache_ttl` | `5m` | Minimum sampling interval for the same database, collection, and query signature, using `normalized_query_hash` when `query_signature` is absent. Failed requests are also limited; Activity and Slow Operations share the sampling cache. |
+| `plan_cache_ttl` | `1h` | Minimum reporting interval for the same query and plan. Recorded after successful submission to the DataKit feed queue; Activity and Slow Operations share the reporting cache. |
+
+Both sources use `explain` with `queryPlanner` to collect plan structures without requesting complete execution statistics. Each sampled query issues at most one explain request; failed or timed-out requests are skipped. Set `dbm.execution_plans.enabled = false` to disable execution plan collection.
+
+Sampling skips system databases and excludes specified operation types and commands such as `insert`, `update`, `delete`, and `getMore`. Aggregation checks only the top-level `pipeline`, skipping queries containing `$collStats`, `$currentOp`, `$indexStats`, `$listSearchIndexes`, `$sample`, `$shardedDataDistribution`, or `$mergeCursors`. Activity and slow query data are fed first; plans use the remaining collection interval budget. Plan failures do not prevent the original data from being reported.
+
+Top-level original commands and server metadata are removed before recursive plan obfuscation. Constants in query predicates, index bounds, aggregation expressions, and SBE expressions are masked. Plan stages, index definitions, and planner metadata are preserved; SBE plan text and remote search plan details (`remotePlans`) that may contain constants are removed.
+
+Commands use the same obfuscation rules as Activity and slow query collection. Slow query reads always exclude `execStats`.
+
+`db_exec_plan.message` contains the obfuscated explain response in JSON format, and `statement` contains the obfuscated command. `normalized_query_hash` links plans to Activity and slow query logs. When the sampled operation includes `queryShapeHash`, `query_signature` also links it to Query Metrics. `plan_signature` identifies the obfuscated plan, ignoring changes to `optimizationTimeMillis`; `plan_source` identifies whether the sample came from `activity` or `slow_query`.
 
 ### TLS config (self-signed) {#tls}
 

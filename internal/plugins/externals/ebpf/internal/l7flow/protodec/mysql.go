@@ -13,7 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/GuanceCloud/cliutils/point"
-	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
+
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/l7flow/comm"
 )
 
@@ -134,7 +134,6 @@ type mysqlInfo struct {
 	comment      string
 	errMsg       string
 
-	protoVersion byte
 	responseCode byte
 	command      byte
 	errCode      int
@@ -147,8 +146,8 @@ type mysqlInfo struct {
 	reader *bytes.Buffer
 	offset int
 
-	reqBytes  int
-	respBytes int
+	reqBytes  int64
+	respBytes int64
 
 	ktime [4]uint64
 	ts    int64
@@ -156,17 +155,22 @@ type mysqlInfo struct {
 }
 
 type mysqlDecPipe struct {
+	memory    decoderMemory
 	direction comm.Direcion
 	// fisrtDstPort uint32
-	protoVersion byte
 	infCache     []*mysqlInfo
 	inf          *mysqlInfo
-	reqResp      int // 0, 1, 2 1是请求 2是响应
 	connClosed   bool
 	pendingLimit int
 
-	lastFn             comm.FnID // 用于判断是否是头四个字节丢失的问题
-	lastDur, lastKtime uint64
+	streams          [2]redisStream
+	sequence         uint8
+	columns          int
+	responsePhase    int
+	prepareRemaining int
+	deprecateEOF     bool
+	statements       map[uint32]mysqlStatement
+	unsupported      bool
 }
 
 const (
@@ -376,160 +380,13 @@ func decodeCompressInt(payload []byte) uint64 {
 	return uint64(value)
 }
 
-func (dec *mysqlDecPipe) Decode(txRx comm.NICDirection, data *comm.NetwrkData,
-	ts int64, thrTr threadTrace,
-) {
-	if len(data.Payload) == 0 {
-		return
-	}
-
-	// TODO: fix sshd
-	if data.Conn.Dport == 22 || data.Conn.Sport == 22 {
-		return
-	}
-
-	if dec.inf == nil {
-		dec.inf = &mysqlInfo{
-			reader: bytes.NewBuffer(nil),
-		}
-		dec.reqResp = 0
-	}
-
-	inf := dec.inf
-	if inf.readyToExport {
-		dec.infCache = append(dec.infCache, inf)
-		inf = &mysqlInfo{
-			reader: bytes.NewBuffer(nil),
-		}
-		dec.inf = inf
-	}
-	inf.readyToExport = false
-
-	// 采集的数据可能会出现头四个字节分开的问题，如果是这种问题，先读入reader,下一步再做检测
-	if (data.Fn == comm.FnSysRecvfrom || data.Fn == comm.FnSysRead) && len(data.Payload) == 4 {
-		dec.lastFn = data.Fn
-		inf.reader.Write(data.Payload)
-		dec.lastDur = data.TS
-		dec.lastKtime = data.TSTail
-		return
-	} else {
-		dec.lastDur = 0
-		dec.lastKtime = 0
-	}
-
-	firstSeq, err := inf.parse(data.Payload, data.TCPSeq, dec.mysqlPendingLimit())
-	if err != nil {
-		if errors.Is(err, errMysqlPendingBufferLimit) {
-			exporter.IncBPFEventDrop("l7flow", "mysql_pending", "limit")
-		}
-		return
-	}
-
-	// 恢复lastFn
-	dec.lastFn = comm.FnUnknown
-
-	if dec.lastDur != 0 {
-		data.TS = dec.lastDur
-	}
-	if dec.lastKtime != 0 {
-		data.TSTail = dec.lastKtime
-	}
-
-	switch inf.packetType { // nolint:exhaustive
-	case packetRequest, packetSession:
-		// 对于 Statement 过程，当执行到 Close Statement 请求就完成
-		if inf.packetType == packetSession {
-			inf.readyToExport = true
-			dec.reqResp = 1
-			inf.dur[1] = data.TS
-			inf.ktime[2] = data.TSTail
-			break
-		}
-		dec.reqResp = 1
-
-		inf.meta.Threads[0] = data.Thread
-		inf.ts = ts
-
-		if dec.direction == comm.DUnknown {
-			switch txRx { //nolint:exhaustive
-			case comm.NICDIngress:
-				dec.direction = comm.DIn
-			case comm.NICDEgress:
-				dec.direction = comm.DOut
-			}
-		}
-
-		if dec.direction == comm.DIn {
-			inf.meta.InnerID = thrTr.Insert(dec.direction, int32(data.Conn.Pid),
-				data.Thread, data.TSTail)
-		}
-
-		inf.meta.ReqTCPSeq = firstSeq
-		if inf.dur[0] == 0 {
-			inf.dur[0] = data.TS
-		}
-		if inf.ktime[0] == 0 {
-			inf.ktime[0] = data.TSTail
-		}
-
-	case packetResponse:
-		if inf.packetType == packetGreeting {
-			dec.protoVersion = inf.protoVersion
-		} else if inf.statementID == 0 {
-			// 对于 Query 过程，不存在StatementID, 此时请求就完成
-			inf.readyToExport = true
-		}
-
-		if dec.direction == comm.DUnknown {
-			switch txRx { //nolint:exhaustive
-			case comm.NICDIngress:
-				dec.direction = comm.DOut
-			case comm.NICDEgress:
-				dec.direction = comm.DIn
-			}
-		}
-
-		dec.reqResp = 2
-		inf.meta.RespTCPSeq = firstSeq
-		inf.meta.Threads[1] = data.Thread
-
-		inf.dur[1] = data.TS
-		inf.ktime[2] = data.TSTail
-	}
-
-	switch dec.direction { //nolint:exhaustive
-	case comm.DIn:
-		switch txRx { //nolint:exhaustive
-		case comm.NICDIngress:
-			inf.reqBytes += data.CaptureSize
-		case comm.NICDEgress:
-			inf.respBytes += data.CaptureSize
-		}
-	case comm.DOut:
-		switch txRx { //nolint:exhaustive
-		case comm.NICDIngress:
-			inf.respBytes += data.CaptureSize
-		case comm.NICDEgress:
-			inf.reqBytes += data.CaptureSize
-		}
-	}
-
-	switch dec.reqResp {
-	case 1:
-		inf.ktime[1] = data.TSTail
-	case 2:
-		inf.ktime[3] = data.TSTail
-	}
-}
-
 func (dec *mysqlDecPipe) Proto() L7Protocol {
 	return ProtoMySQL
 }
 
 func (dec *mysqlDecPipe) Export(force bool) []*ProtoData {
 	if force {
-		dec.infCache = append(dec.infCache, dec.inf)
-		dec.inf = nil
+		dec.resetStream("incomplete_on_close")
 	}
 	var result []*ProtoData
 
@@ -539,11 +396,11 @@ func (dec *mysqlDecPipe) Export(force bool) []*ProtoData {
 
 			switch dec.direction { //nolint:exhaustive
 			case comm.DIn:
-				kvs = kvs.Set(comm.FieldBytesRead, int64(inf.reqBytes))
-				kvs = kvs.Set(comm.FieldBytesWritten, int64(inf.respBytes))
+				kvs = kvs.Set(comm.FieldBytesRead, inf.reqBytes)
+				kvs = kvs.Set(comm.FieldBytesWritten, inf.respBytes)
 			default:
-				kvs = kvs.Set(comm.FieldBytesRead, int64(inf.respBytes))
-				kvs = kvs.Set(comm.FieldBytesWritten, int64(inf.reqBytes))
+				kvs = kvs.Set(comm.FieldBytesRead, inf.respBytes)
+				kvs = kvs.Set(comm.FieldBytesWritten, inf.reqBytes)
 			}
 			kvs = kvs.Set(comm.FieldResource, inf.resource)
 			kvs = kvs.Set(comm.FieldResourceType, inf.resourceType)
@@ -553,8 +410,8 @@ func (dec *mysqlDecPipe) Export(force bool) []*ProtoData {
 			kvs = kvs.Set(comm.FieldErrCode, inf.errCode)
 			kvs = kvs.Set(comm.FieldStatus, code2Status(inf.errCode))
 
-			dur := int64(inf.ktime[3] - inf.ktime[0])
-			cost := int64(inf.ktime[2] - inf.ktime[1])
+			dur := elapsed(inf.ktime[3], inf.ktime[0])
+			cost := elapsed(inf.ktime[2], inf.ktime[1])
 			result = append(result, &ProtoData{
 				Meta:      inf.meta,
 				Time:      inf.ts,
@@ -571,11 +428,13 @@ func (dec *mysqlDecPipe) Export(force bool) []*ProtoData {
 		dec.infCache[i] = nil
 	}
 	dec.infCache = dec.infCache[:0]
+	dec.memory.completed = 0
 	return result
 }
 
 func (dec *mysqlDecPipe) ConnClose() {
 	dec.connClosed = true
+	dec.resetStream("incomplete_on_close")
 }
 
 func newMysqlDecPipe(L7Protocol) ProtoDecPipe {

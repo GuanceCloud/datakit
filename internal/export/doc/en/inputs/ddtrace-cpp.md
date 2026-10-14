@@ -98,7 +98,7 @@ The example assumes that `make install` places headers and the shared library in
 After running the program for a while, you can see trace data similar to the following in <<<custom_key.brand_name>>>:
 
 <figure markdown>
-  ![](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/cpp-ddtrace-example.png){  width="800"}
+  ![C++ trace data display](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/cpp-ddtrace-example.png){  width="800"}
   <figcaption>C++ trace data display</figcaption>
 </figure>
 

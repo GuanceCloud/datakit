@@ -25,6 +25,7 @@ type summarySnapshot struct {
 	senderQueueLength float64
 	aggEntries        map[string]float64
 	cacheEntries      map[string]float64
+	cacheBytes        map[string]float64
 	cacheEvictions    map[string]float64
 	nicGroupCount     map[string]float64
 	nicGroupRouteCnt  map[string]float64
@@ -82,6 +83,7 @@ func collectSummarySnapshot() (*summarySnapshot, error) {
 		runtimeRatio:      map[string]float64{},
 		aggEntries:        map[string]float64{},
 		cacheEntries:      map[string]float64{},
+		cacheBytes:        map[string]float64{},
 		cacheEvictions:    map[string]float64{},
 		nicGroupCount:     map[string]float64{},
 		nicGroupRouteCnt:  map[string]float64{},
@@ -121,6 +123,11 @@ func collectSummarySnapshot() (*summarySnapshot, error) {
 			for _, m := range mf.Metric {
 				key := labelValue(m, "component") + "/" + labelValue(m, "cache")
 				s.cacheEntries[key] = metricValue(mf, m)
+			}
+		case "dkebpf_exporter_cache_bytes":
+			for _, m := range mf.Metric {
+				key := labelValue(m, "component") + "/" + labelValue(m, "cache")
+				s.cacheBytes[key] = metricValue(mf, m)
 			}
 		case "dkebpf_exporter_cache_evictions_total":
 			for _, m := range mf.Metric {
@@ -246,6 +253,7 @@ func buildSummaryPoint(cur, prev *summarySnapshot, baseTags map[string]string) *
 		"sender_queue_length":    int64(cur.senderQueueLength),
 		"agg_entries_total":      int64(aggTotal),
 		"cache_entries_total":    int64(cacheTotal),
+		"cache_bytes_total":      int64(sumMap(cur.cacheBytes)),
 		"cache_evictions_delta":  int64(cacheEvictionTotal),
 		"perf_lost_total":        int64(perfLostTotal),
 		"perf_read_errors":       int64(perfErrTotal),
@@ -286,6 +294,8 @@ func buildSummaryMessage(
 		"cache": map[string]any{
 			"total_entries":   int64(sumMap(cur.cacheEntries)),
 			"entries":         intMap(cur.cacheEntries, false),
+			"total_bytes":     int64(sumMap(cur.cacheBytes)),
+			"bytes":           intMap(cur.cacheBytes, false),
 			"evictions_delta": intMap(cacheEvictions, true),
 		},
 		"nic_groups": map[string]any{

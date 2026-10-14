@@ -31,7 +31,7 @@ import (
 func TestRolloutNativeAdmissionAndPolicyReuse(t *testing.T) {
 	input := os.Getenv("PLATYPUS_JIT_RUNTIME")
 	if input == "" {
-		t.Skip("set PLATYPUS_JIT_RUNTIME to the current scalar-slots library")
+		t.Skip("set PLATYPUS_JIT_RUNTIME to the current go-regexp,scalar-slots library")
 	}
 	data, err := os.ReadFile(input)
 	if err != nil {
@@ -45,7 +45,7 @@ func TestRolloutNativeAdmissionAndPolicyReuse(t *testing.T) {
 	metadata, err := json.Marshal(map[string]any{
 		"schema_version": 1, "source_revision": "0123456789012345678901234567890123456789", "sha256": digest,
 		"target":   map[string]string{"amd64": "x86_64-unknown-linux-gnu", "arm64": "aarch64-unknown-linux-gnu"}[runtime.GOARCH],
-		"artifact": "libplatypus_jit.so", "profile": "pipeline-go-1.4.3-datakit", "features": []string{"scalar-slots"}, "rust_toolchain": "1.97.1",
+		"artifact": "libplatypus_jit.so", "profile": "pipeline-go-1.4.3-datakit", "features": []string{"go-regexp", "scalar-slots"}, "rust_toolchain": "1.97.1",
 		"runtime_abi": "pp-jit-flat-v1+ppr3+pps2+modules-v2+services-v1+cancel-v1+cache-v1+aggregate-ppf1-v2",
 	})
 	if err != nil {

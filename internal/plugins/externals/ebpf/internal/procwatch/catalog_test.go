@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -69,7 +70,11 @@ func TestResolveReturnsCachedExePath(t *testing.T) {
 		traceAllProc: true,
 	}
 	pid := os.Getpid()
-	info := catalog.create(pid, 0, "python3", "/opt/app/server.py", map[string]string{})
+	name, _, _, err := readProcessStat(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := catalog.create(pid, 0, name, "/opt/app/server.py", map[string]string{})
 	if info == nil {
 		t.Fatal("expected process info")
 	}
@@ -172,8 +177,18 @@ func TestResolveIgnoresDeletedCache(t *testing.T) {
 	if gotPath == "/stale/path" {
 		t.Fatalf("expected fresh path instead of stale deleted cache: %q", gotPath)
 	}
-	if absPath, err := os.Executable(); err == nil && filepath.Clean(gotPath) != filepath.Clean(absPath) {
-		t.Fatalf("expected live executable path %q, got %q", absPath, gotPath)
+	if absPath, err := os.Executable(); err == nil {
+		expected, err := os.Stat(absPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		actual, err := os.Stat(gotPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !os.SameFile(expected, actual) {
+			t.Fatalf("expected live executable %q, got %q", absPath, gotPath)
+		}
 	}
 }
 
@@ -544,8 +559,16 @@ func TestResolveWithProcFDUsesStableProcContext(t *testing.T) {
 	if info == nil {
 		t.Fatal("expected process info")
 	}
-	if path != HostRoot(binPath) {
-		t.Fatalf("ResolveWithProcFD() path = %q, want %q", path, HostRoot(binPath))
+	actual, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected, err := os.Stat(HostRoot(binPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(actual, expected) {
+		t.Fatalf("procfd resolved another inode: %s", path)
 	}
 	if info.ServiceName() != "checkout" {
 		t.Fatalf("expected env-derived service name, got %q", info.ServiceName())
@@ -582,5 +605,73 @@ func TestResolveWithProcFDDoesNotSeeReusedPID(t *testing.T) {
 
 	if _, _, err := catalog.ResolveWithProcFD(pid, procDirFD); err == nil {
 		t.Fatal("expected old procfd to stop resolving after pid reuse")
+	}
+}
+
+func TestProcessGenerationRejectsReusedPID(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOST_PROC", root)
+	pid := 4321
+	writeFakeProcStat(t, root, pid, "old-app", 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	catalog := NewCatalog(ctx, WithSelfPID(-1))
+	_, old, err := catalog.Resolve(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cache, ok := catalog.active.(*ristretto.Cache); ok {
+		cache.Wait()
+	}
+	if _, ok := catalog.LookupBorn(pid, 1); ok {
+		t.Fatal("new process assigned to older socket")
+	}
+	path := filepath.Join(root, strconv.Itoa(pid), "stat")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = []byte(strings.ReplaceAll(strings.ReplaceAll(string(raw), "old-app", "new-app"), "12345", "12346"))
+	if err = os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := catalog.LookupBorn(pid, 0); ok {
+		t.Fatal("PID reuse used old process metadata")
+	}
+	_, fresh, err := catalog.Resolve(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fresh.Name() != "new-app" || fresh.startTime == old.startTime {
+		t.Fatal("PID generation not refreshed")
+	}
+	if cache, ok := catalog.active.(*ristretto.Cache); ok {
+		cache.Wait()
+	}
+	catalog.Delete(pid)
+	if old.deleted || fresh.deleted {
+		t.Fatal("delete mutated already published metadata")
+	}
+}
+
+func TestResolveRetryCacheBoundedChurnAndReuse(t *testing.T) {
+	catalog := &Catalog{}
+	for pid := 1; pid <= resolveRetryCapacity*3; pid++ {
+		catalog.markResolveFailure(pid, 1)
+	}
+	if len(catalog.retry) != resolveRetryCapacity || catalog.retryOrder.Len() != resolveRetryCapacity {
+		t.Fatal("failed short-lived PIDs retained forever", len(catalog.retry), catalog.retryOrder.Len())
+	}
+	if !catalog.allowResolveRetry(1, time.Now()) {
+		t.Fatal("evicted old PID blocked")
+	}
+	pid := resolveRetryCapacity * 3
+	catalog.markResolveFailure(pid, 2)
+	if catalog.retry[pid].failures != 1 || catalog.retryOrder.Len() != resolveRetryCapacity {
+		t.Fatal("PID generation reused old backoff or duplicated LRU", catalog.retry[pid], catalog.retryOrder.Len())
+	}
+	catalog.clearRetry(pid)
+	if len(catalog.retry) != resolveRetryCapacity-1 || catalog.retryOrder.Len() != resolveRetryCapacity-1 {
+		t.Fatal("retry cleanup leaked its order entry")
 	}
 }

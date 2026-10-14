@@ -1,0 +1,148 @@
+DataKit eBPF syscall / proc / map implementation acceptance
+Date: 2026-10-13 (Asia/Shanghai)
+Branch: 3222-feat-ebpf-i686
+Baseline: cb62462f3a82e52f3a289b12fa56dc7844af73cd
+Issue: https://gitlab.jiagouyun.com/cloudcare-tools/datakit/-/issues/3262
+MR: https://gitlab.jiagouyun.com/cloudcare-tools/datakit/-/merge_requests/4202
+Evidence backup: D:/codex-backups/datakit-issue-3262/syscall-implementation-20261013/
+
+Scope and behavior
+- Combine the native TCP lifecycle generation discovery with the authoritative flow scan.
+  Only socket pointers with pending lifecycle events retain deferred snapshots.
+  Immutable identities are still collected for busy rows. Failed scans retain pending
+  events; successful event ownership is not replayed after staging admission failure.
+- Count auxiliary map occupancy with GET_NEXT_KEY only, at most once per 30 seconds.
+  Reuse key buffers; impose a 4x-capacity traversal budget and a 500 ms time budget
+  (checked every 1024 rows). Reject failed traversals instead of publishing partial counts.
+  Primary flow occupancy comes from its normal scan. Update failures and perf loss
+  counters are still sampled on their previous schedule.
+- Reuse PID generation checks within one netflow scan or a 20 ms L7 validation scope.
+  Sample monotonic/boottime once. A future socket birth or changed catalog identity
+  requires a new proc stat read. Retain the start-tick and socket-birth checks.
+  Use bounded raw open/read/close for proc stat, avoiding Go file poller setup.
+- Cache at most 16384 positive NAT endpoints shared by consumers. A hit still reads
+  the live kernel revision twice; concurrent membership changes invalidate it.
+  New births beyond the retained last-seen time force fresh owner reads. No negative
+  caching; map replacement clears entries and rejects old in-flight publications.
+- Query only TCP LISTEN rows through INET_DIAG in the correct network namespace.
+  Require a complete dump, reject truncation, bound entries and receive time, and
+  retain proc fallback. Failed capability probes back off for one minute.
+- Shard periodic TLS library discovery across five ticks; prioritize new/exec PIDs.
+  Retain results for other shards and read failures, remove exited PIDs, and skip
+  mount-namespace stats for processes with no matching libraries. Rotate across
+  all PIDs rather than repeatedly selecting the same prefix. Inventory is bounded.
+- Drain perf records in batches of up to 16, waiting only for the first record.
+  Deliver partial batches before handling close/read errors. Immediate wakeup
+  watermark and per-record ring tail publication remain unchanged. Sparse events
+  do not wait for a full batch. Async consumers still copy retained payloads.
+- No changes to BPF wire structs, probes, DataKit measurements/categories, tag/field
+  types or units. The TC SchedCLS program is an unattached test-only perf generator
+  invoked by BPF_PROG_TEST_RUN inside isolated tests; production uses existing probes.
+
+Measured comparisons (same host, baseline overlay vs current production source)
+Host: WSL Linux 6.18.40.1 amd64, Ryzen 7 9700X, 16 online/possible CPUs.
+Go 1.26.2. Real temporary kernel maps, strace phase markers; startup/setup excluded.
+- 4096 TCP rows, main scan plus lifecycle cycle with no pending events:
+  16402 -> 8209 bpf syscalls, 49.95% fewer.
+  Before: 4097 GET_NEXT_KEY + 12288 LOOKUP_ELEM + 17 LOOKUP_BATCH.
+  After: 8192 LOOKUP_ELEM + 17 LOOKUP_BATCH.
+  Stable row validation still reads the authoritative snapshots; it is not removed.
+- 1000-row auxiliary map, 30 immediate occupancy collection requests:
+  60030 -> 1001 bpf syscalls, 98.33% fewer. The new interval gate counts once;
+  this is an interval-gating comparison, not a 30-second load measurement.
+- Same PID across 4096 generation lookups:
+  45056 direct operations -> 6 (1 open, 2 reads, 1 close, 2 clocks).
+  Before also performed 16384 fcntl and 4096 epoll_ctl calls. One unrelated
+  background close in the baseline trace is excluded from the direct total.
+  Three 1-second benchmark runs: 43.94-44.62 ms -> 152.64-156.77 us per batch.
+  Allocated bytes: 8096412-8099227 -> 39425-39608 B/batch.
+  Allocs: 45123-45129 -> 4112-4113/batch (catalog key boxing still allocates).
+- 4096 warm NAT lookups using three real NAT maps:
+  20480 -> 8192 bpf syscalls (5 -> 2 per lookup), 60% fewer.
+  Three 1-second benchmark runs: 5.525-5.603 us -> 2.083-2.128 us/lookup.
+  Allocated bytes: 1530 -> 432 B/lookup; allocations 27 -> 11.
+- Perf records already come from mmap. This change does not eliminate a read
+  syscall per event because there was no such syscall. It amortizes Go reader
+  mutex acquisition over up to 16 records. Sparse final-event behavior is tested.
+
+Correctness checks
+- Full eBPF Go test tree: amd64 PASS, i386 PASS.
+  i386 test linking explicitly keeps ELF symbol tables (-ldflags=-s=false -w=false)
+  required by the existing runtimeexecute symbol tests. Production build is unchanged.
+- Race tests for six changed packages PASS; changed-package lint: 0 issues.
+- Copyright check, disabled-functions check, git diff --check PASS.
+- Collector builds: linux amd64, 386, arm64 PASS. No native arm64 run was performed.
+- Temporary host-kernel tests: perf batch + sparse tail + close, key-only occupancy,
+  LISTEN filtering with 32 established sockets, and forced proc fallback PASS.
+- Actual i386 4.15.0-213-generic without BTF: full traffic/L7 acceptance PASS.
+  11 compatible BPF objects / 152 programs loaded. Modern readonly-global objects
+  are capability-skipped; production chooses the existing legacy objects.
+  Perf batch and key-only occupancy PASS. INET_DIAG test capability-skipped because
+  this minimal guest has no inet_diag module; proc fallback PASS.
+- Actual i386 6.1.0-53-686 without BTF: full traffic/L7 acceptance PASS.
+  16 BPF objects / 283 programs loaded. Perf/occupancy/INET_DIAG/fallback PASS.
+- Actual amd64 6.1.0-53-amd64 without BTF: full traffic/L7/NAT acceptance PASS.
+  16 BPF objects / 283 programs loaded. Perf/occupancy/INET_DIAG/fallback PASS.
+  Lifecycle lost/read errors, perf loss, tpacket drops and sender errors all zero..
+
+Native scenarios
+Each family: 100 short TCP connections, exact byte/attempt/established/close totals;
+100 UDP datagrams per direction with exact counters; socket roles; refusal; DNS;
+RTT and packet counts; sendfile/shared FD/MSG_PEEK/UDP cork/wildcard datagrams;
+zero-copy HTTP fixed/chunked/full-header/shutdown cases; four TLS modes;
+vector/message pipeline and concurrent writers (128 requests).
+The amd64 NAT run additionally covers 100 DNAT HTTP connections, preexisting TCP,
+veth PREROUTING TCP/UDP, 20 rapid UDP socket reuses, and identical original tuples
+in two network namespaces pointing to different TCP/UDP backends.
+NAT map fixture: 1000 conflict cycles, 76 forced admission failures, 256 reclaimed
+owners, 76 fresh admissions; concurrent membership repair and netlink calibration.
+All native traffic validation requires zero unexpected perf/tpacket/read/sender/map
+admission loss and bounded reclaimed TCP state. Intentional NAT map fixture pressure
+is separate from collector traffic counters.
+
+Acceptance script correction
+The prior NAT server assertion excluded the 100 translated peers but expected all
+200 accepts. Retained uploads contain two groups of exactly 100, each with 11500
+received / 14600 sent bytes and 100 closes. The validator now checks direct and
+DNAT groups independently, including exact bytes and closes. It was rerun against
+retained prior evidence and against a fresh guest run; no collector code was changed
+for this fixture assertion repair.
+
+Limits / interpretation
+- These are individual path measurements, not total customer-node CPU or RSS gains.
+  They cannot convert the issue's former 1.5 GiB into a guaranteed new memory value.
+- Procfs is kernel-generated data. Proc maps/socket enumeration can take kernel locks;
+  duplicate work and full established-socket LISTEN enumeration were reduced, but
+  no lock-contention profile or production-scale iowait measurement was performed.
+  This host lacks /proc/self/io, so no block-I/O counter conclusion is claimed.
+- Auxiliary occupancy can be up to 30 seconds old and remains a live-map estimate;
+  failure/loss counters keep their previous sampling cadence. Slow/rotating counts
+  fail visibly rather than using unbounded scans.
+- Steady TLS library discovery retains roughly the original five-second coverage
+  up to the 4096-PID budget. Larger PID sets take proportionally longer to rotate.
+  Periodic maps reads remain necessary to discover late dlopen; sharding smooths
+  bursts rather than claiming all maps read volume disappears. The retained library
+  inventory caps matching records at 65536 and reports inventory admission failures.
+- The NAT cache intentionally adds bounded scalar retained state for lower syscall
+  and allocation rates. The 16-record perf batch also retains bounded reuse buffers.
+- Native regressions lasted minutes, not a 24-hour high-density customer-node soak.
+  Physical capture sharing, global resource-budget tuning and high-density long-run
+  CPU/iowait/lock profiling are broader follow-up work, not claimed complete here.
+
+Primary references used
+https://man7.org/linux/man-pages/man2/perf_event_open.2.html
+https://docs.kernel.org/networking/packet_mmap.html
+https://docs.kernel.org/filesystems/proc.html
+https://man7.org/linux/man-pages/man7/sock_diag.7.html
+https://github.com/torvalds/linux/blob/v6.1/fs/proc/task_mmu.c
+https://github.com/torvalds/linux/blob/v6.1/net/ipv4/tcp_ipv4.c
+https://github.com/torvalds/linux/blob/v6.1/kernel/bpf/hashtab.c
+https://raw.githubusercontent.com/torvalds/linux/v4.15/net/core/filter.c
+
+Evidence layout in the backup
+source/: exact modified/new source files plus manifest and diff.patch.
+lab/: baseline overlays, injected comparison sources, strace files, benchmark logs,
+full test/lint/build logs, three architecture collector binaries and test binaries.
+native/: final serial/artifacts/result/initrd/kernel files for all three guests,
+launch manifests and setup scripts. Large duplicate unpacked rootfs are excluded.
+repository.bundle: committed branch history. COMMIT.json: final local/remote SHA.

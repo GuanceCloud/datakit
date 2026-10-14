@@ -104,6 +104,13 @@ MongoDB 数据库监控（DBM）包含 Query Metrics、Activity 和 Slow Operati
     enabled = false
     interval = "10s"
     max_operations = 1000
+
+  [inputs.mongodb.dbm.execution_plans]
+    enabled = false
+    explain_timeout = "1s"
+    max_plans = 20
+    explain_cache_ttl = "5m"
+    plan_cache_ttl = "1h"
 ```
 
 Query Metrics 和 Activity 在开启 DBM 后默认启用；Slow Operations 默认关闭，需要单独开启。三类采集均使用 MongoDB 配置中第一个成功初始化的 server。
@@ -158,6 +165,33 @@ db.setProfilingLevel(1, { slowms: 100 })
 - `max_operations`：每个采集周期最多上报的慢操作数，默认 `1000`。
 
 每条慢操作生成一条 `mongodb_dbm_slow_query` 日志。日志时间取自 `system.profile.ts`，完整脱敏命令保存在 `message` 字段中；`operation`、`command_type` 和 `plan_summary` 等标签可用于聚合慢操作数量和执行耗时。
+
+#### 执行计划 {#dbm-execution-plans}
+
+设置 `dbm.execution_plans.enabled = true` 后，DataKit 从已启用的 Activity 和 Slow Operations 中采样执行计划，生成 `db_exec_plan` 对象。需要同时开启 `dbm.enabled` 和至少一个采样来源。执行计划不依赖 Query Metrics，也不要求开启 `$queryStats`。
+
+- Activity：对 `$currentOp` 中采样到的查询执行 `explain`。
+- Slow Operations：从 `system.profile` 中采样查询并执行 `explain`，不复用 profiler 的 `execStats`。该来源仍需开启 MongoDB Profiler，不从慢查询日志文件读取计划。
+
+执行 `explain` 的账号需要具备被采样命令所需的权限。DataKit 使用采样到的原始命令获取计划，再对上报内容脱敏。重新执行 `explain` 得到的是采样时的计划，可能与原查询执行时的计划不同。
+
+| 配置 | 默认值 | 说明 |
+| --- | --- | --- |
+| `enabled` | `false` | 执行计划采集开关。 |
+| `explain_timeout` | `1s` | 每次 explain 请求的超时，同时设置客户端截止时间和服务端 `maxTimeMS`。范围为 `1ms` 到 `30s`。 |
+| `max_plans` | `20` | 每轮最多采样的查询数，Activity 和慢查询分别计数。范围为 `1` 到 `1000`。 |
+| `explain_cache_ttl` | `5m` | 同一数据库、集合和查询签名的采样间隔；缺少 `query_signature` 时使用 `normalized_query_hash`。失败请求也限频，Activity 和慢查询共享采样缓存。 |
+| `plan_cache_ttl` | `1h` | 同一查询、同一计划的重复上报间隔；成功提交到 DataKit 上报队列后记录，Activity 和慢查询共享上报缓存。 |
+
+两种来源均使用 `explain` 的 `queryPlanner` 模式，采集计划结构，不主动获取完整执行统计。每个采样查询最多执行一次 explain，失败或超时后跳过。设置 `dbm.execution_plans.enabled = false` 可关闭执行计划采集。
+
+采样跳过系统库，并按黑名单排除 `insert`、`update`、`delete`、`getMore` 等命令及指定操作类型。聚合仅检查顶层 `pipeline`，跳过包含 `$collStats`、`$currentOp`、`$indexStats`、`$listSearchIndexes`、`$sample`、`$shardedDataDistribution` 或 `$mergeCursors` 的查询。原有 Activity 和慢查询先上报，执行计划使用当前采集周期剩余的时间预算，失败不会阻断原有数据上报。
+
+计划先清理顶层原始 `command` 和服务端元信息，再递归脱敏。查询条件、索引边界、聚合及 SBE 表达式中的常量会遮蔽，保留计划节点、索引定义及规划器元信息，移除可能携带常量的 SBE 文本计划和远端搜索计划详情（`remotePlans`）。
+
+命令使用与 Activity 和慢查询相同的脱敏规则。慢查询读取始终排除 `execStats`。
+
+`db_exec_plan.message` 保存脱敏后的 explain 响应 JSON，`statement` 保存脱敏命令。通过 `normalized_query_hash` 关联 Activity 和慢查询；采样操作带有 `queryShapeHash` 时，同时携带 `query_signature` 关联 Query Metrics。`plan_signature` 标识脱敏后的计划，忽略 `optimizationTimeMillis` 变化；`plan_source` 标识采样来自 `activity` 或 `slow_query`。
 
 ### TLS 配置 (self-signed) {#tls}
 

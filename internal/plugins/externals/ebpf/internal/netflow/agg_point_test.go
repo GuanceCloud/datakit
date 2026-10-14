@@ -136,7 +136,7 @@ func TestAddrDomainRecordZeroValueIsUsable(t *testing.T) {
 	var record addrDomainRecord
 
 	record.RecordAddrDomain("10.1.2.3", "api.example.com")
-	if got := record.LookupPeerDomain("10.1.2.3", 443, transportTCP, "42"); got != "api.example.com" {
+	if got := record.LookupPeerDomain("10.1.2.3", 443, transportTCP, ""); got != "api.example.com" {
 		t.Fatalf("LookupPeerDomain by IP = %q, want api.example.com", got)
 	}
 
@@ -162,8 +162,8 @@ func TestAddrDomainRecordLimit(t *testing.T) {
 	}
 
 	record.RecordPeerDomain("10.1.2.2", 443, transportTCP, "42", "two-new.example.com")
-	if got := record.LookupPeerDomain("10.1.2.2", 443, transportTCP, "42"); got != "two-new.example.com" {
-		t.Fatalf("expected existing peer domain update, got %q", got)
+	if got := record.LookupPeerDomain("10.1.2.2", 443, transportTCP, "42"); got != "" {
+		t.Fatalf("expected ambiguous peer domain to remain unset, got %q", got)
 	}
 }
 
@@ -209,5 +209,40 @@ func TestSrcIPPortRecorderLimitEnv(t *testing.T) {
 	t.Setenv(srcIPPortRecorderLimitEnv, strconv.Itoa(maxSrcIPPortRecorderLimit+1))
 	if got := srcIPPortRecorderLimit(); got != maxSrcIPPortRecorderLimit {
 		t.Fatalf("clamped env limit = %d, want %d", got, maxSrcIPPortRecorderLimit)
+	}
+}
+
+func TestAggregatePreservesZeroPrefixIPv6(t *testing.T) {
+	info, err := newConn(ConnL3IPv6, "::2", "::3", 40000, 80, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agg := &FlowAgg{}
+	if err := agg.Append(*info, ConnFullStats{Stats: ConnectionStats{Direction: ConnDirectionOutgoing, SentBytes: 123}}); err != nil {
+		t.Fatal(err)
+	}
+	pts := agg.ToPoint(nil, nil)
+	if len(pts) != 1 || pts[0].GetTag("family") != "IPv6" || pts[0].GetTag("src_ip") != "::2" || pts[0].GetTag("dst_ip") != "::3" {
+		t.Fatalf("incorrect IPv6 projection: %+v", pts)
+	}
+}
+
+func TestRTTProjectionUsesConnectionWeights(t *testing.T) {
+	info, err := newConn(ConnL3IPv4, "10.0.0.1", "10.0.0.2", 40000, 80, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agg := &FlowAgg{}
+	stats := ConnFullStats{Stats: ConnectionStats{Direction: ConnDirectionOutgoing}}
+	if err := agg.appendWithRTT(*info, stats, 9, 900, 90); err != nil {
+		t.Fatal(err)
+	}
+	if err := agg.appendWithRTT(*info, stats, 1, 1000, 100); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range agg.data {
+		if avgLatency(value.rtt, int(value.rttSamples)) != 190 {
+			t.Fatal("RTT averaged group means instead of samples")
+		}
 	}
 }

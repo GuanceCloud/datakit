@@ -87,7 +87,7 @@ func (batch *Batch) PreparePointFields() { batch.preparePointFields = true }
 // ResetForReuse clears all result references while retaining bounded scratch.
 // The caller must own the batch exclusively and finish applying it first.
 func (batch *Batch) ResetForReuse() {
-	if cap(batch.operations) > 65536 || cap(batch.encoded) > 1<<20 || cap(batch.Records) > 4096 || cap(batch.Diagnostics) > 4096 ||
+	if cap(batch.inline) > 1<<16 || cap(batch.operations) > 65536 || cap(batch.encoded) > 1<<20 || cap(batch.Records) > 4096 || cap(batch.Diagnostics) > 4096 ||
 		(batch.Static != nil && (cap(batch.Static.States) > 65536 || cap(batch.Static.Values) > 65536 ||
 			cap(batch.Static.PointFields) > 65536 || cap(batch.Static.StateOffsets) > 4097 || cap(batch.Static.ValueOffsets) > 4097)) {
 		*batch = Batch{preparePointFields: batch.preparePointFields}
@@ -107,6 +107,8 @@ func (batch *Batch) ResetForReuse() {
 		static.PointFields = static.PointFields[:0]
 		clear(static.Values[:cap(static.Values)])
 		static.Values = static.Values[:0]
+		clear(static.Dropped)
+		static.Dropped = static.Dropped[:0]
 		static.States = static.States[:0]
 		static.StateOffsets = static.StateOffsets[:0]
 		static.ValueOffsets = static.ValueOffsets[:0]
@@ -116,10 +118,11 @@ func (batch *Batch) ResetForReuse() {
 }
 
 type StaticOutputSchema struct {
-	Dynamic    bool
-	SourceHash string
-	Hash       [32]byte
-	Keys       []string
+	ErrorDropState bool
+	Dynamic        bool
+	SourceHash     string
+	Hash           [32]byte
+	Keys           []string
 }
 
 type StaticMutationState uint8
@@ -133,6 +136,7 @@ const (
 )
 
 type StaticBatch struct {
+	Dropped      []bool
 	Schema       StaticOutputSchema
 	States       []StaticMutationState
 	StateOffsets []uint32
@@ -288,6 +292,16 @@ func (projection InputProjection) IsAll() bool {
 func (projection InputProjection) Includes(key string) bool {
 	if projection.keys == nil {
 		return true
+	}
+	// Small read sets are common in projected pipelines. Comparing their
+	// compiled names avoids hashing every unrelated input key.
+	if len(projection.ordered) == len(projection.keys) && len(projection.ordered) <= 4 {
+		for _, candidate := range projection.ordered {
+			if key == candidate {
+				return true
+			}
+		}
+		return false
 	}
 	_, ok := projection.keys[key]
 	return ok

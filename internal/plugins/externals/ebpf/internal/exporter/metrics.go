@@ -8,6 +8,17 @@ import (
 )
 
 var (
+	eL7PayloadRecovery = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "dkebpf", Subsystem: "exporter", Name: "l7_payload_recovery_total",
+		Help: "Completed I/O payload recovery decisions; independent of network packet loss"}, []string{"result"})
+	eL7PayloadBytes = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: "dkebpf", Subsystem: "exporter", Name: "l7_payload_bytes_recovered_total",
+		Help: "Packet bytes used to complete already accounted application I/O"})
+	eL7PayloadCache = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: "dkebpf", Subsystem: "exporter", Name: "l7_payload_cache_bytes", Help: "Bytes retained in the bounded L7 payload cache"})
+	eL7PayloadNamespaces = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: "dkebpf", Subsystem: "exporter", Name: "l7_payload_capture_namespaces", Help: "Network namespaces currently covered by L7 packet payload listeners"})
+
 	ePtsVec = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: "dkebpf",
@@ -119,6 +130,11 @@ var (
 		[]string{"component", "cache"},
 	)
 
+	eCacheBytesVec = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{Namespace: "dkebpf", Subsystem: "exporter", Name: "cache_bytes", Help: "Owned state or buffer bytes retained by a bounded cache or queue"},
+		[]string{"component", "cache"},
+	)
+
 	eCacheEvictionsTotalVec = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: "dkebpf",
@@ -173,7 +189,7 @@ var (
 			Namespace: "dkebpf",
 			Subsystem: "exporter",
 			Name:      "sender_dropped_points_total",
-			Help:      "Total number of points dropped before entering the exporter send queue",
+			Help:      "Total number of points discarded by the exporter",
 		},
 		[]string{"reason"},
 	)
@@ -227,6 +243,19 @@ var (
 		},
 		[]string{"component", "stream"},
 	)
+
+	threadCorrelationMisses = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "dkebpf", Subsystem: "exporter", Name: "thread_correlation_misses_total", Help: "Trace lookups without retained incoming thread history",
+	}, []string{"component"})
+	fileReadBytes = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "dkebpf", Subsystem: "exporter", Name: "file_read_bytes_total", Help: "Bytes read from collector metadata files; not block device I/O",
+	}, []string{"component", "source"})
+	fileReads = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "dkebpf", Subsystem: "exporter", Name: "file_reads_total", Help: "Collector metadata file read attempts",
+	}, []string{"component", "source"})
+	fileReadErrors = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "dkebpf", Subsystem: "exporter", Name: "file_read_errors_total", Help: "Failed or budget limited collector metadata reads",
+	}, []string{"component", "source", "reason"})
 
 	ePerfReadErrorsTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
@@ -313,6 +342,12 @@ func AddBPFMapCleanup(component, mapName, result string, n float64) {
 
 func IncBPFEventDrop(component, event, reason string) {
 	eBPFEventDropVec.WithLabelValues(component, event, reason).Inc()
+}
+
+func AddBPFEventDrop(component, event, reason string, n uint64) {
+	if n > 0 {
+		eBPFEventDropVec.WithLabelValues(component, event, reason).Add(float64(n))
+	}
 }
 
 func IncBPFMapObserveError(component, mapName, operation string) {
@@ -409,4 +444,42 @@ func ObserveAsyncQueueWait(component string, dur time.Duration) {
 
 func ObserveAsyncProcess(component string, dur time.Duration) {
 	eAsyncProcessDurationVec.WithLabelValues(component).Observe(dur.Seconds())
+}
+
+var eSenderQueueBytes = prometheus.NewGauge(prometheus.GaugeOpts{Namespace: "dkebpf", Subsystem: "exporter", Name: "sender_queue_bytes", Help: "Encoded bytes retained in queued and in-flight tasks"})
+var eDeliveryPoints = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "dkebpf", Subsystem: "exporter", Name: "delivery_points_total", Help: "Points by input and delivery stage"}, []string{"input", "stage"})
+
+func ObserveSenderQueueBytes(n int) { eSenderQueueBytes.Set(float64(n)) }
+func ObserveDelivery(input, stage string, points int) {
+	eDeliveryPoints.WithLabelValues(input, stage).Add(float64(points))
+}
+
+func AddL7PayloadRecovery(result string, bytes int) {
+	eL7PayloadRecovery.WithLabelValues(result).Inc()
+	if bytes > 0 {
+		eL7PayloadBytes.Add(float64(bytes))
+	}
+}
+func ObserveL7PayloadCache(bytes int)      { eL7PayloadCache.Set(float64(bytes)) }
+func ObserveL7PayloadNamespaces(count int) { eL7PayloadNamespaces.Set(float64(count)) }
+
+func ObserveCacheBytes(component, cache string, bytes int64) {
+	eCacheBytesVec.WithLabelValues(component, cache).Set(float64(bytes))
+}
+
+// Source and reason must be fixed collector classes, never file paths or PIDs.
+func ObserveFileRead(component, source string, bytes int64, reason string) {
+	fileReads.WithLabelValues(component, source).Inc()
+	if bytes > 0 {
+		fileReadBytes.WithLabelValues(component, source).Add(float64(bytes))
+	}
+	if reason != "" {
+		fileReadErrors.WithLabelValues(component, source, reason).Inc()
+	}
+}
+
+func AddThreadCorrelationMisses(component string, count uint64) {
+	if count > 0 {
+		threadCorrelationMisses.WithLabelValues(component).Add(float64(count))
+	}
 }

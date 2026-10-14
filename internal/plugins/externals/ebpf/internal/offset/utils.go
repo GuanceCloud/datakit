@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 	"unsafe"
@@ -23,6 +24,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/GuanceCloud/cliutils/logger"
+
 	bpfutil "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
 	dkebpf "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/c"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
@@ -40,6 +42,8 @@ type OffsetCheck struct {
 	skDportOk         uint64
 	tcpSkSrttUsOk     uint64
 	tcpSkMdevUsOk     uint64
+	tcpSegsInOK       uint64
+	tcpSegsOutOK      uint64
 	flowi4SaddrOk     uint64
 	flowi4DaddrOk     uint64
 	flowi4SportOk     uint64
@@ -62,7 +66,7 @@ type OffsetCheck struct {
 const KernelTaskCommLen = 16 // Maximum length of process(thread task) name
 
 const (
-	offsetCacheVersion       = "4"
+	offsetCacheVersion       = "5"
 	offsetCacheLegacyVersion = "3"
 )
 
@@ -94,6 +98,8 @@ const (
 
 	GUESS_CONNTRACK_TUPLE_ORIGIN
 	GUESS_CONNTRACK_TUPLE_REPLY
+	GUESS_TCP_SEGS_IN
+	GUESS_TCP_SEGS_OUT
 )
 
 //nolint:stylecheck
@@ -109,49 +115,16 @@ func SetLogger(nl *logger.Logger) {
 }
 
 func NewGuessRuntime(guessed *OffsetGuessC, ipv6Disabled bool) (*bpfutil.Runtime, error) {
-	probes := make([]*bpfutil.HookSpec, 0, 5)
-
-	if kernelGuessNeedsTCP4(guessed) {
-		probes = append(probes, &bpfutil.HookSpec{
-			ID: bpfutil.HookID{
-				EBPFFuncName: "kprobe__tcp_getsockopt",
-			},
-		})
+	probes := []*bpfutil.HookSpec{
+		{ID: bpfutil.HookID{EBPFFuncName: "kprobe__tcp_getsockopt"}},
+		{ID: bpfutil.HookID{EBPFFuncName: "kprobe__ip_make_skb"}},
+		{ID: bpfutil.HookID{EBPFFuncName: "kprobe__sock_common_getsockopt"}},
 	}
-
-	if kernelGuessNeedsUDP4(guessed) {
-		probes = append(probes, &bpfutil.HookSpec{
-			ID: bpfutil.HookID{
-				EBPFFuncName: "kprobe__ip_make_skb",
-			},
-		})
+	if !ipv6Disabled {
+		probes = append(probes, &bpfutil.HookSpec{ID: bpfutil.HookID{EBPFFuncName: "kprobe__tcp_v6_connect"}}, &bpfutil.HookSpec{ID: bpfutil.HookID{EBPFFuncName: "kretprobe__tcp_v6_connect"}})
 	}
-
-	if kernelGuessNeedsSocket(guessed) {
-		probes = append(probes, &bpfutil.HookSpec{
-			ID: bpfutil.HookID{
-				EBPFFuncName: "kprobe__sock_common_getsockopt",
-			},
-		})
-	}
-
-	if !ipv6Disabled && kernelGuessNeedsTCP6(guessed) {
-		probes = append(probes,
-			&bpfutil.HookSpec{
-				ID: bpfutil.HookID{
-					EBPFFuncName: "kprobe__tcp_v6_connect",
-				},
-			},
-			&bpfutil.HookSpec{
-				ID: bpfutil.HookID{
-					EBPFFuncName: "kretprobe__tcp_v6_connect",
-				},
-			},
-		)
-	}
-
-	if len(probes) == 0 {
-		return nil, fmt.Errorf("no active offset probes required")
+	if ipv6CorkValidationRequired(ipv6Disabled) {
+		probes = append(probes, &bpfutil.HookSpec{ID: bpfutil.HookID{EBPFFuncName: "kprobe__ip6_make_skb"}})
 	}
 
 	filtered := make([]*bpfutil.HookSpec, 0, len(probes))
@@ -215,7 +188,7 @@ func NewGuessRuntime(guessed *OffsetGuessC, ipv6Disabled bool) (*bpfutil.Runtime
 	return m, nil
 }
 
-func NewOffsetHTTPFlowRuntime() (*bpfutil.Runtime, error) {
+func NewOffsetHTTPFlowRuntime(status ...*OffsetGuessC) (*bpfutil.Runtime, error) {
 	useLegacyConsts, _, _ := bpfutil.UseLegacyConstObjects()
 	m := &bpfutil.Runtime{
 		Probes: []*bpfutil.HookSpec{
@@ -237,6 +210,9 @@ func NewOffsetHTTPFlowRuntime() (*bpfutil.Runtime, error) {
 			Max: math.MaxUint64,
 		},
 		LegacyConstants: useLegacyConsts,
+	}
+	if len(status) != 0 && status[0] != nil {
+		loadSpec.Constants = NewConstEditor(status[0])
 	}
 	binLoader := dkebpf.OffsetHttpflowBin
 	binName := "offset_httpflow.o"
@@ -299,6 +275,8 @@ func updateMapGuessStatus(m *ebpf.Map, status *OffsetGuessC) error {
 	status.family_skt = 0
 	status.rtt = 0
 	status.rtt_var = 0
+	status.segs_in = 0
+	status.segs_out = 0
 	status.netns = 0
 	status.netns_skt = 0
 	status.err = 0
@@ -445,6 +423,9 @@ func copyOffset(src *OffsetGuessC, dst *OffsetGuessC) {
 	dst.offset_sk_dport = src.offset_sk_dport
 	dst.offset_tcp_sk_srtt_us = src.offset_tcp_sk_srtt_us
 	dst.offset_tcp_sk_mdev_us = src.offset_tcp_sk_mdev_us
+	dst.offset_tcp_segs_in = src.offset_tcp_segs_in
+	dst.offset_tcp_segs_out = src.offset_tcp_segs_out
+	dst.offset_inet_cork_fl = src.offset_inet_cork_fl
 
 	dst.offset_flowi4_saddr = src.offset_flowi4_saddr
 	dst.offset_flowi4_daddr = src.offset_flowi4_daddr
@@ -558,6 +539,7 @@ func kernelGuessOptionalReady(check *OffsetCheck, needTCP4, needTCP6 bool) bool 
 	if needTCP4 && !(check.inetSportOk > MINSUCCESS &&
 		check.tcpSkSrttUsOk > MINSUCCESS &&
 		check.tcpSkMdevUsOk > MINSUCCESS &&
+		check.tcpSegsInOK > MINSUCCESS && check.tcpSegsOutOK > MINSUCCESS &&
 		check.sknetOk > MINSUCCESS &&
 		check.netnsInumOk > MINSUCCESS &&
 		check.socketSkOK > MINSUCCESS) {
@@ -589,6 +571,32 @@ func finalizeKernelGuess(status *OffsetGuessC) *OffsetGuessC {
 	return &newStatus
 }
 
+// Cached/BTF fields that were not scanned remain valid. Candidate offsets must
+// never escape the runtime scanner until they have matched distinct sockets.
+func clearUnconfirmedKernelOffsets(status *OffsetGuessC, check *OffsetCheck, scannedTCP4 bool) {
+	if !scannedTCP4 {
+		return
+	}
+	fields := []struct {
+		offset        *uint64
+		confirmations uint64
+	}{
+		{&status.offset_inet_sport, check.inetSportOk},
+		{&status.offset_tcp_sk_srtt_us, check.tcpSkSrttUsOk},
+		{&status.offset_tcp_sk_mdev_us, check.tcpSkMdevUsOk},
+		{&status.offset_tcp_segs_in, check.tcpSegsInOK},
+		{&status.offset_tcp_segs_out, check.tcpSegsOutOK},
+		{&status.offset_sk_net, check.sknetOk},
+		{&status.offset_ns_common_inum, check.netnsInumOk},
+		{&status.offset_socket_sk, check.socketSkOK},
+	}
+	for _, field := range fields {
+		if field.confirmations <= MINSUCCESS {
+			*field.offset = 0
+		}
+	}
+}
+
 func tryGuessConntrack(status *OffsetConntrackC, check *OffsetCheck, conn *Conninfo,
 	guessWhich int,
 ) bool {
@@ -617,14 +625,14 @@ func tryGuessConntrack(status *OffsetConntrackC, check *OffsetCheck, conn *Conni
 		}
 	case GUESS_NS_COMMON_INUM:
 		if status.err == ERR_G_SK_NET {
-			status.offset_ct_net++
+			status.offset_ct_net += uint64(unsafe.Sizeof(uintptr(0)))
 			status.offset_ct_ns_common_inum = 0
 			check.ctNetOk = 0
 			check.netnsInumOk = 0
 			return false
 		} else {
-			if conn.NetNS != status.netns {
-				status.offset_ct_ns_common_inum++
+			if conn.NetNS != status.netns || status.offset_ct_ns_common_inum%4 != 0 {
+				status.offset_ct_ns_common_inum = (status.offset_ct_ns_common_inum + 4) &^ uint64(3)
 				check.ctNetOk = 0
 				check.netnsInumOk = 0
 				return false
@@ -686,7 +694,7 @@ func tryGuess(status *OffsetGuessC, check *OffsetCheck, conn *Conninfo, guessWhi
 		}
 	case GUESS_TCP_SK_SRTT_US:
 		if conn.Rtt != status.rtt {
-			status.offset_tcp_sk_srtt_us++
+			status.offset_tcp_sk_srtt_us += 4
 			check.tcpSkSrttUsOk = 0
 			return false
 		} else {
@@ -694,12 +702,26 @@ func tryGuess(status *OffsetGuessC, check *OffsetCheck, conn *Conninfo, guessWhi
 		}
 	case GUESS_TCP_SK_MDEV_US:
 		if conn.RttVar != status.rtt_var {
-			status.offset_tcp_sk_mdev_us++
+			status.offset_tcp_sk_mdev_us += 4
 			check.tcpSkMdevUsOk = 0
 			return false
 		} else {
 			check.tcpSkMdevUsOk++
 		}
+	case GUESS_TCP_SEGS_IN:
+		if conn.SegsIn == 0 || conn.SegsIn != status.segs_in {
+			status.offset_tcp_segs_in += 4
+			check.tcpSegsInOK = 0
+			return false
+		}
+		check.tcpSegsInOK++
+	case GUESS_TCP_SEGS_OUT:
+		if conn.SegsOut == 0 || conn.SegsOut != status.segs_out {
+			status.offset_tcp_segs_out += 4
+			check.tcpSegsOutOK = 0
+			return false
+		}
+		check.tcpSegsOutOK++
 	case GUESS_SOCKET_SK:
 		if !(check.skDportOk > MINSUCCESS &&
 			check.skDaddrOk > MINSUCCESS &&
@@ -758,15 +780,16 @@ func tryGuess(status *OffsetGuessC, check *OffsetCheck, conn *Conninfo, guessWhi
 	case GUESS_SKADDR_SIN_PORT:
 	case GUESS_NS_COMMON_INUM:
 		if status.err == ERR_G_SK_NET {
-			status.offset_sk_net++
+			status.offset_sk_net += uint64(unsafe.Sizeof(uintptr(0)))
 			status.offset_ns_common_inum = 0
 			check.sknetOk = 0
+			check.netnsInumOk = 0
 			return false
 		} else {
 			check.sknetOk++
 
-			if conn.NetNS != status.netns {
-				status.offset_ns_common_inum++
+			if conn.NetNS != status.netns || status.offset_ns_common_inum%4 != 0 {
+				status.offset_ns_common_inum = (status.offset_ns_common_inum + 4) &^ uint64(3)
 				check.netnsInumOk = 0
 				return false
 			} else {
@@ -824,6 +847,8 @@ func currentOffsetCacheKernelVersion() (string, error) {
 
 type OffsetCacheMeta struct {
 	KernelVersion string `json:"kernel_version"`
+	KernelRelease string `json:"kernel_release"`
+	Arch          string `json:"arch"`
 }
 
 type OffsetCacheKernel struct {
@@ -837,6 +862,9 @@ type OffsetCacheKernel struct {
 	SkDport         uint64 `json:"offset_sk_dport"`
 	TCPSkSrttUs     uint64 `json:"offset_tcp_sk_srtt_us"`
 	TCPSkMdevUs     uint64 `json:"offset_tcp_sk_mdev_us"`
+	TCPSegsIn       uint64 `json:"offset_tcp_segs_in"`
+	TCPSegsOut      uint64 `json:"offset_tcp_segs_out"`
+	InetCorkFlow    uint64 `json:"offset_inet_cork_fl"`
 	Flowi4Saddr     uint64 `json:"offset_flowi4_saddr"`
 	Flowi4Daddr     uint64 `json:"offset_flowi4_daddr"`
 	Flowi4SPort     uint64 `json:"offset_flowi4_sport"`
@@ -923,6 +951,8 @@ func newOffsetCache(offsetC OffsetGuessC, kernelVersion string) OffsetCache {
 		Version: offsetCacheVersion,
 		Meta: OffsetCacheMeta{
 			KernelVersion: kernelVersion,
+			KernelRelease: kernelRelease(),
+			Arch:          runtime.GOARCH,
 		},
 		Kernel: OffsetCacheKernel{
 			SkNum:           offsetC.offset_sk_num,
@@ -935,6 +965,9 @@ func newOffsetCache(offsetC OffsetGuessC, kernelVersion string) OffsetCache {
 			SkDport:         offsetC.offset_sk_dport,
 			TCPSkSrttUs:     offsetC.offset_tcp_sk_srtt_us,
 			TCPSkMdevUs:     offsetC.offset_tcp_sk_mdev_us,
+			TCPSegsIn:       offsetC.offset_tcp_segs_in,
+			TCPSegsOut:      offsetC.offset_tcp_segs_out,
+			InetCorkFlow:    offsetC.offset_inet_cork_fl,
 			Flowi4Saddr:     offsetC.offset_flowi4_saddr,
 			Flowi4Daddr:     offsetC.offset_flowi4_daddr,
 			Flowi4SPort:     offsetC.offset_flowi4_sport,
@@ -1058,6 +1091,9 @@ func offsetGuessFromCache(offset OffsetCache) OffsetGuessC {
 		offset_sk_dport:          offset.Kernel.SkDport,
 		offset_tcp_sk_srtt_us:    offset.Kernel.TCPSkSrttUs,
 		offset_tcp_sk_mdev_us:    offset.Kernel.TCPSkMdevUs,
+		offset_tcp_segs_in:       offset.Kernel.TCPSegsIn,
+		offset_tcp_segs_out:      offset.Kernel.TCPSegsOut,
+		offset_inet_cork_fl:      offset.Kernel.InetCorkFlow,
 		offset_flowi4_saddr:      offset.Kernel.Flowi4Saddr,
 		offset_flowi4_daddr:      offset.Kernel.Flowi4Daddr,
 		offset_flowi4_sport:      offset.Kernel.Flowi4SPort,
@@ -1120,12 +1156,18 @@ func loadOffset(str string) (OffsetGuessC, error) {
 		if err := json.NewDecoder(strings.NewReader(str)).Decode(offset); err != nil {
 			return OffsetGuessC{}, err
 		}
+		if offset.Meta.Arch != runtime.GOARCH || offset.Meta.KernelRelease != kernelRelease() {
+			return OffsetGuessC{}, fmt.Errorf("offset cache architecture or kernel release mismatch: cache=%s/%s current=%s/%s", offset.Meta.Arch, offset.Meta.KernelRelease, runtime.GOARCH, kernelRelease())
+		}
 		if offset.Meta.KernelVersion != kernelVersion {
 			return OffsetGuessC{}, fmt.Errorf("offset cache kernel mismatch: cache=%s current=%s",
 				offset.Meta.KernelVersion, kernelVersion)
 		}
 		return offsetGuessFromCache(*offset), nil
 	case offsetCacheLegacyVersion:
+		if runtime.GOARCH == "386" {
+			return OffsetGuessC{}, fmt.Errorf("legacy offset caches lack kernel architecture identity")
+		}
 		offset := &OffsetCacheLegacy{}
 		if err := json.NewDecoder(strings.NewReader(str)).Decode(offset); err != nil {
 			return OffsetGuessC{}, err

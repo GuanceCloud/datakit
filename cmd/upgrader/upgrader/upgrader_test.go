@@ -26,6 +26,9 @@ import (
 )
 
 func TestUpgrader(t *T.T) {
+	// Upgrade scripts below are fixtures, so service control must be isolated
+	// too. Never stop or start a host installation from this unit test.
+	useCommandService(t, &commandService{installed: true, running: true})
 	t.Run("upgrade-to-latest-version", func(t *T.T) {
 		router := gin.New()
 		router.GET("/v1/ping", func(c *gin.Context) {

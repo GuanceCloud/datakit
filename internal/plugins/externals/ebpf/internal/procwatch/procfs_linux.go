@@ -18,6 +18,9 @@ import (
 	"sync"
 	"time"
 
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
+
 	"golang.org/x/sys/unix"
 )
 
@@ -66,11 +69,13 @@ type pathResolverCache struct {
 	rootNS     mountNamespace
 	rootByDev  map[string][]*mountEntry
 
-	mu          sync.RWMutex
-	nsMounts    map[mountNamespace]*mountSnapshot
-	resolved    map[mountNamespace]map[string]resolvedPathCacheEntry
-	lastAccess  map[mountNamespace]time.Time
-	lastCleanup time.Time
+	mu           sync.RWMutex
+	nsMounts     map[mountNamespace]*mountSnapshot
+	resolved     map[mountNamespace]map[string]resolvedPathCacheEntry
+	lastAccess   map[mountNamespace]time.Time
+	lastCleanup  time.Time
+	mountEntries int
+	pathEntries  int
 }
 
 type resolvedPathCacheEntry struct {
@@ -86,6 +91,9 @@ const (
 	resolvedPathNamespaceTTL    = 10 * time.Minute
 	resolvedPathCacheMaxPerNS   = 256
 	resolvedPathCleanupInterval = time.Minute
+	resolvedNamespaceLimit      = 2048
+	resolvedMountEntryLimit     = 65536
+	resolvedPathEntryLimit      = 65536
 )
 
 func newPathResolverCache(procRoot string) *pathResolverCache {
@@ -132,7 +140,13 @@ func (c *pathResolverCache) Resolve(pidPath string, target string) string {
 		}
 		c.mu.Lock()
 		if cached := c.nsMounts[ns]; cached == nil {
+			c.maybeCleanupLocked(now)
+			if len(c.nsMounts) >= resolvedNamespaceLimit || c.mountEntries+len(nsMounts.mounts) > resolvedMountEntryLimit {
+				c.mu.Unlock()
+				return ""
+			}
 			c.nsMounts[ns] = nsMounts
+			c.mountEntries += len(nsMounts.mounts)
 		} else {
 			nsMounts = cached
 		}
@@ -152,8 +166,16 @@ func (c *pathResolverCache) Resolve(pidPath string, target string) string {
 		cache = make(map[string]resolvedPathCacheEntry)
 		c.resolved[ns] = cache
 	} else if len(cache) >= resolvedPathCacheMaxPerNS {
+		c.pathEntries -= len(cache)
 		cache = make(map[string]resolvedPathCacheEntry)
 		c.resolved[ns] = cache
+	}
+	if _, exists := cache[target]; !exists {
+		if c.pathEntries >= resolvedPathEntryLimit {
+			c.mu.Unlock()
+			return resolved
+		}
+		c.pathEntries++
 	}
 	cache[target] = resolvedPathCacheEntry{
 		path: resolved,
@@ -179,6 +201,10 @@ func (c *pathResolverCache) maybeCleanupLocked(now time.Time) {
 
 	for ns, last := range c.lastAccess {
 		if now.Sub(last) > resolvedPathNamespaceTTL {
+			if mounts := c.nsMounts[ns]; mounts != nil {
+				c.mountEntries -= len(mounts.mounts)
+			}
+			c.pathEntries -= len(c.resolved[ns])
 			delete(c.lastAccess, ns)
 			delete(c.nsMounts, ns)
 			delete(c.resolved, ns)
@@ -189,6 +215,7 @@ func (c *pathResolverCache) maybeCleanupLocked(now time.Time) {
 		for path, entry := range cache {
 			if now.Sub(entry.ts) > resolvedPathCacheTTL {
 				delete(cache, path)
+				c.pathEntries--
 			}
 		}
 		if len(cache) == 0 {
@@ -331,21 +358,26 @@ func indexMountsByDev(snapshot *mountSnapshot) map[string][]*mountEntry {
 }
 
 func readMounts(path string) *mountSnapshot {
-	// Path is derived from procfs roots managed by this package.
-	//nolint:gosec
-	file, err := os.Open(path)
+	file, err := bpfutil.OpenRegularFile(path)
 	if err != nil {
 		return nil
 	}
 
 	mounts := make([]*mountEntry, 0, 32)
-	reader := bufio.NewReader(file)
+	defer file.Close() //nolint:errcheck
+	bounded := &io.LimitedReader{R: file, N: (4 << 20) + 1}
+	reader := bufio.NewReader(bounded)
 	for {
-		line, _, err := reader.ReadLine()
-		if err != nil {
+		line, err := readProcMapsLine(reader)
+		if errors.Is(err, io.EOF) {
 			break
 		}
-
+		if err != nil || len(line) == 0 {
+			return nil
+		}
+		if len(mounts) >= 16384 {
+			return nil
+		}
 		mount, ok := parseMountInfoLine(line)
 		if !ok {
 			continue
@@ -353,8 +385,9 @@ func readMounts(path string) *mountSnapshot {
 		mounts = append(mounts, mount)
 	}
 
-	_ = file.Close()
-
+	if bounded.N == 0 {
+		return nil
+	}
 	sortMountEntries(mounts)
 	return &mountSnapshot{mounts: mounts}
 }
@@ -467,21 +500,51 @@ func readMountNamespace(pidPath string) mountNamespace {
 }
 
 func scanSharedLibraries(pidPath string, filter *regexp.Regexp) []string {
-	// Path is derived from procfs roots managed by this package.
-	//nolint:gosec
-	file, err := os.Open(filepath.Join(pidPath, "maps"))
+	libs, _ := readSharedLibraries(pidPath, filter)
+	return libs
+}
+
+const procMapsReadBudget = 4 << 20
+
+func readSharedLibraries(pidPath string, filter *regexp.Regexp) ([]string, error) {
+	remaining := int64(procMapsReadBudget + 1)
+	return readSharedLibrariesBudget(pidPath, filter, &remaining)
+}
+func readSharedLibrariesBudget(pidPath string, filter *regexp.Regexp, remaining *int64) (libs []string, err error) {
+	if *remaining <= 1 {
+		exporter.ObserveFileRead("procwatch", "maps", 0, "budget")
+		return nil, bpfutil.ErrFileReadBudget
+	}
+	limit := min(int64(procMapsReadBudget), *remaining-1)
+	file, err := bpfutil.OpenRegularFile(filepath.Join(pidPath, "maps"))
 	if err != nil {
-		return nil
+		exporter.ObserveFileRead("procwatch", "maps", 0, "open")
+		return nil, err
 	}
 	defer file.Close() //nolint:errcheck
 
-	libs := make([]string, 0, 8)
+	libs = make([]string, 0, 8)
 	seen := make(map[string]struct{})
-	reader := bufio.NewReader(file)
+	bounded := &io.LimitedReader{R: file, N: limit + 1}
+	defer func() {
+		bytes := limit + 1 - bounded.N
+		*remaining -= bytes
+		reason := ""
+		if errors.Is(err, bpfutil.ErrFileReadBudget) {
+			reason = "budget"
+		} else if err != nil {
+			reason = "read"
+		}
+		exporter.ObserveFileRead("procwatch", "maps", bytes, reason)
+	}()
+	reader := bufio.NewReader(bounded)
 	lineLimit := procMapsScanLineLimit()
 	for lines := 0; lines < lineLimit; lines++ {
 		line, err := readProcMapsLine(reader)
 		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				return nil, err
+			}
 			break
 		}
 		if len(line) == 0 {
@@ -501,14 +564,32 @@ func scanSharedLibraries(pidPath string, filter *regexp.Regexp) []string {
 		if filter != nil && !filter.MatchString(pathname) {
 			continue
 		}
+		if bytes.HasSuffix(rawPath, []byte(" (deleted)")) {
+			// A replacement at this pathname is a different mapped inode. Keep the
+			// prior complete snapshot instead of attaching it for this old mapping.
+			return libs, errors.New("deleted shared library mapping has no stable file path")
+		}
 		if _, ok := seen[pathname]; ok {
 			continue
+		}
+		if len(libs) >= 64 {
+			return libs, bpfutil.ErrFileReadBudget
 		}
 		seen[pathname] = struct{}{}
 		libs = append(libs, pathname)
 	}
 
-	return libs
+	if bounded.N == 0 {
+		return libs, bpfutil.ErrFileReadBudget
+	}
+	if _, err := reader.Peek(1); err != io.EOF {
+		if err != nil {
+			return nil, err
+		}
+		// A prefix cannot authoritatively remove libraries from the prior snapshot.
+		return libs, bpfutil.ErrFileReadBudget
+	}
+	return libs, nil
 }
 
 func readProcMapsLine(reader *bufio.Reader) ([]byte, error) {
@@ -556,20 +637,23 @@ func parseProcMapsPathname(line []byte) ([]byte, bool) {
 }
 
 func findLoadedLibraryHostPaths(filter *regexp.Regexp) map[string]struct{} {
-	entries, err := os.ReadDir(HostProc())
+	pids, err := listProcessIDs()
 	if err != nil {
 		return nil
 	}
 
 	found := make(map[string]struct{})
 	seenNSPaths := make(map[string]struct{})
-	pids := procPIDs(entries)
 	pids = limitLibraryScanPIDs(pids, libraryScanPIDLimit())
 
 	for _, pid := range pids {
 		pidPath := HostProc(strconv.Itoa(pid))
+		libs := scanSharedLibraries(pidPath, filter)
+		if len(libs) == 0 {
+			continue
+		}
 		ns := readMountNamespace(pidPath)
-		for _, libPath := range scanSharedLibraries(pidPath, filter) {
+		for _, libPath := range libs {
 			key := strconv.FormatUint(ns.dev, 10) + ":" +
 				strconv.FormatUint(ns.ino, 10) + ":" + libPath
 			if _, ok := seenNSPaths[key]; ok {
@@ -586,25 +670,6 @@ func findLoadedLibraryHostPaths(filter *regexp.Regexp) map[string]struct{} {
 	}
 
 	return found
-}
-
-func procPIDs(entries []os.DirEntry) []int {
-	if len(entries) == 0 {
-		return nil
-	}
-	pids := make([]int, 0, len(entries))
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		pid, err := strconv.Atoi(entry.Name())
-		if err != nil || pid <= 0 {
-			continue
-		}
-		pids = append(pids, pid)
-	}
-	sort.Ints(pids)
-	return pids
 }
 
 func limitLibraryScanPIDs(pids []int, limit int) []int {
@@ -688,23 +753,11 @@ func parseProcessCmdline(data []byte) []string {
 }
 
 func listProcessIDs() ([]int, error) {
-	entries, err := os.ReadDir(HostProc())
+	pids, err := sharedProcesses.snapshot(HostProc(), time.Now())
 	if err != nil {
 		return nil, err
 	}
-
-	pids := make([]int, 0, len(entries))
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		pid, err := strconv.Atoi(entry.Name())
-		if err != nil || pid <= 0 {
-			continue
-		}
-		pids = append(pids, pid)
-	}
-	return pids, nil
+	return append([]int(nil), pids...), nil
 }
 
 func readProcessStat(pid int) (string, int, uint64, error) {
@@ -712,7 +765,7 @@ func readProcessStat(pid int) (string, int, uint64, error) {
 		return "", 0, 0, fmt.Errorf("invalid pid %d", pid)
 	}
 
-	data, err := readProcFile(HostProc(strconv.Itoa(pid), "stat"), maxProcessStatReadBytes)
+	data, err := readProcStat(HostProc(strconv.Itoa(pid), "stat"))
 	if err != nil {
 		return "", 0, 0, err
 	}
@@ -890,19 +943,6 @@ func readProcessRootPath(pid int) (string, error) {
 	return path, nil
 }
 
-func readProcessRootPathFromProcFD(dirfd int, pid int) (string, error) {
-	path, err := readProcSymlinkAt(dirfd, "root")
-	if err != nil {
-		return "", err
-	}
-
-	path = normalizeProcfsBinaryPath(path)
-	if path == "" {
-		return "", fmt.Errorf("invalid root path for pid %d", pid)
-	}
-	return path, nil
-}
-
 func openProcessDir(pid int) (int, error) {
 	if pid <= 0 {
 		return -1, fmt.Errorf("invalid pid %d", pid)
@@ -911,46 +951,46 @@ func openProcessDir(pid int) (int, error) {
 }
 
 func readProcFile(path string, limit int64) ([]byte, error) {
-	file, err := os.Open(path) //nolint:gosec
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close() //nolint:errcheck
-	return readLimitedProcFile(file, limit)
+	data, err := bpfutil.ReadFileLimit(path, limit)
+	return procReadResult(data, err, limit, false)
 }
 
 func readProcFileTruncated(path string, limit int64) ([]byte, error) {
-	file, err := os.Open(path) //nolint:gosec
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close() //nolint:errcheck
-	return readTruncatedProcFile(file, limit)
+	data, err := bpfutil.ReadFileLimit(path, limit)
+	return procReadResult(data, err, limit, true)
 }
 
 func readProcFileAt(dirfd int, name string, limit int64) ([]byte, error) {
-	file, err := openProcFileAt(dirfd, name)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close() //nolint:errcheck
-	return readLimitedProcFile(file, limit)
+	data, err := bpfutil.ReadFileLimitAt(dirfd, name, limit)
+	return procReadResult(data, err, limit, false)
 }
 
 func readProcFileAtTruncated(dirfd int, name string, limit int64) ([]byte, error) {
-	file, err := openProcFileAt(dirfd, name)
-	if err != nil {
-		return nil, err
+	data, err := bpfutil.ReadFileLimitAt(dirfd, name, limit)
+	return procReadResult(data, err, limit, true)
+}
+
+// Environ may keep complete NUL-terminated entries within its limit. Other
+// proc snapshots and failed reads must never publish partial data.
+func procReadResult(data []byte, err error, limit int64, truncated bool) ([]byte, error) {
+	if err == nil {
+		return data, nil
 	}
-	defer file.Close() //nolint:errcheck
-	return readTruncatedProcFile(file, limit)
+	if truncated && errors.Is(err, bpfutil.ErrFileReadBudget) && limit > 0 {
+		data = data[:min(int64(len(data)), limit)]
+		if end := bytes.LastIndexByte(data, 0); end >= 0 {
+			return data[:end+1], nil
+		}
+		return nil, nil
+	}
+	return nil, err
 }
 
 func openProcFileAt(dirfd int, name string) (*os.File, error) {
 	if dirfd < 0 {
 		return nil, fmt.Errorf("invalid dirfd")
 	}
-	fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -960,39 +1000,6 @@ func openProcFileAt(dirfd int, name string) (*os.File, error) {
 		return nil, fmt.Errorf("wrap proc file %s", name)
 	}
 	return file, nil
-}
-
-func readTruncatedProcFile(r io.Reader, limit int64) ([]byte, error) {
-	if limit <= 0 {
-		return io.ReadAll(r)
-	}
-	data, err := io.ReadAll(io.LimitReader(r, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) <= limit {
-		return data, nil
-	}
-
-	data = data[:limit]
-	if end := bytes.LastIndexByte(data, 0); end >= 0 {
-		return data[:end+1], nil
-	}
-	return nil, nil
-}
-
-func readLimitedProcFile(r io.Reader, limit int64) ([]byte, error) {
-	if limit <= 0 {
-		return io.ReadAll(r)
-	}
-	data, err := io.ReadAll(io.LimitReader(r, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("proc file exceeds read limit %d", limit)
-	}
-	return data, nil
 }
 
 func readProcSymlinkAt(dirfd int, name string) (string, error) {
@@ -1081,4 +1088,105 @@ func isNonRegularExecutablePathError(err error) bool {
 	}
 	var target *nonRegularExecutablePathError
 	return errors.As(err, &target)
+}
+
+// proc stat is generated in memory and has a small bounded record. A raw FD
+// avoids registering these non-pollable files with Go's network poller.
+func readProcStat(path string) ([]byte, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	var storage [maxProcessStatReadBytes + 1]byte
+	used := 0
+	for used < len(storage) {
+		n, readErr := unix.Read(fd, storage[used:])
+		if n > 0 {
+			used += n
+		}
+		if readErr == unix.EINTR {
+			continue
+		}
+		if readErr != nil {
+			err = readErr
+			break
+		}
+		if n == 0 {
+			break
+		}
+	}
+	closeErr := unix.Close(fd)
+	if err != nil {
+		return nil, err
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	if used > maxProcessStatReadBytes {
+		return nil, fmt.Errorf("proc stat exceeds read limit %d", maxProcessStatReadBytes)
+	}
+	return append([]byte(nil), storage[:used]...), nil
+}
+
+// sched_process_exit describes a thread. A zombie leader can still own live
+// workers, and exec may kill the old leader while retaining the process PID.
+func processExitConfirmed(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	data, err := readProcStat(HostProc(strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ESRCH)
+	}
+	end := bytes.LastIndexByte(data, ')')
+	if end < 0 {
+		return false
+	}
+	fields := bytes.Fields(data[end+1:])
+	if len(fields) < 18 {
+		return false
+	}
+	if string(fields[0]) != "Z" && string(fields[0]) != "X" {
+		return false
+	}
+	// Field 20 counts the whole thread group, including a zombie leader. It
+	// avoids a task-directory scan, which can be unavailable after leader exit.
+	threads, err := strconv.ParseUint(string(fields[17]), 10, 64)
+	return err == nil && threads <= 1
+}
+
+// A dead group leader may hide /proc/PID/exe while its workers still use the
+// same executable. The task portal keeps the kernel's mapped inode and mount
+// namespace; this rare fallback never opens a reconstructed container path.
+func liveThreadExecutablePortal(pid int) string {
+	for _, path := range liveThreadProcPaths(HostProc(strconv.Itoa(pid))) {
+		portal := filepath.Join(path, "exe")
+		if _, err := os.Readlink(portal); err == nil {
+			return portal
+		}
+	}
+	return ""
+}
+
+// Rare leader-death fallback. Bound directory work and retain group PID as the
+// owner; returned portals stay inside this group's proc task directory.
+func liveThreadProcPaths(pidPath string) []string {
+	tasks, err := openProcDirectory(filepath.Join(pidPath, "task"))
+	if err != nil {
+		return nil
+	}
+	defer tasks.Close() //nolint:errcheck
+	names, err := tasks.Readdirnames(64)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil
+	}
+	paths := make([]string, 0, len(names))
+	for _, name := range names {
+		tid, err := strconv.Atoi(name)
+		if err != nil || tid <= 0 || name == filepath.Base(pidPath) {
+			continue
+		}
+		paths = append(paths, filepath.Join(pidPath, "task", name))
+	}
+	return paths
 }

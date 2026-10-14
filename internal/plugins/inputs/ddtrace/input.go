@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/GuanceCloud/cliutils"
@@ -107,6 +108,11 @@ const (
   ## Whitelist of metric tags: There are many labels in the metric: "tracing_metrics".
   # tracing_metric_tag_whitelist = []
 
+  ## Latency bucket upper bounds are cumulative and measured in microseconds.
+  ## Span kind filtering applies only to matched interface rules.
+  # tracing_metric_latency_buckets = [100000, 500000, 1000000, 1200000, 1800000, 3000000, 5000000]
+  # tracing_metric_latency_span_kinds = ["server"]
+
   ## Collect the QPS of spans that contain http.method or http.status_code.
   ## The points use one-second buckets and are reported every 60 seconds.
   # tracing_metric_qps_enable = false
@@ -154,6 +160,13 @@ const (
   # [inputs.ddtrace.storage]
   #   path = "./ddtrace_storage"
   #   capacity = 5120
+
+  ## Interface rules match exact service/resource pairs and may override the default buckets.
+  ## Put rule tables last: TOML assigns subsequent keys to the most recent table.
+  # [[inputs.ddtrace.tracing_metric_latency_bucket_rules]]
+  #   service = "checkout"
+  #   resource = "GET /pay"
+  #   buckets = [100000, 1200000, 1800000, 3000000, 5000000]
 `
 )
 
@@ -169,35 +182,38 @@ var (
 )
 
 type Input struct {
-	Path                         string                       `toml:"path,omitempty"`           // deprecated
-	TraceSampleConfs             interface{}                  `toml:"sample_configs,omitempty"` // deprecated []*itrace.TraceSampleConfig
-	TraceSampleConf              interface{}                  `toml:"sample_config"`            // deprecated *itrace.TraceSampleConfig
-	IgnoreResources              []string                     `toml:"ignore_resources"`         // deprecated []string
-	Pipelines                    map[string]string            `toml:"pipelines"`                // deprecated
-	CustomerTags                 []string                     `toml:"customer_tags"`
-	Endpoints                    []string                     `toml:"endpoints"`
-	CompatibleOTEL               bool                         `toml:"compatible_otel"`
-	TraceID64BitHex              bool                         `toml:"trace_id_64_bit_hex"`
-	Trace128BitID                bool                         `toml:"trace_128_bit_id"`
-	TracingMetricEnable          bool                         `toml:"tracing_metric_enable"`        // 开关，默认false。
-	ApmTelemetryRouteEnable      bool                         `toml:"apmtelemetry_route_enable"`    // 是否接收 api/apmtelemetry 的JVM 数据。
-	TracingMetricTagBlacklist    []string                     `toml:"tracing_metric_tag_blacklist"` // 指标黑名单。
-	TracingMetricTagWhitelist    []string                     `toml:"tracing_metric_tag_whitelist"` // 指标白名单。
-	TracingMetricQPSEnable       bool                         `toml:"tracing_metric_qps_enable"`
-	TracingMetricQPSTags         []string                     `toml:"tracing_metric_qps_tags"`
-	TracingMetricQPSMaxSeries    int                          `toml:"tracing_metric_qps_max_series"`
-	DelMessage                   bool                         `toml:"del_message"`
-	KeepRareResource             bool                         `toml:"keep_rare_resource"`
-	OmitErrStatus                []string                     `toml:"omit_err_status"`
-	CloseResource                map[string][]string          `toml:"close_resource"`
-	Sampler                      *itrace.Sampler              `toml:"sampler"`
-	Tags                         map[string]string            `toml:"tags"`
-	WPConfig                     *workerpool.WorkerPoolConfig `toml:"threads"`
-	LocalCacheConfig             *storage.StorageConfig       `toml:"storage"`
-	TraceMaxSpans                int                          `toml:"trace_max_spans"`
-	MaxTraceBodyMB               int64                        `toml:"max_trace_body_mb"`
-	SamplingPriorityDropExcludes []int                        `toml:"sampling_priority_drop_excludes"`
-	NoStreaming                  bool                         `toml:"no_streaming,omitempty"`
+	Path                            string                           `toml:"path,omitempty"`           // deprecated
+	TraceSampleConfs                interface{}                      `toml:"sample_configs,omitempty"` // deprecated []*itrace.TraceSampleConfig
+	TraceSampleConf                 interface{}                      `toml:"sample_config"`            // deprecated *itrace.TraceSampleConfig
+	IgnoreResources                 []string                         `toml:"ignore_resources"`         // deprecated []string
+	Pipelines                       map[string]string                `toml:"pipelines"`                // deprecated
+	CustomerTags                    []string                         `toml:"customer_tags"`
+	Endpoints                       []string                         `toml:"endpoints"`
+	CompatibleOTEL                  bool                             `toml:"compatible_otel"`
+	TraceID64BitHex                 bool                             `toml:"trace_id_64_bit_hex"`
+	Trace128BitID                   bool                             `toml:"trace_128_bit_id"`
+	TracingMetricEnable             bool                             `toml:"tracing_metric_enable"`        // 开关，默认false。
+	ApmTelemetryRouteEnable         bool                             `toml:"apmtelemetry_route_enable"`    // 是否接收 api/apmtelemetry 的JVM 数据。
+	TracingMetricTagBlacklist       []string                         `toml:"tracing_metric_tag_blacklist"` // 指标黑名单。
+	TracingMetricTagWhitelist       []string                         `toml:"tracing_metric_tag_whitelist"` // 指标白名单。
+	TracingMetricLatencyBuckets     []float64                        `toml:"tracing_metric_latency_buckets"`
+	TracingMetricLatencyBucketRules []TracingMetricLatencyBucketRule `toml:"tracing_metric_latency_bucket_rules"`
+	TracingMetricLatencySpanKinds   []string                         `toml:"tracing_metric_latency_span_kinds"`
+	TracingMetricQPSEnable          bool                             `toml:"tracing_metric_qps_enable"`
+	TracingMetricQPSTags            []string                         `toml:"tracing_metric_qps_tags"`
+	TracingMetricQPSMaxSeries       int                              `toml:"tracing_metric_qps_max_series"`
+	DelMessage                      bool                             `toml:"del_message"`
+	KeepRareResource                bool                             `toml:"keep_rare_resource"`
+	OmitErrStatus                   []string                         `toml:"omit_err_status"`
+	CloseResource                   map[string][]string              `toml:"close_resource"`
+	Sampler                         *itrace.Sampler                  `toml:"sampler"`
+	Tags                            map[string]string                `toml:"tags"`
+	WPConfig                        *workerpool.WorkerPoolConfig     `toml:"threads"`
+	LocalCacheConfig                *storage.StorageConfig           `toml:"storage"`
+	TraceMaxSpans                   int                              `toml:"trace_max_spans"`
+	MaxTraceBodyMB                  int64                            `toml:"max_trace_body_mb"`
+	SamplingPriorityDropExcludes    []int                            `toml:"sampling_priority_drop_excludes"`
+	NoStreaming                     bool                             `toml:"no_streaming,omitempty"`
 
 	feeder              dkio.Feeder
 	semStop             *cliutils.Sem // start stop signal
@@ -209,6 +225,9 @@ type Input struct {
 	customTagsX         *itrace.CustomTags
 	lambdaDeduper       *lambdaSpanDeduper
 	qpsAggregator       *qpsAggregator
+	metricMu            sync.RWMutex
+	metricRules         map[metricRuleKey]*ruleMetrics
+	metricKinds         map[string]struct{}
 }
 
 func (*Input) Catalog() string { return inputName }
@@ -245,7 +264,7 @@ func (ipt *Input) RegHTTPHandler() {
 		// 默认的标签 + custom tags
 		labels = itrace.AddLabels(itrace.DefaultLabelNames, ipt.TracingMetricTagWhitelist)
 		labels = itrace.DelLabels(labels, ipt.TracingMetricTagBlacklist)
-		initP8SMetrics(labels)
+		ipt.configureTracingMetrics()
 	}
 	if ipt.TracingMetricQPSEnable {
 		ipt.qpsAggregator = newQPSAggregator(ipt.TracingMetricQPSTags, ipt.Tags, ipt.TracingMetricQPSMaxSeries)
@@ -467,7 +486,16 @@ func (ipt *Input) gatherMetrics() {
 	startTime := time.Now()
 	var pts []*point.Point
 	if ipt.TracingMetricEnable {
-		pts = itrace.GatherPoints(reg, ipt.Tags)
+		ipt.metricMu.Lock()
+		pts = itrace.GatherPointsAt(reg, ipt.Tags, startTime)
+		for _, rule := range ipt.metricRules {
+			pts = append(pts, itrace.GatherPointsAt(rule.registry, ipt.Tags, startTime)...)
+		}
+		reset()
+		for _, rule := range ipt.metricRules {
+			rule.reset()
+		}
+		ipt.metricMu.Unlock()
 	}
 	if ipt.qpsAggregator != nil {
 		pts = append(pts, ipt.qpsAggregator.Drain(startTime)...)
@@ -487,9 +515,6 @@ func (ipt *Input) gatherMetrics() {
 			break
 		}
 		pts = pts[batchSize:]
-	}
-	if ipt.TracingMetricEnable {
-		reset()
 	}
 }
 

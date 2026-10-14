@@ -100,31 +100,25 @@ func NewTraceHitsByHTTPStatus(labelsNames []string) *prometheus.CounterVec {
 	)
 }
 
-// NewTraceLatency 创建一个用于追踪延迟的直方图指标向量
-// 每一个 span 都会记录一个延迟时间。
+// DefaultTraceLatencyBuckets contains the built-in cumulative microsecond bounds.
+var DefaultTraceLatencyBuckets = []float64{
+	100, 500, 1000, 5000, 10000, 20000, 30000, 50000,
+	100000, 500000, 1000000, 5000000, 30000000, 60000000, 300000000,
+}
+
+// NewTraceLatency creates a histogram with the built-in microsecond bounds.
 func NewTraceLatency(labelsNames []string) *prometheus.HistogramVec {
+	return NewTraceLatencyWithBuckets(labelsNames, DefaultTraceLatencyBuckets)
+}
+
+// NewTraceLatencyWithBuckets creates a histogram with the supplied microsecond bounds.
+func NewTraceLatencyWithBuckets(labelsNames []string, buckets []float64) *prometheus.HistogramVec {
 	return prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Name: "latency", // 指标名称
 			Help: "Represent the latency distribution for all services, resources, and versions across different " +
 				"environments and additional primary tags. Recommended for all latency measurement use cases.",
-			Buckets: []float64{ // 直方图的桶，用于记录不同延迟范围的样本数
-				100, // 100us
-				500,
-				1000, // 1ms，单位是微秒
-				5000,
-				10000,
-				20000,
-				30000,
-				50000,
-				100000, // 100ms
-				500000,
-				1000000, // 1s
-				5000000,
-				30000000,
-				60000000,     // 1min
-				60000000 * 5, // 5min
-			},
+			Buckets: buckets,
 		}, labelsNames)
 }
 
@@ -169,13 +163,16 @@ func NewTraceApdex() *prometheus.HistogramVec {
 }
 
 func GatherPoints(register *prometheus.Registry, inputTags map[string]string) []*point.Point {
+	return GatherPointsAt(register, inputTags, time.Now())
+}
+
+// GatherPointsAt converts a registry's metrics using a shared reporting timestamp.
+func GatherPointsAt(register *prometheus.Registry, inputTags map[string]string, now time.Time) []*point.Point {
 	icm, err := register.Gather()
 	if err != nil {
 		log.Warnf("p8sToPoint gather metrics error:%v", err)
 		return nil
 	}
-	// All gathered data should have the same timestamp, we enforce it.
-	now := time.Now()
 	var pts []*point.Point
 	for _, mf := range icm {
 		fieldName := mf.GetName()

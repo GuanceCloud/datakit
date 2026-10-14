@@ -12,8 +12,8 @@ func TestNetlogBaseKVsCacheDefaultEnabled(t *testing.T) {
 	t.Setenv(envNetlogBaseKVsCache, "")
 	netlogMemoryConfigOnce = sync.Once{}
 
-	if !netlogBaseKVsCacheEnabled() {
-		t.Fatal("expected base KVs cache to be enabled by default")
+	if netlogBaseKVsCacheEnabled() {
+		t.Fatal("expected base KVs cache to be disabled by default")
 	}
 }
 

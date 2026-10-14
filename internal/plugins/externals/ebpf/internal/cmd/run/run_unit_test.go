@@ -90,3 +90,14 @@ func TestReadEnvNetworkPathConfig(t *testing.T) {
 		t.Fatalf("unexpected network path config %#v", flag.NetworkPath)
 	}
 }
+
+func TestTLSOnlyRequestsApplicationRuntime(t *testing.T) {
+	defer resetFeatureFlags()
+	_, _, err := parseFlags(&Flag{Enabled: []string{inputNameNet}, EBPFNet: FlagNet{L7NetEnabled: []string{"httpflow-tls"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !enableHTTPFlowTLS || !enableHTTPFlow {
+		t.Fatal("TLS requested without application runtime")
+	}
+}

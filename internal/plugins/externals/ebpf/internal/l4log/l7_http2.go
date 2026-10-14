@@ -6,14 +6,14 @@ package l4log
 import (
 	"bytes"
 	"errors"
-	"io"
 	"os"
 	"strconv"
 	"strings"
 
-	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/hpack"
+
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
 )
 
 type HTTP2LogElem struct {
@@ -29,6 +29,7 @@ type HTTP2LogElem struct {
 	reqSeq  uint32
 	respSeq uint32
 
+	isGRPC      bool
 	grpcStatus  int
 	grpcMessage string
 
@@ -94,10 +95,11 @@ type HTTP2LogElem struct {
 }
 
 type HTTP2Log struct {
-	elems   []*HTTP2LogElem
-	isGRPC  bool
-	isHTTP2 bool
-	h2dec   *HTTP2Decoder
+	elems        []*HTTP2LogElem
+	isGRPC       bool
+	hasPlainHTTP bool
+	isHTTP2      bool
+	h2dec        *HTTP2Decoder
 
 	flow        *tcpFlowTracker
 	txPreface   http2PrefaceState
@@ -214,10 +216,6 @@ func (h2log *HTTP2Log) ShouldHandle(txrx int8, cnt []byte) bool {
 func (h2log *HTTP2Log) Handle(txrx int8, cnt []byte,
 	cntSize int64, ln *PktTCPHdr, k *PMeta, pktState int8, chunkid int64,
 ) {
-	if h2log.isGRPC && !ProtoAllowGRPC {
-		return
-	}
-
 	if h2log.h2dec == nil {
 		h2log.h2dec = NewH2Dec()
 	}
@@ -336,12 +334,8 @@ func (h2log *HTTP2Log) Handle(txrx int8, cnt []byte,
 							}
 						}
 					case "content-type":
-						if hdr.Value == "application/grpc" {
-							h2log.isGRPC = true
-							if !ProtoAllowGRPC {
-								h2log.elems = nil
-								return
-							}
+						if strings.HasPrefix(hdr.Value, "application/grpc") {
+							elem.isGRPC = true
 						}
 					case "grpc-status":
 						headerKind = 2
@@ -360,6 +354,16 @@ func (h2log *HTTP2Log) Handle(txrx int8, cnt []byte,
 					elem.TraceID = traceID
 					elem.ParentID = parentID
 					elem.TraceProvider = provider
+				}
+				if headerKind == 1 {
+					if !elem.isGRPC {
+						h2log.hasPlainHTTP = true
+					}
+					h2log.isGRPC = elem.isGRPC && !h2log.hasPlainHTTP
+				}
+				if elem.isGRPC && !ProtoAllowGRPC {
+					elem.hFinished = true
+					continue
 				}
 				switch headerKind {
 				case 1:
@@ -469,15 +473,24 @@ type HTTP2Decoder struct {
 	hpackTxDec *hpack.Decoder
 	hpackRxDec *hpack.Decoder
 
-	Reader bytes.Reader
+	Reader        bytes.Reader
+	pending       [2][]byte
+	headerBlock   [2][]byte
+	headerStart   [2]http2.FrameHeader
+	frameCapacity int
+	failed        bool
 }
 
 func NewH2Dec() *HTTP2Decoder {
 	h2dec := HTTP2Decoder{}
 
 	h2dec.h2Framer = http2.NewFramer(nil, &h2dec.Reader)
+	h2dec.h2Framer.AllowIllegalReads = true
+	h2dec.h2Framer.SetMaxReadFrameSize(1 << 20)
 	h2dec.hpackTxDec = hpack.NewDecoder(4096, nil)
 	h2dec.hpackRxDec = hpack.NewDecoder(4096, nil)
+	h2dec.hpackTxDec.SetMaxStringLength(16 << 10)
+	h2dec.hpackRxDec.SetMaxStringLength(16 << 10)
 	return &h2dec
 }
 
@@ -561,70 +574,145 @@ func HasHTTP2Magic(buf []byte) int {
 	return 0
 }
 
-func (h2dec *HTTP2Decoder) Decode(tx bool, buf []byte) (*H2Frames, error) {
-	h2dec.Reader.Reset(buf)
+// BufferedBytes includes both transport directions and HPACK table budgets.
+func (h2dec *HTTP2Decoder) BufferedBytes() int {
+	return 8192 + h2dec.frameCapacity + cap(h2dec.pending[0]) + cap(h2dec.pending[1]) + cap(h2dec.headerBlock[0]) + cap(h2dec.headerBlock[1])
+}
 
-	h2Rslt := H2Frames{}
-
-	for {
-		fr, err := h2dec.h2Framer.ReadFrame()
+func (h2dec *HTTP2Decoder) Decode(tx bool, buf []byte) (result *H2Frames, err error) {
+	if h2dec.failed {
+		return nil, errors.New("HTTP/2 compression state lost")
+	}
+	defer func() {
+		h2dec.Reader.Reset(nil)
+		h2dec.hpackTxDec.SetEmitFunc(nil)
+		h2dec.hpackRxDec.SetEmitFunc(nil)
 		if err != nil {
-			switch {
-			case errors.Is(err, io.EOF):
-			default:
-				// errors.Is(err, io.ErrUnexpectedEOF):
-				// errors.Is(err, http2.ErrFrameTooLarge):
-				// ...
-				return nil, err
-			}
+			h2dec.failed = true
+			h2dec.pending = [2][]byte{}
+			h2dec.headerBlock = [2][]byte{}
+		}
+	}()
+	i := 0
+	if !tx {
+		i = 1
+	}
+	if len(h2dec.pending[i])+len(buf) > 1<<20 {
+		return nil, errors.New("HTTP/2 pending buffer limit")
+	}
+	pending := append(h2dec.pending[i], buf...)
+	h2dec.pending[i] = nil
+	if len(pending) > 0 && bytes.HasPrefix([]byte(http2.ClientPreface), pending) {
+		h2dec.pending[i] = pending
+		return &H2Frames{}, nil
+	}
+	if bytes.HasPrefix(pending, []byte(http2.ClientPreface)) {
+		pending = pending[len(http2.ClientPreface):]
+	}
+	result = &H2Frames{}
+	for len(pending) >= 9 {
+		length := int(pending[0])<<16 | int(pending[1])<<8 | int(pending[2])
+		if length > 1<<20-9 {
+			return nil, errors.New("HTTP/2 frame size limit")
+		}
+		if len(pending) < length+9 {
 			break
 		}
-
+		h2dec.frameCapacity = max(h2dec.frameCapacity, length)
+		h2dec.Reader.Reset(pending[:length+9])
+		fr, readErr := h2dec.h2Framer.ReadFrame()
+		if readErr != nil {
+			return nil, readErr
+		}
+		pending = pending[length+9:]
+		start := &h2dec.headerStart[i]
+		if start.StreamID != 0 && (fr.Header().Type != http2.FrameContinuation || fr.Header().StreamID != start.StreamID) {
+			return nil, errors.New("HTTP/2 missing CONTINUATION")
+		}
+		var block []byte
+		blockComplete := false
 		switch fr := fr.(type) {
 		case *http2.HeadersFrame:
-			hdrFrg := fr.HeaderBlockFragment()
-
-			var hdec *hpack.Decoder
-			if tx {
-				hdec = h2dec.hpackTxDec
-			} else {
+			*start = fr.FrameHeader
+			h2dec.headerBlock[i] = append([]byte(nil), fr.HeaderBlockFragment()...)
+			if !fr.HeadersEnded() {
+				continue
+			}
+			block = h2dec.headerBlock[i]
+			blockComplete = true
+		case *http2.PushPromiseFrame:
+			// PUSH_PROMISE shares HPACK state with ordinary response headers.
+			// Decode it even though pushed requests are not exported.
+			*start = fr.FrameHeader
+			h2dec.headerBlock[i] = append([]byte(nil), fr.HeaderBlockFragment()...)
+			if !fr.HeadersEnded() {
+				continue
+			}
+			block = h2dec.headerBlock[i]
+			blockComplete = true
+		case *http2.ContinuationFrame:
+			if start.StreamID == 0 {
+				return nil, errors.New("HTTP/2 unexpected CONTINUATION")
+			}
+			if len(h2dec.headerBlock[i])+len(fr.HeaderBlockFragment()) > 64<<10 {
+				return nil, errors.New("HTTP/2 header block limit")
+			}
+			start.Length += fr.Length + 9
+			h2dec.headerBlock[i] = append(h2dec.headerBlock[i], fr.HeaderBlockFragment()...)
+			if !fr.HeadersEnded() {
+				continue
+			}
+			block = h2dec.headerBlock[i]
+			blockComplete = true
+		case *http2.DataFrame:
+			body := &H2DataFrame{FrameHeader: fr.FrameHeader}
+			if h2dec.enableH2BodyData {
+				body.buf = append([]byte(nil), fr.Data()...)
+			}
+			result.Fr = append(result.Fr, body)
+		case *http2.RSTStreamFrame:
+			result.Fr = append(result.Fr, &H2RSTStreamFrame{FrameHeader: fr.FrameHeader, ERRCode: fr.ErrCode})
+		default:
+			result.Fr = append(result.Fr, &H2OtherFrame{FrameHeader: fr.Header()})
+		}
+		if blockComplete {
+			if len(block) > 64<<10 {
+				return nil, errors.New("HTTP/2 header block limit")
+			}
+			hdec := h2dec.hpackTxDec
+			if !tx {
 				hdec = h2dec.hpackRxDec
 			}
-			headers, err := hdec.DecodeFull(hdrFrg)
-			if err != nil {
+			size := 0
+			var fields []hpack.HeaderField
+			excess := false
+			hdec.SetEmitEnabled(true)
+			hdec.SetEmitFunc(func(h hpack.HeaderField) {
+				size += len(h.Name) + len(h.Value) + 32
+				if size > 64<<10 {
+					excess = true
+					hdec.SetEmitEnabled(false)
+					return
+				}
+				fields = append(fields, h)
+			})
+			if _, err = hdec.Write(block); err != nil {
 				return nil, err
 			}
-
-			h2hdr := &H2HeaderFrame{}
-			h2hdr.FrameHeader = fr.FrameHeader
-			h2hdr.Headers = headers
-			h2Rslt.Fr = append(h2Rslt.Fr, h2hdr)
-
-		case *http2.DataFrame:
-			h2body := &H2DataFrame{
-				FrameHeader: fr.FrameHeader,
+			if err = hdec.Close(); err != nil {
+				return nil, err
 			}
-
-			if h2dec.enableH2BodyData {
-				// copy data
-				h2body.buf = fr.Data()
+			if excess {
+				return nil, errors.New("HTTP/2 decoded header limit")
 			}
-
-			fr.StreamEnded()
-			h2Rslt.Fr = append(h2Rslt.Fr, h2body)
-
-		case *http2.RSTStreamFrame:
-			h2rst := &H2RSTStreamFrame{
-				FrameHeader: fr.FrameHeader,
-				ERRCode:     fr.ErrCode,
+			start.Flags |= http2.FlagHeadersEndHeaders
+			if start.Type != http2.FramePushPromise {
+				result.Fr = append(result.Fr, &H2HeaderFrame{FrameHeader: *start, Headers: fields})
 			}
-			h2Rslt.Fr = append(h2Rslt.Fr, h2rst)
-		default:
-			h2Rslt.Fr = append(h2Rslt.Fr, &H2OtherFrame{
-				FrameHeader: fr.Header(),
-			})
+			*start = http2.FrameHeader{}
+			h2dec.headerBlock[i] = nil
 		}
 	}
-
-	return &h2Rslt, nil
+	h2dec.pending[i] = append([]byte(nil), pending...)
+	return result, nil
 }

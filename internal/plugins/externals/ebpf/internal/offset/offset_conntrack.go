@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"math"
 	"net"
-	"os"
 	goruntime "runtime"
 	"strconv"
 	"strings"
@@ -20,10 +19,11 @@ import (
 	"unsafe"
 
 	"github.com/cilium/ebpf"
+	"golang.org/x/sys/unix"
+
 	bpfutil "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
 	dkebpf "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/c"
 	dkconntrack "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/conntrack"
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -38,6 +38,9 @@ const (
 )
 
 func conntrackSeedOffsets(kernelVersion uint64) (ctNet, nsInum uint64) {
+	if goruntime.GOARCH == "386" {
+		return 4, 0
+	}
 	switch {
 	case kernelVersion >= conntrackModernKernel:
 		return 136, 168
@@ -49,6 +52,9 @@ func conntrackSeedOffsets(kernelVersion uint64) (ctNet, nsInum uint64) {
 }
 
 func conntrackSeedTupleOffsets() (origin, reply uint64) {
+	if goruntime.GOARCH == "386" {
+		return 1, 1
+	}
 	return conntrackTupleOriginSeed, conntrackTupleOriginSeed + conntrackTupleReplyDelta
 }
 
@@ -105,7 +111,7 @@ func ipv4ToConnaddr(ip net.IP) [4]uint32 {
 }
 
 func conntrackGuessRemoteTarget() (string, [4]uint32, uint16, bool) {
-	data, err := os.ReadFile("/proc/net/route")
+	data, err := bpfutil.ReadFileLimit("/proc/net/route", 128<<10)
 	if err != nil {
 		return "", [4]uint32{}, 0, false
 	}
@@ -262,11 +268,11 @@ func GuessOffsetConntrack(guessed *OffsetConntrackC) ([]bpfutil.ConstantPatch, *
 	if kernelVersion, err := bpfutil.CurrentKernelVersion(); err == nil {
 		seedCTNet, seedNSInum := conntrackSeedOffsets(kernelVersion)
 		if uint64(status.offset_ct_net) == 0 ||
-			(kernelVersion >= conntrackModernKernel && uint64(status.offset_ct_net) < seedCTNet/2) {
+			(goruntime.GOARCH != "386" && kernelVersion >= conntrackModernKernel && uint64(status.offset_ct_net) < seedCTNet/2) {
 			status.offset_ct_net = _Ctype_ulonglong(seedCTNet)
 		}
 		if uint64(status.offset_ct_ns_common_inum) == 0 ||
-			(kernelVersion >= conntrackModernKernel && uint64(status.offset_ct_ns_common_inum) < 128) {
+			(goruntime.GOARCH != "386" && kernelVersion >= conntrackModernKernel && uint64(status.offset_ct_ns_common_inum) < 128) {
 			status.offset_ct_ns_common_inum = _Ctype_ulonglong(seedNSInum)
 		}
 	}
@@ -299,7 +305,7 @@ func GuessOffsetConntrack(guessed *OffsetConntrackC) ([]bpfutil.ConstantPatch, *
 			offsetCheck.ctNetOk == 0 &&
 			offsetCheck.netnsInumOk == 0 &&
 			uint64(status.offset_ct_ns_common_inum) > seedNSCommonInum+conntrackNetnsSeedWindow {
-			status.offset_ct_net++
+			status.offset_ct_net = nextConntrackNetCandidate(uint64(status.offset_ct_net))
 			status.offset_ct_ns_common_inum = _Ctype_ulonglong(seedNSCommonInum)
 			l.Debugf(
 				"conntrack offset guess advance ct_net after netns seed window miss: round=%d next_ct_net=%d reset_ns_inum=%d",
@@ -352,7 +358,7 @@ func GuessOffsetConntrack(guessed *OffsetConntrackC) ([]bpfutil.ConstantPatch, *
 			offsetCheck.ctNetOk > MINSUCCESS &&
 			offsetCheck.netnsInumOk > MINSUCCESS {
 			replyConfirmed := offsetCheck.ctReplyTupleOk > MINSUCCESS
-			replyDerived := uint64(status.offset_ct_reply_tuple) ==
+			replyDerived := goruntime.GOARCH != "386" && uint64(status.offset_ct_reply_tuple) ==
 				uint64(status.offset_ct_origin_tuple)+conntrackTupleReplyDelta
 			if !replyConfirmed && !replyDerived {
 				continue
@@ -538,4 +544,13 @@ func newConntrackConstEditor(offset *OffsetConntrackC) []bpfutil.ConstantPatch {
 			Value: uint64(offset.offset_ct_reply_tuple),
 		},
 	}
+}
+
+func nextConntrackNetCandidate(offset uint64) uint64 {
+	if goruntime.GOARCH == "386" {
+		// Invalid pointers already advance by the native word width. Keep the
+		// same alignment when an otherwise readable seed window misses.
+		return (offset + 4) &^ uint64(3)
+	}
+	return offset + 1
 }

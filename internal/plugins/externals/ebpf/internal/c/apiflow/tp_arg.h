@@ -1,79 +1,95 @@
+/* SPDX-License-Identifier: (LGPL-2.1 OR BSD-2-Clause) */
 #ifndef __TP_ARG_H_
 #define __TP_ARG_H_
 
+#include "kernel_abi.h"
 #include <linux/types.h>
-#include <linux/socket.h>
 
+/* Syscall tracepoint slots use the kernel's native long, not BPF's long. */
 typedef struct tp_syscall_exit_args
 {
     __u64 _common;
-
-    __s32 _syscall_nr;
-    __u32 _pad0;
-
-    __s64 ret; // offset:16, size:8(signed)
+    dk_kernel_long _syscall_nr;
+    dk_kernel_long ret;
 } tp_syscall_exit_args_t;
 
 typedef struct tp_syscall_close_args
 {
     __u64 _common;
-
-    __s32 _syscall_nr;
-    __u32 _pad0;
-
-    __u64 fd; // offset:16, size:8(unsigned)
+    dk_kernel_long _syscall_nr;
+    dk_kernel_ulong fd;
 } tp_syscall_close_args_t;
 
 typedef struct tp_syscall_send_recv_msg_args
 {
-    __u64 _common; // offset:8, size:2 + 1 + 1 + 4(signed)
-
-    __s32 _sycall_nr; // offset:8, size:4(signed)
-    __u32 _pad0;      // offset:12, size:4
-
-    __u64 fd;                        // offset:16, size:8
-    struct user_msghdr *user_msghdr; // offset:24, size:8
-    __u64 flags;                     // offset:32, size:8
+    __u64 _common;
+    dk_kernel_long _syscall_nr;
+    dk_kernel_ulong fd;
+    dk_kernel_ulong user_msghdr;
+    dk_kernel_ulong flags;
 } tp_syscall_send_recv_msg_args_t;
 
-// For syscall read, write, sendto, recvfrom,
-// the addr of the last few parameters of sendto and recvfrom is usually consistent with that in tcp_sock.
 typedef struct tp_syscall_rw_args
 {
-    __u64 _common; // offset:8, size:2 + 1 + 1 + 4(signed)
-
-    __s32 _sycall_nr; // offset:8, size:4(signed)
-    __u32 _pad0;      // offset:12, size:4
-
-    __u64 fd;              // offset:16, size:8
-    void *buf;             // offset:24, size:8
-    __kernel_size_t count; // offset:32, size:8 (64bit arch)
+    __u64 _common;
+    dk_kernel_long _syscall_nr;
+    dk_kernel_ulong fd;
+    dk_kernel_ulong buf;
+    dk_kernel_ulong count;
+    dk_kernel_ulong flags;
 } tp_syscall_rw_args_t;
 
 typedef struct tp_syscall_rw_v_args
 {
-    __u64 _common; // offset:8, size:2 + 1 + 1 + 4(signed)
-
-    __s32 _sycall_nr; // offset:8, size:4(signed)
-    __u32 _pad0;      // offset:12, size:4
-
-    __u64 fd;          // offset:16, size:8
-    struct iovec *vec; // offset:24, size:8
-    __u64 vlen;        // offset:32, size:8
+    __u64 _common;
+    dk_kernel_long _syscall_nr;
+    dk_kernel_ulong fd;
+    dk_kernel_ulong vec;
+    dk_kernel_ulong vlen;
 } tp_syscall_rw_v_args_t;
 
 typedef struct tp_syscall_sendfile_args
 {
-    __u64 _common; // offset:8, size:2 + 1 + 1 + 4(signed)
-
-    __s32 _sycall_nr; // offset:8, size:4(signed)
-    __u32 _pad0;      // offset:12, size:4
-
-    __s64 out_fd; // signed
-    __s64 in_fd;
-
-    __s64 offset;
-    __s64 count;
+    __u64 _common;
+    dk_kernel_long _syscall_nr;
+    dk_kernel_long out_fd;
+    dk_kernel_long in_fd;
+    dk_kernel_ulong offset;
+    dk_kernel_ulong count;
 } tp_syscall_sendfile_args_t;
+
+struct dk_user_iovec
+{
+    dk_kernel_ulong iov_base;
+    dk_kernel_ulong iov_len;
+};
+
+struct dk_user_msghdr_prefix
+{
+    dk_kernel_ulong name;
+    dk_kernel_ulong name_length_slot;
+    dk_kernel_ulong iov;
+    dk_kernel_ulong iovlen;
+};
+
+typedef struct tp_syscall_socketcall_args
+{
+    __u64 _common;
+    dk_kernel_long _syscall_nr;
+    dk_kernel_ulong call;
+    dk_kernel_ulong args;
+} tp_syscall_socketcall_args_t;
+
+typedef struct tp_syscall_splice_args
+{
+    __u64 _common;
+    dk_kernel_long _syscall_nr;
+    dk_kernel_long in_fd;
+    dk_kernel_ulong in_offset;
+    dk_kernel_long out_fd;
+    dk_kernel_ulong out_offset;
+    dk_kernel_ulong count;
+    dk_kernel_ulong flags;
+} tp_syscall_splice_args_t;
 
 #endif

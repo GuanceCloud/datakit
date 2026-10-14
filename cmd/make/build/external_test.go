@@ -10,6 +10,23 @@ import (
 	"time"
 )
 
+func TestEBPFI386ReleaseRegistration(t *testing.T) {
+	found := false
+	for _, external := range externals {
+		if external.name == externalEBPFName {
+			found = external.osarchs["linux/386"] && external.out == "datakit-ebpf"
+		}
+	}
+	if !found {
+		t.Fatal("linux/386 must ship the eBPF collector")
+	}
+	for _, arch := range []string{"386", "amd64"} {
+		if got := ebpfKernelArg(externalEBPFName, arch); got != " DK_BPF_KERNEL_SRC_PATH='/usr/src/linux-headers-amd64'" {
+			t.Fatalf("%s headers: %s", arch, got)
+		}
+	}
+}
+
 func TestIBMIExternalBuildRegistration(t *testing.T) {
 	for _, external := range externals {
 		if external.name != "ibm_i" {

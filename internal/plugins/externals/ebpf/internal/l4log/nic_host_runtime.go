@@ -45,6 +45,7 @@ type hostPeerSharedCapture struct {
 	filter            *sharedHostPeerSocketFilter
 
 	lastTPacketStats tpacketStatsSnapshot
+	done             chan struct{}
 }
 
 type sharedFilterAttachStats struct {
@@ -245,6 +246,7 @@ func (m *netlogMonitor) syncHostPeerSharedCapture(hostNSInfo *netnsInformation) 
 			h:      h,
 			ns:     hostNSInfo.nsUID,
 			routes: map[int]*TCPConns{},
+			done:   make(chan struct{}),
 			filter: &sharedHostPeerSocketFilter{},
 		}
 		log.Infof("start host peer shared socket ns=%s routes=%d", hostNSInfo.nsUID, len(routes))
@@ -262,11 +264,14 @@ func (c *hostPeerSharedCapture) stop() {
 	if c == nil {
 		return
 	}
-	if c.filter != nil {
-		c.filter.close()
-	}
 	if c.cancel != nil {
 		c.cancel()
+	}
+	if c.done != nil {
+		<-c.done
+	}
+	if c.filter != nil {
+		c.filter.close()
 	}
 }
 
@@ -347,6 +352,9 @@ func (c *hostPeerSharedCapture) routeFor(ifindex int) *TCPConns {
 }
 
 func (c *hostPeerSharedCapture) run() {
+	if c != nil && c.done != nil {
+		defer close(c.done)
+	}
 	if c == nil || c.h == nil {
 		return
 	}

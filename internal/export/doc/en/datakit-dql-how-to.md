@@ -11,7 +11,7 @@ datakit dql
 ```
 
 <figure markdown>
-  ![](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/dk-dql-gif.gif){ width="800" }
+  ![Example of DQL Interaction Execution](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/dk-dql-gif.gif){ width="800" }
   <figcaption> Example of DQL Interaction Execution </figcaption>
 </figure>
 

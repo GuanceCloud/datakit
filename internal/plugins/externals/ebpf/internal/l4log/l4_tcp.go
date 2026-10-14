@@ -86,8 +86,9 @@ type PktChunk struct {
 
 	// rtt float64
 
-	txSeq [2]uint32
-	rxSeq [2]uint32
+	seqRangeSet [2]bool
+	txSeq       [2]uint32
+	rxSeq       [2]uint32
 
 	setFlag  [2]bool
 	TxSeqPos uint32 `json:"tx_seq_pos"`
@@ -255,26 +256,31 @@ func (chunk *PktChunk) recSeqRange(seq, ack uint32, tx bool, tcpflag TCPFlag) {
 		}
 	}
 
-	// 翻转后视为 tx 处理
-
 	if !noSeq {
-		if chunk.txSeq[0] == 0 || seq < chunk.txSeq[0] {
-			chunk.txSeq[0] = seq
+		if !chunk.seqRangeSet[0] {
+			chunk.txSeq = [2]uint32{seq, seq}
+			chunk.seqRangeSet[0] = true
+		} else {
+			if seqBefore(seq, chunk.txSeq[0]) {
+				chunk.txSeq[0] = seq
+			}
+			if seqAfter(seq, chunk.txSeq[1]) {
+				chunk.txSeq[1] = seq
+			}
 		}
 	}
-
-	if seq > chunk.txSeq[1] {
-		chunk.txSeq[1] = seq
-	}
-
-	if !noAck {
-		if chunk.rxSeq[0] == 0 || ack < chunk.rxSeq[0] {
-			chunk.rxSeq[0] = ack
+	if !noAck && tcpflag.HasFlag(TCPACK) {
+		if !chunk.seqRangeSet[1] {
+			chunk.rxSeq = [2]uint32{ack, ack}
+			chunk.seqRangeSet[1] = true
+		} else {
+			if seqBefore(ack, chunk.rxSeq[0]) {
+				chunk.rxSeq[0] = ack
+			}
+			if seqAfter(ack, chunk.rxSeq[1]) {
+				chunk.rxSeq[1] = ack
+			}
 		}
-	}
-
-	if ack > chunk.rxSeq[1] {
-		chunk.rxSeq[1] = ack
 	}
 }
 
@@ -300,42 +306,48 @@ func (c conndirection) String() string {
 }
 
 type RTT struct {
-	// 当前一次不带载荷则不计算
-	nextSeq uint32
-	ack     bool
-
-	ts     int64
-	prvRtt int64
+	nextSeq   uint32
+	ack       bool
+	pending   bool
+	ambiguous bool
+	ts        int64
+	prvRtt    int64
 }
 
 func (rtt *RTT) cal(txRx int8, seq uint32, ts int64) {
-	if rtt.ack || seq == 0 {
-		return
-	}
-
 	switch txRx {
 	case directionTX:
-		// 暂不考虑回绕，这需要记录 next seq
-		if seq >= rtt.nextSeq {
-			rtt.nextSeq = seq
-			rtt.ts = ts
+		if rtt.pending {
+			if !seqAfter(seq, rtt.nextSeq) {
+				rtt.ambiguous = true
+			}
+			if seqAfter(seq, rtt.nextSeq) {
+				rtt.nextSeq = seq
+			}
+			return
 		}
+		rtt.nextSeq, rtt.ts = seq, ts
+		rtt.pending, rtt.ack, rtt.ambiguous = true, false, false
 	case directionRX:
-		if seq == rtt.nextSeq {
-			rtt.ts = ts - rtt.ts
-			rtt.ack = true
+		if !rtt.pending || seqBefore(seq, rtt.nextSeq) {
+			return
 		}
+		rtt.pending = false
+		if rtt.ambiguous || ts < rtt.ts {
+			rtt.ack = false
+			return
+		}
+		rtt.ts = ts - rtt.ts
+		rtt.ack = true
+		rtt.prvRtt = rtt.ts
 	}
 }
 
 func (rtt *RTT) toNext() {
-	if rtt.ack {
-		rtt.prvRtt = rtt.ts
+	// A log chunk boundary must not discard an outstanding TCP sample.
+	if !rtt.pending {
+		rtt.ack = false
 	}
-
-	rtt.ack = false
-	rtt.nextSeq = 0
-	rtt.ts = 0
 }
 
 func (rtt *RTT) getRTT() int64 {
@@ -354,6 +366,7 @@ func (rtt *RTT) getRTT() int64 {
 }
 
 type TCPLog struct {
+	roleFact  bool
 	direction conndirection
 	reuseConn bool
 	rstPkt    bool
@@ -511,26 +524,28 @@ func (tcpl *TCPLog) Handle(txRx int8, cnt []byte, cntLen int64, ln *PktTCPHdr, k
 		} else if txRx == directionTX {
 			chunk.RetransmitsTx++
 			tcpl.metric.Retransmits++
-
-			// 不含 payload 的不计入重传
-			if cntLen != 0 {
-				tcpl.metric.Retransmits++
-			}
 		}
-	} else {
-		if txRx == directionRX {
-			tcpl.metric.BytesRead += int(cntLen)
-		} else if txRx == directionTX {
-			tcpl.metric.BytesWritten += int(cntLen)
-		}
+	}
+	if txRx == directionRX {
+		tcpl.metric.BytesRead += trackerRes.NewBytes
+	} else if txRx == directionTX {
+		tcpl.metric.BytesWritten += trackerRes.NewBytes
 	}
 
 	switch txRx {
 	case directionTX:
-		if ln.Flags.HasFlag(TCPSYN | TCPFIN) {
-			tcpl.rtt.cal(txRx, ln.Seq+1+uint32(cntLen), ln.TS)
-		} else {
-			tcpl.rtt.cal(txRx, ln.Seq+uint32(cntLen), ln.TS)
+		if cntLen > 0 || ln.Flags.HasFlag(TCPSYN) || ln.Flags.HasFlag(TCPFIN) {
+			end := ln.Seq + uint32(cntLen)
+			if ln.Flags.HasFlag(TCPSYN) {
+				end++
+			}
+			if ln.Flags.HasFlag(TCPFIN) {
+				end++
+			}
+			if trackerRes.Retransmit && tcpl.rtt.pending {
+				tcpl.rtt.ambiguous = true
+			}
+			tcpl.rtt.cal(txRx, end, ln.TS)
 		}
 
 		chunk.recSeqRange(ln.Seq, ln.AckSeq, true, ln.Flags)
@@ -539,7 +554,9 @@ func (tcpl *TCPLog) Handle(txRx int8, cnt []byte, cntLen int64, ln *PktTCPHdr, k
 			chunk.TxBytes += int(cntLen)
 		}
 	case directionRX:
-		tcpl.rtt.cal(txRx, ln.AckSeq, ln.TS)
+		if ln.Flags.HasFlag(TCPACK) {
+			tcpl.rtt.cal(txRx, ln.AckSeq, ln.TS)
+		}
 		chunk.recSeqRange(ln.Seq, ln.AckSeq, false, ln.Flags)
 		chunk.RXPacket++
 		if cntLen > 0 {
@@ -598,6 +615,7 @@ func (tcpl *TCPLog) Handle(txRx int8, cnt []byte, cntLen int64, ln *PktTCPHdr, k
 		if ln.Flags.HasFlag(TCPACK) {
 			tcpl.synfinTS[1] = ln.TS
 			tcpl.tcpState = TCPEstablished
+			tcpl.metric.recEstab = true
 		}
 		return
 	}

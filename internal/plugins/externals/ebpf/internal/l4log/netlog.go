@@ -331,6 +331,7 @@ func NetLog(ctx context.Context, opts ...CfgFn) {
 	select {
 	case <-monitorDone:
 	case <-time.After(netlogMonitorStopTimeout):
-		log.Warnf("netlog monitor did not stop within %s", netlogMonitorStopTimeout)
+		log.Warnf("netlog monitor still flushing after %s", netlogMonitorStopTimeout)
+		<-monitorDone
 	}
 }

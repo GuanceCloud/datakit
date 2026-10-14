@@ -1,14 +1,14 @@
 #ifndef __HTTP_STATS_H
 #define __HTTP_STATS_H
 
-#include <linux/types.h>
 #include "../netflow/conn_stats.h"
+#include <linux/types.h>
 
 enum
 {
 #define L7_BUFFER_LEFT_SHIFT 11
 
-    L7_BUFFER_SIZE = (1 << (L7_BUFFER_LEFT_SHIFT)), // 2^10
+    L7_BUFFER_SIZE = (1 << (L7_BUFFER_LEFT_SHIFT)), // 2^11
 #define L7_BUFFER_SIZE L7_BUFFER_SIZE
 
 #define IOVEC_LEFT_SHIFT 10
@@ -76,31 +76,57 @@ typedef struct sk_inf
     __u64 index;
     __u64 skptr;
     conn_inf_t conn;
+    __u64 readers;
+    __u64 writers;
+    __u32 read_base;
+    __u32 write_base;
+    __u64 read_bytes;
+    __u64 write_bytes;
 } sk_inf_t;
+
+/* Kernel socket-lock boundaries provide stream positions independently of
+ * userspace syscall completion order. Interleaved blocking I/O fails closed. */
+typedef struct socket_io_order
+{
+    __u64 sk;
+    id_generator_t identity;
+    __u64 tail;
+    __u64 gap;
+    __u32 start;
+    __u32 end;
+    __u32 direction;
+    __u32 flags;
+    __u32 depth;
+    __u32 _pad;
+} socket_io_order_t;
 
 typedef struct netdata_meta
 {
     __u64 ts;
     __u64 ts_tail;
-    __u64 tid_utid;
+    __u64 goid;
+    __u32 tid;
+    __u32 _tid_pad;
+    __u64 source_seq;
+    __u64 loss_epoch;
     __u8 comm[KERNEL_TASK_COMM_LEN];
 
     sk_inf_t sk_inf;
 
     __u32 tcp_seq;
 
-    __u16 _pad0;
+    __u16 flags;
     __u16 func_id;
 
     __s32 original_size;
     __s32 capture_size;
 } netdata_meta_t;
 
-// TODO: 考虑暂存此对象减少上报次数
 typedef struct netwrk_data
 {
     netdata_meta_t meta;
     __u8 payload[L7_BUFFER_SIZE];
+    __u64 _guard; // conservative pre-5.3 verifier bounds for the final short copy
 } net_data_t;
 
 typedef struct event_rec
@@ -108,6 +134,15 @@ typedef struct event_rec
     __u32 num;
     __u32 bytes;
 } event_rec_t;
+
+// One event per upload: the envelope shares the capture scratch instead of
+// copying a full capture into a second 8 KiB per-CPU staging map.
+typedef struct net_upload
+{
+    event_rec_t batch;
+    event_rec_t event;
+    net_data_t data;
+} net_upload_t;
 
 enum
 {
@@ -133,20 +168,38 @@ typedef struct
     __u8 payload[L7_BUFFER_SIZE];
 } net_event_t;
 
+typedef struct ssl_key
+{
+    __u64 ctx;
+    __u32 pid;
+    __u32 pad;
+} ssl_key_t;
+typedef struct ssl_binding
+{
+    __s32 read_fd;
+    __s32 write_fd;
+    __u64 skptr[2];
+    id_generator_t generation[2];
+} ssl_binding_t;
 typedef struct ssl_read_args
 {
     void *ctx;
     void *buf;
-    __s32 num;
-    __s32 _pad0;
-
-    __u32 copied_seq;
-    __u32 write_seq;
-
-    void *skt;
-
+    void *size_out;
+    __u64 num;
+    struct socket *skt;
     __u64 ts;
+    __u32 tcp_seq;
+    __u32 depth;
+    __u32 rw;
+    __u32 extended;
 } ssl_read_args_t;
+typedef struct ssl_set_fd_args
+{
+    __u64 ctx;
+    __s32 fd;
+    __u32 pad;
+} ssl_set_fd_args_t;
 
 typedef struct syscall_rw_arg
 {
@@ -161,7 +214,7 @@ typedef struct syscall_rw_arg
 typedef struct syscall_rw_v_arg
 {
     __u64 fd;
-    struct iovec *vec;
+    struct dk_user_iovec *vec;
     __u64 vlen;
     struct socket *skt;
     __u64 ts;

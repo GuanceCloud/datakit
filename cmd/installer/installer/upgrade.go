@@ -6,8 +6,12 @@
 package installer
 
 import (
+	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/GuanceCloud/cliutils/logger"
@@ -18,6 +22,7 @@ import (
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io/dataway"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/resourcelimit"
+	dkservice "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/service"
 )
 
 var l = logger.DefaultSLogger("upgrade")
@@ -27,17 +32,9 @@ func SetLog() {
 }
 
 func (args *InstallerArgs) Upgrade(mc *config.Config, svc service.Service) (err error) {
-	if args.shouldReinstallService {
-		l.Info("service updated, uninstall it...")
-
-		args.uninstallDKService(svc)
-
-		l.Infof("re-installing service datakit...")
-		if err := service.Control(svc, "install"); err != nil {
-			l.Warnf("uninstall service failed %s", err.Error()) //nolint:lll
-		}
+	if err := moveDeprecatedMainConfig(); err != nil {
+		return err
 	}
-
 	// load exists datakit.conf
 	if err := mc.LoadMainTOML(datakit.MainConfPath); err == nil {
 		// load DK_XXX env config
@@ -47,18 +44,18 @@ func (args *InstallerArgs) Upgrade(mc *config.Config, svc service.Service) (err 
 		}
 
 		mc = upgradeMainConfInstance(mc)
+		args.migrateInstallPaths(mc)
 		if err := args.injectDefInputs(mc); err != nil {
 			return err
 		}
 	} else {
-		l.Warnf("load main config: %s, ignored", err.Error())
-		return err
+		return fmt.Errorf("load main config: %w", err)
 	}
 
 	// build datakit main config
 	if err := mc.TryUpgradeCfg(datakit.MainConfPath,
 		config.DKConfBackupName(datakit.MainConfPath)); err != nil {
-		l.Fatalf("failed to init datakit main config: %s", err.Error())
+		return fmt.Errorf("upgrade datakit main config: %w", err)
 	}
 
 	for _, dir := range []string{datakit.DataDir, datakit.ConfdDir} {
@@ -66,8 +63,47 @@ func (args *InstallerArgs) Upgrade(mc *config.Config, svc service.Service) (err 
 			return err
 		}
 	}
+	// Legacy directory migration, or an earlier failed reinstall, may have
+	// removed the service while leaving a valid installation and configuration.
+	if _, err := svc.Status(); errors.Is(err, service.ErrNotInstalled) {
+		args.shouldReinstallService = true
+	} else if err != nil {
+		return fmt.Errorf("get datakit service status: %w", err)
+	}
+	if args.shouldReinstallService {
+		if err := dkservice.DefaultLifecycle().Replace(svc); err != nil {
+			return fmt.Errorf("reinstall datakit service: %w", err)
+		}
+	}
 
 	return nil
+}
+
+func (args *InstallerArgs) migrateInstallPaths(mc *config.Config) {
+	if args.LegacyInstallDir == "" {
+		return
+	}
+	rebase := func(path string) string {
+		if !filepath.IsAbs(path) {
+			return path
+		}
+		rel, err := filepath.Rel(args.LegacyInstallDir, path)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return path
+		}
+		return filepath.Join(datakit.InstallDir, rel)
+	}
+	if mc.Logging != nil {
+		mc.Logging.Log = rebase(mc.Logging.Log)
+		mc.Logging.ErrorLog = rebase(mc.Logging.ErrorLog)
+		mc.Logging.GinLog = rebase(mc.Logging.GinLog)
+	}
+	if mc.Dataway != nil && mc.Dataway.WAL != nil {
+		mc.Dataway.WAL.Path = rebase(mc.Dataway.WAL.Path)
+	}
+	if mc.Aggregator != nil {
+		mc.Aggregator.LocalConfigDir = rebase(mc.Aggregator.LocalConfigDir)
+	}
 }
 
 func upgradeDataway(c *config.Config) {

@@ -5,6 +5,8 @@
 
 package netflow
 
+import "unsafe"
+
 type _Ctype_uint = uint32
 type _Ctype_ushort = uint16
 type _Ctype_struct_connection_info = ConnectionInfoC
@@ -18,6 +20,19 @@ type ConncetionClosedInfoC struct {
 	_pad0          [4]byte
 }
 
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [168 - unsafe.Sizeof(ConncetionClosedInfoC{})]byte
+	_ [unsafe.Sizeof(ConncetionClosedInfoC{}) - 168]byte
+	_ [0 - unsafe.Offsetof(ConncetionClosedInfoC{}.conn_info)]byte
+	_ [unsafe.Offsetof(ConncetionClosedInfoC{}.conn_info) - 0]byte
+	_ [48 - unsafe.Offsetof(ConncetionClosedInfoC{}.conn_stats)]byte
+	_ [unsafe.Offsetof(ConncetionClosedInfoC{}.conn_stats) - 48]byte
+	_ [128 - unsafe.Offsetof(ConncetionClosedInfoC{}.conn_tcp_stats)]byte
+	_ [unsafe.Offsetof(ConncetionClosedInfoC{}.conn_tcp_stats) - 128]byte
+)
+
 type ConnectionInfoC struct {
 	saddr [4]uint32
 	daddr [4]uint32
@@ -27,6 +42,27 @@ type ConnectionInfoC struct {
 	netns uint32
 	meta  uint32
 }
+
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [48 - unsafe.Sizeof(ConnectionInfoC{})]byte
+	_ [unsafe.Sizeof(ConnectionInfoC{}) - 48]byte
+	_ [0 - unsafe.Offsetof(ConnectionInfoC{}.saddr)]byte
+	_ [unsafe.Offsetof(ConnectionInfoC{}.saddr) - 0]byte
+	_ [16 - unsafe.Offsetof(ConnectionInfoC{}.daddr)]byte
+	_ [unsafe.Offsetof(ConnectionInfoC{}.daddr) - 16]byte
+	_ [32 - unsafe.Offsetof(ConnectionInfoC{}.sport)]byte
+	_ [unsafe.Offsetof(ConnectionInfoC{}.sport) - 32]byte
+	_ [34 - unsafe.Offsetof(ConnectionInfoC{}.dport)]byte
+	_ [unsafe.Offsetof(ConnectionInfoC{}.dport) - 34]byte
+	_ [36 - unsafe.Offsetof(ConnectionInfoC{}.pid)]byte
+	_ [unsafe.Offsetof(ConnectionInfoC{}.pid) - 36]byte
+	_ [40 - unsafe.Offsetof(ConnectionInfoC{}.netns)]byte
+	_ [unsafe.Offsetof(ConnectionInfoC{}.netns) - 40]byte
+	_ [44 - unsafe.Offsetof(ConnectionInfoC{}.meta)]byte
+	_ [unsafe.Offsetof(ConnectionInfoC{}.meta) - 44]byte
+)
 
 type ConnectionStatsC struct {
 	sent_bytes   uint64
@@ -42,6 +78,35 @@ type ConnectionStatsC struct {
 	cmd          [16]uint8
 }
 
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [80 - unsafe.Sizeof(ConnectionStatsC{})]byte
+	_ [unsafe.Sizeof(ConnectionStatsC{}) - 80]byte
+	_ [0 - unsafe.Offsetof(ConnectionStatsC{}.sent_bytes)]byte
+	_ [unsafe.Offsetof(ConnectionStatsC{}.sent_bytes) - 0]byte
+	_ [8 - unsafe.Offsetof(ConnectionStatsC{}.recv_bytes)]byte
+	_ [unsafe.Offsetof(ConnectionStatsC{}.recv_bytes) - 8]byte
+	_ [16 - unsafe.Offsetof(ConnectionStatsC{}.sent_packets)]byte
+	_ [unsafe.Offsetof(ConnectionStatsC{}.sent_packets) - 16]byte
+	_ [24 - unsafe.Offsetof(ConnectionStatsC{}.recv_packets)]byte
+	_ [unsafe.Offsetof(ConnectionStatsC{}.recv_packets) - 24]byte
+	_ [32 - unsafe.Offsetof(ConnectionStatsC{}.timestamp)]byte
+	_ [unsafe.Offsetof(ConnectionStatsC{}.timestamp) - 32]byte
+	_ [40 - unsafe.Offsetof(ConnectionStatsC{}.flags)]byte
+	_ [unsafe.Offsetof(ConnectionStatsC{}.flags) - 40]byte
+	_ [44 - unsafe.Offsetof(ConnectionStatsC{}.nat_daddr)]byte
+	_ [unsafe.Offsetof(ConnectionStatsC{}.nat_daddr) - 44]byte
+	_ [60 - unsafe.Offsetof(ConnectionStatsC{}.nat_dport)]byte
+	_ [unsafe.Offsetof(ConnectionStatsC{}.nat_dport) - 60]byte
+	_ [62 - unsafe.Offsetof(ConnectionStatsC{}.direction)]byte
+	_ [unsafe.Offsetof(ConnectionStatsC{}.direction) - 62]byte
+	_ [63 - unsafe.Offsetof(ConnectionStatsC{}._c_pad0)]byte
+	_ [unsafe.Offsetof(ConnectionStatsC{}._c_pad0) - 63]byte
+	_ [64 - unsafe.Offsetof(ConnectionStatsC{}.cmd)]byte
+	_ [unsafe.Offsetof(ConnectionStatsC{}.cmd) - 64]byte
+)
+
 type ConnectionTCPStatsC struct {
 	state_transitions uint16
 	_pad0             [2]byte
@@ -54,3 +119,359 @@ type ConnectionTCPStatsC struct {
 	last_ack          uint32
 	time_wait         uint32
 }
+
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [36 - unsafe.Sizeof(ConnectionTCPStatsC{})]byte
+	_ [unsafe.Sizeof(ConnectionTCPStatsC{}) - 36]byte
+	_ [0 - unsafe.Offsetof(ConnectionTCPStatsC{}.state_transitions)]byte
+	_ [unsafe.Offsetof(ConnectionTCPStatsC{}.state_transitions) - 0]byte
+	_ [4 - unsafe.Offsetof(ConnectionTCPStatsC{}.retransmits)]byte
+	_ [unsafe.Offsetof(ConnectionTCPStatsC{}.retransmits) - 4]byte
+	_ [8 - unsafe.Offsetof(ConnectionTCPStatsC{}.rtt)]byte
+	_ [unsafe.Offsetof(ConnectionTCPStatsC{}.rtt) - 8]byte
+	_ [12 - unsafe.Offsetof(ConnectionTCPStatsC{}.rtt_var)]byte
+	_ [unsafe.Offsetof(ConnectionTCPStatsC{}.rtt_var) - 12]byte
+	_ [16 - unsafe.Offsetof(ConnectionTCPStatsC{}.connect_attempts)]byte
+	_ [unsafe.Offsetof(ConnectionTCPStatsC{}.connect_attempts) - 16]byte
+	_ [20 - unsafe.Offsetof(ConnectionTCPStatsC{}.connect_failures)]byte
+	_ [unsafe.Offsetof(ConnectionTCPStatsC{}.connect_failures) - 20]byte
+	_ [24 - unsafe.Offsetof(ConnectionTCPStatsC{}.close_wait)]byte
+	_ [unsafe.Offsetof(ConnectionTCPStatsC{}.close_wait) - 24]byte
+	_ [28 - unsafe.Offsetof(ConnectionTCPStatsC{}.last_ack)]byte
+	_ [unsafe.Offsetof(ConnectionTCPStatsC{}.last_ack) - 28]byte
+	_ [32 - unsafe.Offsetof(ConnectionTCPStatsC{}.time_wait)]byte
+	_ [unsafe.Offsetof(ConnectionTCPStatsC{}.time_wait) - 32]byte
+)
+
+type failedConnectC struct {
+	Start  uint64
+	End    uint64
+	Socket uint64
+	Birth  uint64
+	Conn   ConnectionInfoC
+	Errno  int32
+	Pad    uint32
+	Actor  uint32
+	_pad0  [4]byte
+}
+
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [96 - unsafe.Sizeof(failedConnectC{})]byte
+	_ [unsafe.Sizeof(failedConnectC{}) - 96]byte
+	_ [0 - unsafe.Offsetof(failedConnectC{}.Start)]byte
+	_ [unsafe.Offsetof(failedConnectC{}.Start) - 0]byte
+	_ [8 - unsafe.Offsetof(failedConnectC{}.End)]byte
+	_ [unsafe.Offsetof(failedConnectC{}.End) - 8]byte
+	_ [16 - unsafe.Offsetof(failedConnectC{}.Socket)]byte
+	_ [unsafe.Offsetof(failedConnectC{}.Socket) - 16]byte
+	_ [24 - unsafe.Offsetof(failedConnectC{}.Birth)]byte
+	_ [unsafe.Offsetof(failedConnectC{}.Birth) - 24]byte
+	_ [32 - unsafe.Offsetof(failedConnectC{}.Conn)]byte
+	_ [unsafe.Offsetof(failedConnectC{}.Conn) - 32]byte
+	_ [80 - unsafe.Offsetof(failedConnectC{}.Errno)]byte
+	_ [unsafe.Offsetof(failedConnectC{}.Errno) - 80]byte
+	_ [84 - unsafe.Offsetof(failedConnectC{}.Pad)]byte
+	_ [unsafe.Offsetof(failedConnectC{}.Pad) - 84]byte
+	_ [88 - unsafe.Offsetof(failedConnectC{}.Actor)]byte
+	_ [unsafe.Offsetof(failedConnectC{}.Actor) - 88]byte
+)
+
+type faultKey struct {
+	Socket uint64
+	Birth  uint64
+}
+
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [16 - unsafe.Sizeof(faultKey{})]byte
+	_ [unsafe.Sizeof(faultKey{}) - 16]byte
+	_ [0 - unsafe.Offsetof(faultKey{}.Socket)]byte
+	_ [unsafe.Offsetof(faultKey{}.Socket) - 0]byte
+	_ [8 - unsafe.Offsetof(faultKey{}.Birth)]byte
+	_ [unsafe.Offsetof(faultKey{}.Birth) - 8]byte
+)
+
+type flowFaults struct {
+	LastErrorAt   uint64
+	SocketErrorAt uint64
+	SampledAt     uint64
+	ACKProgressAt uint64
+	Errors        [8]uint64
+	SendErrors    uint64
+	RecvErrors    uint64
+	LastError     int32
+	SocketError   int32
+	Flags         uint32
+	SndUna        uint32
+	UnackedBytes  uint32
+	UnsentBytes   uint32
+	UnreadBytes   uint32
+	SendWindow    uint32
+}
+
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [144 - unsafe.Sizeof(flowFaults{})]byte
+	_ [unsafe.Sizeof(flowFaults{}) - 144]byte
+	_ [0 - unsafe.Offsetof(flowFaults{}.LastErrorAt)]byte
+	_ [unsafe.Offsetof(flowFaults{}.LastErrorAt) - 0]byte
+	_ [8 - unsafe.Offsetof(flowFaults{}.SocketErrorAt)]byte
+	_ [unsafe.Offsetof(flowFaults{}.SocketErrorAt) - 8]byte
+	_ [16 - unsafe.Offsetof(flowFaults{}.SampledAt)]byte
+	_ [unsafe.Offsetof(flowFaults{}.SampledAt) - 16]byte
+	_ [24 - unsafe.Offsetof(flowFaults{}.ACKProgressAt)]byte
+	_ [unsafe.Offsetof(flowFaults{}.ACKProgressAt) - 24]byte
+	_ [32 - unsafe.Offsetof(flowFaults{}.Errors)]byte
+	_ [unsafe.Offsetof(flowFaults{}.Errors) - 32]byte
+	_ [96 - unsafe.Offsetof(flowFaults{}.SendErrors)]byte
+	_ [unsafe.Offsetof(flowFaults{}.SendErrors) - 96]byte
+	_ [104 - unsafe.Offsetof(flowFaults{}.RecvErrors)]byte
+	_ [unsafe.Offsetof(flowFaults{}.RecvErrors) - 104]byte
+	_ [112 - unsafe.Offsetof(flowFaults{}.LastError)]byte
+	_ [unsafe.Offsetof(flowFaults{}.LastError) - 112]byte
+	_ [116 - unsafe.Offsetof(flowFaults{}.SocketError)]byte
+	_ [unsafe.Offsetof(flowFaults{}.SocketError) - 116]byte
+	_ [120 - unsafe.Offsetof(flowFaults{}.Flags)]byte
+	_ [unsafe.Offsetof(flowFaults{}.Flags) - 120]byte
+	_ [124 - unsafe.Offsetof(flowFaults{}.SndUna)]byte
+	_ [unsafe.Offsetof(flowFaults{}.SndUna) - 124]byte
+	_ [128 - unsafe.Offsetof(flowFaults{}.UnackedBytes)]byte
+	_ [unsafe.Offsetof(flowFaults{}.UnackedBytes) - 128]byte
+	_ [132 - unsafe.Offsetof(flowFaults{}.UnsentBytes)]byte
+	_ [unsafe.Offsetof(flowFaults{}.UnsentBytes) - 132]byte
+	_ [136 - unsafe.Offsetof(flowFaults{}.UnreadBytes)]byte
+	_ [unsafe.Offsetof(flowFaults{}.UnreadBytes) - 136]byte
+	_ [140 - unsafe.Offsetof(flowFaults{}.SendWindow)]byte
+	_ [unsafe.Offsetof(flowFaults{}.SendWindow) - 140]byte
+)
+
+type flowKey struct {
+	Socket uint64
+	Birth  uint64
+	Epoch  uint64
+	Conn   ConnectionInfoC
+}
+
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [72 - unsafe.Sizeof(flowKey{})]byte
+	_ [unsafe.Sizeof(flowKey{}) - 72]byte
+	_ [0 - unsafe.Offsetof(flowKey{}.Socket)]byte
+	_ [unsafe.Offsetof(flowKey{}.Socket) - 0]byte
+	_ [8 - unsafe.Offsetof(flowKey{}.Birth)]byte
+	_ [unsafe.Offsetof(flowKey{}.Birth) - 8]byte
+	_ [16 - unsafe.Offsetof(flowKey{}.Epoch)]byte
+	_ [unsafe.Offsetof(flowKey{}.Epoch) - 16]byte
+	_ [24 - unsafe.Offsetof(flowKey{}.Conn)]byte
+	_ [unsafe.Offsetof(flowKey{}.Conn) - 24]byte
+)
+
+type flowSnapshot struct {
+	Version     uint64
+	Writers     uint64
+	Stats       ConnectionStatsC
+	TCP         ConnectionTCPStatsC
+	Lifecycle   uint32
+	LastError   int32
+	SendErrors  uint32
+	RecvErrors  uint32
+	LastActor   uint32
+	AppClose    uint64
+	Destroy     uint64
+	Diagnostics flowTCPDiagnostics
+	Faults      flowFaults
+}
+
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [392 - unsafe.Sizeof(flowSnapshot{})]byte
+	_ [unsafe.Sizeof(flowSnapshot{}) - 392]byte
+	_ [0 - unsafe.Offsetof(flowSnapshot{}.Version)]byte
+	_ [unsafe.Offsetof(flowSnapshot{}.Version) - 0]byte
+	_ [8 - unsafe.Offsetof(flowSnapshot{}.Writers)]byte
+	_ [unsafe.Offsetof(flowSnapshot{}.Writers) - 8]byte
+	_ [16 - unsafe.Offsetof(flowSnapshot{}.Stats)]byte
+	_ [unsafe.Offsetof(flowSnapshot{}.Stats) - 16]byte
+	_ [96 - unsafe.Offsetof(flowSnapshot{}.TCP)]byte
+	_ [unsafe.Offsetof(flowSnapshot{}.TCP) - 96]byte
+	_ [132 - unsafe.Offsetof(flowSnapshot{}.Lifecycle)]byte
+	_ [unsafe.Offsetof(flowSnapshot{}.Lifecycle) - 132]byte
+	_ [136 - unsafe.Offsetof(flowSnapshot{}.LastError)]byte
+	_ [unsafe.Offsetof(flowSnapshot{}.LastError) - 136]byte
+	_ [140 - unsafe.Offsetof(flowSnapshot{}.SendErrors)]byte
+	_ [unsafe.Offsetof(flowSnapshot{}.SendErrors) - 140]byte
+	_ [144 - unsafe.Offsetof(flowSnapshot{}.RecvErrors)]byte
+	_ [unsafe.Offsetof(flowSnapshot{}.RecvErrors) - 144]byte
+	_ [148 - unsafe.Offsetof(flowSnapshot{}.LastActor)]byte
+	_ [unsafe.Offsetof(flowSnapshot{}.LastActor) - 148]byte
+	_ [152 - unsafe.Offsetof(flowSnapshot{}.AppClose)]byte
+	_ [unsafe.Offsetof(flowSnapshot{}.AppClose) - 152]byte
+	_ [160 - unsafe.Offsetof(flowSnapshot{}.Destroy)]byte
+	_ [unsafe.Offsetof(flowSnapshot{}.Destroy) - 160]byte
+	_ [168 - unsafe.Offsetof(flowSnapshot{}.Diagnostics)]byte
+	_ [unsafe.Offsetof(flowSnapshot{}.Diagnostics) - 168]byte
+	_ [248 - unsafe.Offsetof(flowSnapshot{}.Faults)]byte
+	_ [unsafe.Offsetof(flowSnapshot{}.Faults) - 248]byte
+)
+
+type flowTCPDiagnostics struct {
+	Established      uint64
+	StateChanged     uint64
+	CloseWaitStart   uint64
+	CloseWaitEnd     uint64
+	LastRTO          uint64
+	LastProbe0       uint64
+	LastReset        uint64
+	State            uint32
+	RTOFires         uint32
+	Probe0Calls      uint32
+	ActiveResetCalls uint32
+	ReceivedResets   uint32
+	_pad0            [4]byte
+}
+
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [80 - unsafe.Sizeof(flowTCPDiagnostics{})]byte
+	_ [unsafe.Sizeof(flowTCPDiagnostics{}) - 80]byte
+	_ [0 - unsafe.Offsetof(flowTCPDiagnostics{}.Established)]byte
+	_ [unsafe.Offsetof(flowTCPDiagnostics{}.Established) - 0]byte
+	_ [8 - unsafe.Offsetof(flowTCPDiagnostics{}.StateChanged)]byte
+	_ [unsafe.Offsetof(flowTCPDiagnostics{}.StateChanged) - 8]byte
+	_ [16 - unsafe.Offsetof(flowTCPDiagnostics{}.CloseWaitStart)]byte
+	_ [unsafe.Offsetof(flowTCPDiagnostics{}.CloseWaitStart) - 16]byte
+	_ [24 - unsafe.Offsetof(flowTCPDiagnostics{}.CloseWaitEnd)]byte
+	_ [unsafe.Offsetof(flowTCPDiagnostics{}.CloseWaitEnd) - 24]byte
+	_ [32 - unsafe.Offsetof(flowTCPDiagnostics{}.LastRTO)]byte
+	_ [unsafe.Offsetof(flowTCPDiagnostics{}.LastRTO) - 32]byte
+	_ [40 - unsafe.Offsetof(flowTCPDiagnostics{}.LastProbe0)]byte
+	_ [unsafe.Offsetof(flowTCPDiagnostics{}.LastProbe0) - 40]byte
+	_ [48 - unsafe.Offsetof(flowTCPDiagnostics{}.LastReset)]byte
+	_ [unsafe.Offsetof(flowTCPDiagnostics{}.LastReset) - 48]byte
+	_ [56 - unsafe.Offsetof(flowTCPDiagnostics{}.State)]byte
+	_ [unsafe.Offsetof(flowTCPDiagnostics{}.State) - 56]byte
+	_ [60 - unsafe.Offsetof(flowTCPDiagnostics{}.RTOFires)]byte
+	_ [unsafe.Offsetof(flowTCPDiagnostics{}.RTOFires) - 60]byte
+	_ [64 - unsafe.Offsetof(flowTCPDiagnostics{}.Probe0Calls)]byte
+	_ [unsafe.Offsetof(flowTCPDiagnostics{}.Probe0Calls) - 64]byte
+	_ [68 - unsafe.Offsetof(flowTCPDiagnostics{}.ActiveResetCalls)]byte
+	_ [unsafe.Offsetof(flowTCPDiagnostics{}.ActiveResetCalls) - 68]byte
+	_ [72 - unsafe.Offsetof(flowTCPDiagnostics{}.ReceivedResets)]byte
+	_ [unsafe.Offsetof(flowTCPDiagnostics{}.ReceivedResets) - 72]byte
+)
+
+type kernelFlowSnapshot struct {
+	Version     uint64
+	Writers     uint64
+	Stats       ConnectionStatsC
+	TCP         ConnectionTCPStatsC
+	Lifecycle   uint32
+	LastError   int32
+	SendErrors  uint32
+	RecvErrors  uint32
+	LastActor   uint32
+	AppClose    uint64
+	Destroy     uint64
+	Diagnostics flowTCPDiagnostics
+}
+
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [248 - unsafe.Sizeof(kernelFlowSnapshot{})]byte
+	_ [unsafe.Sizeof(kernelFlowSnapshot{}) - 248]byte
+	_ [0 - unsafe.Offsetof(kernelFlowSnapshot{}.Version)]byte
+	_ [unsafe.Offsetof(kernelFlowSnapshot{}.Version) - 0]byte
+	_ [8 - unsafe.Offsetof(kernelFlowSnapshot{}.Writers)]byte
+	_ [unsafe.Offsetof(kernelFlowSnapshot{}.Writers) - 8]byte
+	_ [16 - unsafe.Offsetof(kernelFlowSnapshot{}.Stats)]byte
+	_ [unsafe.Offsetof(kernelFlowSnapshot{}.Stats) - 16]byte
+	_ [96 - unsafe.Offsetof(kernelFlowSnapshot{}.TCP)]byte
+	_ [unsafe.Offsetof(kernelFlowSnapshot{}.TCP) - 96]byte
+	_ [132 - unsafe.Offsetof(kernelFlowSnapshot{}.Lifecycle)]byte
+	_ [unsafe.Offsetof(kernelFlowSnapshot{}.Lifecycle) - 132]byte
+	_ [136 - unsafe.Offsetof(kernelFlowSnapshot{}.LastError)]byte
+	_ [unsafe.Offsetof(kernelFlowSnapshot{}.LastError) - 136]byte
+	_ [140 - unsafe.Offsetof(kernelFlowSnapshot{}.SendErrors)]byte
+	_ [unsafe.Offsetof(kernelFlowSnapshot{}.SendErrors) - 140]byte
+	_ [144 - unsafe.Offsetof(kernelFlowSnapshot{}.RecvErrors)]byte
+	_ [unsafe.Offsetof(kernelFlowSnapshot{}.RecvErrors) - 144]byte
+	_ [148 - unsafe.Offsetof(kernelFlowSnapshot{}.LastActor)]byte
+	_ [unsafe.Offsetof(kernelFlowSnapshot{}.LastActor) - 148]byte
+	_ [152 - unsafe.Offsetof(kernelFlowSnapshot{}.AppClose)]byte
+	_ [unsafe.Offsetof(kernelFlowSnapshot{}.AppClose) - 152]byte
+	_ [160 - unsafe.Offsetof(kernelFlowSnapshot{}.Destroy)]byte
+	_ [unsafe.Offsetof(kernelFlowSnapshot{}.Destroy) - 160]byte
+	_ [168 - unsafe.Offsetof(kernelFlowSnapshot{}.Diagnostics)]byte
+	_ [unsafe.Offsetof(kernelFlowSnapshot{}.Diagnostics) - 168]byte
+)
+
+type listenerStats struct {
+	Version          uint64
+	Writers          uint64
+	SYNRequests      uint64
+	QueueFullSamples uint64
+	LastSeen         uint64
+	AcceptQueue      uint32
+	AcceptQueueLimit uint32
+	QueueAvailable   uint32
+	_pad0            [4]byte
+}
+
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [56 - unsafe.Sizeof(listenerStats{})]byte
+	_ [unsafe.Sizeof(listenerStats{}) - 56]byte
+	_ [0 - unsafe.Offsetof(listenerStats{}.Version)]byte
+	_ [unsafe.Offsetof(listenerStats{}.Version) - 0]byte
+	_ [8 - unsafe.Offsetof(listenerStats{}.Writers)]byte
+	_ [unsafe.Offsetof(listenerStats{}.Writers) - 8]byte
+	_ [16 - unsafe.Offsetof(listenerStats{}.SYNRequests)]byte
+	_ [unsafe.Offsetof(listenerStats{}.SYNRequests) - 16]byte
+	_ [24 - unsafe.Offsetof(listenerStats{}.QueueFullSamples)]byte
+	_ [unsafe.Offsetof(listenerStats{}.QueueFullSamples) - 24]byte
+	_ [32 - unsafe.Offsetof(listenerStats{}.LastSeen)]byte
+	_ [unsafe.Offsetof(listenerStats{}.LastSeen) - 32]byte
+	_ [40 - unsafe.Offsetof(listenerStats{}.AcceptQueue)]byte
+	_ [unsafe.Offsetof(listenerStats{}.AcceptQueue) - 40]byte
+	_ [44 - unsafe.Offsetof(listenerStats{}.AcceptQueueLimit)]byte
+	_ [unsafe.Offsetof(listenerStats{}.AcceptQueueLimit) - 44]byte
+	_ [48 - unsafe.Offsetof(listenerStats{}.QueueAvailable)]byte
+	_ [unsafe.Offsetof(listenerStats{}.QueueAvailable) - 48]byte
+)
+
+type socketIdentity struct {
+	Birth          uint64
+	Conn           ConnectionInfoC
+	Direction      uint32
+	PacketsInBase  uint32
+	PacketsOutBase uint32
+	_pad0          [4]byte
+}
+
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [72 - unsafe.Sizeof(socketIdentity{})]byte
+	_ [unsafe.Sizeof(socketIdentity{}) - 72]byte
+	_ [0 - unsafe.Offsetof(socketIdentity{}.Birth)]byte
+	_ [unsafe.Offsetof(socketIdentity{}.Birth) - 0]byte
+	_ [8 - unsafe.Offsetof(socketIdentity{}.Conn)]byte
+	_ [unsafe.Offsetof(socketIdentity{}.Conn) - 8]byte
+	_ [56 - unsafe.Offsetof(socketIdentity{}.Direction)]byte
+	_ [unsafe.Offsetof(socketIdentity{}.Direction) - 56]byte
+	_ [60 - unsafe.Offsetof(socketIdentity{}.PacketsInBase)]byte
+	_ [unsafe.Offsetof(socketIdentity{}.PacketsInBase) - 60]byte
+	_ [64 - unsafe.Offsetof(socketIdentity{}.PacketsOutBase)]byte
+	_ [unsafe.Offsetof(socketIdentity{}.PacketsOutBase) - 64]byte
+)

@@ -263,7 +263,7 @@ func runAppWithError() {
 程序运行一段时间后，即可在<<<custom_key.brand_name>>>看到类似如下 trace 数据：
 
 <figure markdown>
-  ![](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/golang-ddtrace-example.png){ width="800"}
+  ![Golang 程序 trace 数据展示](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/golang-ddtrace-example.png){ width="800"}
   <figcaption>Golang 程序 trace 数据展示</figcaption>
 </figure>
 

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
+
 	"github.com/shirou/gopsutil/process"
 )
 
@@ -30,7 +32,7 @@ func isRuning(fp string) bool {
 	var name string
 	var p *process.Process
 
-	cont, err := os.ReadFile(filepath.Clean(fp))
+	cont, err := bpfutil.ReadFileLimit(filepath.Clean(fp), 64)
 	// pid file does not exist
 	if err != nil {
 		return false

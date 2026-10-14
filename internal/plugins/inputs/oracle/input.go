@@ -93,6 +93,11 @@ type asmConfig struct {
 	Interval datakit.Duration `toml:"interval"`
 }
 
+type dataGuardConfig struct {
+	Enable   bool             `toml:"enabled"`
+	Interval datakit.Duration `toml:"interval"`
+}
+
 type Input struct {
 	Host                string           `toml:"host"`
 	Port                int              `toml:"port"`
@@ -117,6 +122,7 @@ type Input struct {
 	Process    *processConfig    `toml:"process"`
 	System     *systemConfig     `toml:"system"`
 	ASM        *asmConfig        `toml:"asm"`
+	DataGuard  *dataGuardConfig  `toml:"dataguard"`
 
 	// DBM configuration
 	Dbm *dbmConfig `toml:"dbm"`
@@ -461,13 +467,18 @@ func (ipt *Input) Init() error {
 
 	// Try until init OK.
 	for {
-		if err := ipt.setupDB(); err != nil {
+		if ipt.pause.Load() {
+			l.Debug("not leader, database initialization skipped")
+		} else if err := ipt.setupDB(); err != nil {
 			ipt.FeedCoByErr(err)
 			l.Warnf("init config error: %s", err.Error())
 			ipt.feeder.FeedLastError(err.Error(),
 				metrics.WithLastErrorInput(inputName),
 				metrics.WithLastErrorCategory(point.Metric),
 			)
+
+			// Report initialization failures, but not waiting for election.
+			ipt.FeedUpMetric()
 		} else {
 			break
 		}
@@ -481,9 +492,6 @@ func (ipt *Input) Init() error {
 
 		case <-tick.C:
 		}
-
-		// on init failing, we still upload up metric to show that the oracle input not working.
-		ipt.FeedUpMetric()
 	}
 
 	return nil
@@ -619,6 +627,12 @@ func (ipt *Input) runLowFrequencyCollectors() {
 	if ipt.ASM != nil && ipt.ASM.Enable {
 		ipt.collectorsGroup.Go(func(ctx context.Context) error {
 			ipt.runASMDiskgroupCollector()
+			return nil
+		})
+	}
+	if ipt.DataGuard != nil && ipt.DataGuard.Enable {
+		ipt.collectorsGroup.Go(func(ctx context.Context) error {
+			ipt.runDataGuardCollector()
 			return nil
 		})
 	}
@@ -1040,6 +1054,9 @@ func defaultInput() *Input {
 		ASM: &asmConfig{
 			Enable:   true,
 			Interval: datakit.Duration{Duration: 600 * time.Second},
+		},
+		DataGuard: &dataGuardConfig{
+			Interval: datakit.Duration{Duration: 10 * time.Second},
 		},
 		Object: oracleObject{
 			Enable:   true,

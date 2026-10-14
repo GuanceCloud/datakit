@@ -9,6 +9,7 @@ package election
 type ElectionCfg struct {
 	Enable             bool     `toml:"enable"`
 	NodeWhitelist      []string `toml:"node_whitelist"`
+	NodeLabelSelector  string   `toml:"node_label_selector"`
 	EnableNamespaceTag bool     `toml:"enable_namespace_tag"`
 	OperatorURL        string   `toml:"operator_url"`
 

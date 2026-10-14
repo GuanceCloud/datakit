@@ -153,12 +153,13 @@ func encodeProjectedJITPoints(
 }
 
 type projectedJITEncoder struct {
-	preparedError      error
-	preparedErrorIndex int
-	records            []pljit.FlatPointRecord
-	entries            []pljit.FlatPointEntry
-	buffer             []byte
-	batch              pljit.Batch
+	preparedError       error
+	preparedErrorIndex  int
+	preparedHasDeferred bool
+	records             []pljit.FlatPointRecord
+	entries             []pljit.FlatPointEntry
+	buffer              []byte
+	batch               pljit.Batch
 }
 
 // Keep reuse local to the adapter and bounded after unusually large batches.
@@ -168,6 +169,7 @@ var projectedJITEncoders = sync.Pool{New: func() any { return new(projectedJITEn
 func releaseProjectedJITEncoder(encoder *projectedJITEncoder) {
 	encoder.batch.ResetForReuse()
 	encoder.preparedError = nil
+	encoder.preparedHasDeferred = false
 	if cap(encoder.buffer) > 1<<20 || cap(encoder.records) > jitChunkMaxRecords || cap(encoder.entries) > 65_536 {
 		return
 	}
@@ -191,6 +193,7 @@ func (encoder *projectedJITEncoder) prepareChunk(
 	encoder.records = encoder.records[:0]
 	encoder.entries = encoder.entries[:0]
 	encoder.preparedError = nil
+	encoder.preparedHasDeferred = false
 	limit := min(len(indexes)-start, jitChunkMaxRecords)
 	if cap(encoder.records) < limit {
 		encoder.records = make([]pljit.FlatPointRecord, 0, limit)
@@ -226,6 +229,8 @@ func (encoder *projectedJITEncoder) prepareChunk(
 					if err != nil && recordError == nil {
 						recordError = fmt.Errorf("encode projected JIT field %q: %w", kv.Key, err)
 					}
+				} else {
+					encoder.preparedHasDeferred = true
 				}
 				encoder.entries = append(encoder.entries, pljit.FlatPointEntry{Key: kv.Key, Value: value, IsTag: kv.IsTag})
 			}
@@ -273,12 +278,15 @@ func (encoder *projectedJITEncoder) encodePrepared(count int, projection pljit.I
 	if encoder.preparedError != nil && encoder.preparedErrorIndex < count {
 		return nil, encoder.preparedError
 	}
-	for _, record := range encoder.records {
-		for index := range record.Entries {
-			if field, deferred := record.Entries[index].Value.(*point.Field); deferred {
-				record.Entries[index].Value = jitPointAnyValue(field)
+	if encoder.preparedHasDeferred {
+		for _, record := range encoder.records {
+			for index := range record.Entries {
+				if field, deferred := record.Entries[index].Value.(*point.Field); deferred {
+					record.Entries[index].Value = jitPointAnyValue(field)
+				}
 			}
 		}
+		encoder.preparedHasDeferred = false
 	}
 	encoded, err := pljit.EncodeProjectedPointRecordsInto(encoder.buffer[:0], encoder.records, projection)
 	if err == nil {
@@ -497,10 +505,22 @@ func applyJITOperations(category point.Category, target *point.Point, operations
 		subCategory point.Category
 		subpoint    *point.Point
 	}
-	prepared := make([]preparedMutation, len(operations))
+	var local [8]preparedMutation
+	var prepared []preparedMutation
+	prepare := func() {
+		if prepared != nil {
+			return
+		}
+		if len(operations) <= len(local) {
+			prepared = local[:len(operations)]
+		} else {
+			prepared = make([]preparedMutation, len(operations))
+		}
+	}
 	for index, operation := range operations {
 		switch operation.Kind {
 		case pljit.MutationSetField:
+			prepare()
 			value, ok, err := jitFieldValue(operation.Value)
 			if err != nil {
 				return nil, false, fmt.Errorf("convert JIT field %q: %w", operation.Key, err)
@@ -511,6 +531,7 @@ func applyJITOperations(category point.Category, target *point.Point, operations
 				return nil, false, fmt.Errorf("JIT point category changed from %q to %q", category.String(), operation.String)
 			}
 		case pljit.MutationAddSubpoint:
+			prepare()
 			if operation.Point == nil {
 				return nil, false, fmt.Errorf("JIT add-subpoint mutation has no point")
 			}
@@ -725,7 +746,7 @@ func applyJITStatic(
 			}
 		}
 	}
-	dropped := false
+	dropped := recordIndex < len(batch.Dropped) && batch.Dropped[recordIndex]
 	if category == point.Logging && option != nil {
 		status, _ := target.Get("status").(string)
 		for _, ignored := range option.IgnoreStatus {

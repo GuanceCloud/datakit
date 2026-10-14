@@ -61,6 +61,7 @@ require (
 	github.com/ory/dockertest/v3 v3.9.1
 	github.com/oschwald/geoip2-golang v1.9.0 // indirect
 	github.com/pkg/sftp v1.11.0
+	github.com/prometheus-community/pro-bing v0.8.0
 	github.com/prometheus-operator/prometheus-operator/pkg/client v0.51.2
 	github.com/prometheus/client_golang v1.16.0
 	github.com/prometheus/client_model v0.4.0
@@ -472,3 +473,5 @@ replace (
 )
 
 replace google.golang.org/grpc => google.golang.org/grpc v1.51.0
+
+replace github.com/cilium/ebpf => github.com/GuanceCloud/ebpf v0.11.0-dk.1

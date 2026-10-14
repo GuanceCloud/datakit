@@ -45,6 +45,7 @@
 - 资源按各自 HasSynced 供数；依赖 Node 容量的 Pod 采集还要检查 Node 的同步状态。未同步时跳过，不发起 API LIST/GET 回退。已有变更 handler 在初次同步完成后处理通知，避免丢掉初始 LIST 期间创建的资源。
 - `cacheFeeder` 的提交准入与失效使用同一个锁；已准入 IO 无法撤回，因此旧任期退出时等待其完成后才启动新任期。不能持有准入锁执行 IO，否则背压会阻止及时处理 Pause。
 - Kubernetes Event WATCH 和非 node-local 的 Annotation Prometheus worker 也属于当前任期；本地 Annotation worker 属于 node-local 缓存。Prometheus manager 由所属缓存的 context 控制生命周期，不再维护独立启停状态。采集周期、measurement 和 Feed 来源/选举参数保持兼容。
+- Kubernetes Event 使用任期内独立的 LIST/WATCH 循环；启动和接任 Leader 时以此前 10 秒为补采起点，按最后发生时间过滤 LIST，允许跨任期重复。时间依次取 Series.LastObservedTime、LastTimestamp、EventTime、CreationTimestamp；起点在当前任期的分页和恢复 LIST 中保持固定，正常 WATCH 不过滤时间。DataKit 日志记录补采窗口、符合窗口的事件数及跳过数。410、连续短连接空流和长期无提交进展会触发恢复 LIST；切换空窗超过 10 秒可能漏采，已删除的事件和被覆盖的中间版本无法通过 LIST 恢复。仅在完整快照或单个事件处理成功后推进 WATCH RV；RV 视为不透明字符串。UID/RV 缓存有固定容量，淘汰后的不确定事件允许重复提交以减少漏采。Feed 失败重建 point 后重试，不复用已交给 IO 的 point。诊断复用 metrics 和限速日志，不能将仅输出 stdout 时的普通 bug report 描述为包含完整 RV 快照。
 - informer 专用指标仅保留 `kubernetes_informer_starts_total`（启动次数，不重复统计共享 Pod informer）和 `kubernetes_informer_unsynced`（当前作用域尚未完成首次同步的 informer 数，失效后归零）。完整名称前缀为 `datakit_input_container_`；只带 `scope` 一个标签，值限定为 `node-local` / `cluster`，每进程最多 4 条序列。API 请求复用 `datakit_kubernetes_apiserver_requests_total`，不另设请求计数或同步耗时分位数。首次同步指标不代表 WATCH 连接健康。
 
 ## 日志发现调度

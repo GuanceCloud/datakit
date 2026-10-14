@@ -7,15 +7,7 @@ package netflow
 
 import (
 	"fmt"
-	"os"
-	"strconv"
-	"strings"
-	"sync"
-	"time"
 	"unsafe"
-
-	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/ntp"
-	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
 )
 
 type ConnectionInfo struct {
@@ -136,8 +128,8 @@ func ConnDirection2Str(direction uint8) string {
 	case ConnDirectionOutgoing:
 		return DirectionOutgoing
 	default:
-		// kprobe__tcp_close in netflow.c does not judge the in/out traffic,
-		// If the connection only triggers this function, the direction value is 0.
+		// Preserve the existing external fallback. Local diagnostics retain
+		// unknown roles until connect, accept or packet evidence resolves them.
 		return DirectionOutgoing
 	}
 }
@@ -178,6 +170,7 @@ func ConnIPv6Type(addr [4]uint32) string {
 }
 
 type ConnFullStats struct {
+	Extra    *networkSummary `json:"-"`
 	Stats    ConnectionStats
 	TCPStats ConnectionTCPStats
 
@@ -187,235 +180,20 @@ type ConnFullStats struct {
 	// RttAvgNs         float64
 }
 
-type ConnStatsRecord struct {
-	sync.Mutex
-	closedConns     map[ConnectionInfo]ConnFullStats
-	closedConnInfo  map[ConnectionInfo]ConnectionInfo
-	lastActiveConns map[ConnectionInfo]ConnFullStats
-	lastActiveInfo  map[ConnectionInfo]ConnectionInfo
-	closedConnLimit int
-
-	lastTS time.Time // UTC
+func observedTCPEstablishment(_ ConnectionStats, tcp ConnectionTCPStats) int64 {
+	// Fast Open can return application bytes while still in SYN_SENT/SYN_RECV.
+	// Live socket sampling supplies the state for connections predating attach.
+	if tcp.StateTransitions&(1<<TCP_ESTABLISHED) != 0 {
+		return 1
+	}
+	return 0
 }
 
-const (
-	closedConnCacheLimitEnv     = "DK_EBPF_NETFLOW_CLOSED_CONN_CACHE_LIMIT"
-	defaultClosedConnCacheLimit = 65536
-	maxClosedConnCacheLimit     = 1_000_000
-)
-
-func newConnStatsRecord() *ConnStatsRecord {
-	return &ConnStatsRecord{
-		closedConns:     make(map[ConnectionInfo]ConnFullStats),
-		closedConnInfo:  make(map[ConnectionInfo]ConnectionInfo),
-		lastActiveConns: make(map[ConnectionInfo]ConnFullStats),
-		lastActiveInfo:  make(map[ConnectionInfo]ConnectionInfo),
-		closedConnLimit: netflowClosedConnCacheLimit(),
-		lastTS:          ntp.Now(),
+func establishmentDelta(previous ConnFullStats, stats ConnectionStats, tcp ConnectionTCPStats) int64 {
+	if observedTCPEstablishment(previous.Stats, previous.TCPStats) == 0 {
+		return observedTCPEstablishment(stats, tcp)
 	}
-}
-
-func netflowClosedConnCacheLimit() int {
-	raw := strings.TrimSpace(os.Getenv(closedConnCacheLimitEnv))
-	if raw == "" {
-		return defaultClosedConnCacheLimit
-	}
-	limit, err := strconv.Atoi(raw)
-	if err != nil || limit <= 0 {
-		l.Warnf("invalid %s=%q, use default %d", closedConnCacheLimitEnv, raw, defaultClosedConnCacheLimit)
-		return defaultClosedConnCacheLimit
-	}
-	if limit > maxClosedConnCacheLimit {
-		return maxClosedConnCacheLimit
-	}
-	return limit
-}
-
-func (c *ConnStatsRecord) clearClosedConnsCache() {
-	c.closedConns = make(map[ConnectionInfo]ConnFullStats)
-	c.closedConnInfo = make(map[ConnectionInfo]ConnectionInfo)
-}
-
-func (c *ConnStatsRecord) pruneLastActiveNotSeen(seen map[ConnectionInfo]struct{}) int {
-	if len(c.lastActiveConns) == 0 {
-		return 0
-	}
-
-	before := len(c.lastActiveConns)
-	removed := 0
-	for key := range c.lastActiveConns {
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		if _, ok := c.closedConns[key]; ok {
-			continue
-		}
-		delete(c.lastActiveConns, key)
-		delete(c.lastActiveInfo, key)
-		removed++
-	}
-
-	if removed > 0 && len(c.lastActiveConns)*100 < before*75 {
-		c.shrinkLastActive()
-	}
-	return removed
-}
-
-func (c *ConnStatsRecord) lastActiveLen() int {
-	return len(c.lastActiveConns)
-}
-
-func (c *ConnStatsRecord) shrinkLastActive() {
-	nextConns := make(map[ConnectionInfo]ConnFullStats, len(c.lastActiveConns))
-	for key, val := range c.lastActiveConns {
-		nextConns[key] = val
-	}
-	c.lastActiveConns = nextConns
-
-	nextInfo := make(map[ConnectionInfo]ConnectionInfo, len(c.lastActiveInfo))
-	for key, val := range c.lastActiveInfo {
-		nextInfo[key] = val
-	}
-	c.lastActiveInfo = nextInfo
-}
-
-func connStatsCacheKey(conn ConnectionInfo) ConnectionInfo {
-	conn.NATDaddr = [4]uint32{}
-	conn.NATDport = 0
-	conn.ProcessName = ""
-	conn.ServiceName = ""
-	return conn
-}
-
-func mergeConnDisplayInfo(base, update ConnectionInfo) ConnectionInfo {
-	info := update
-	if info.ProcessName == "" {
-		info.ProcessName = base.ProcessName
-	}
-	if info.ServiceName == "" {
-		info.ServiceName = base.ServiceName
-	}
-	if (info.NATDaddr[0] | info.NATDaddr[1] | info.NATDaddr[2] | info.NATDaddr[3]) == 0 {
-		info.NATDaddr = base.NATDaddr
-	}
-	if info.NATDport == 0 {
-		info.NATDport = base.NATDport
-	}
-	return info
-}
-
-func (c *ConnStatsRecord) updateClosedUseEvent(closedEvents *ConncetionClosedInfo) {
-	if c == nil || closedEvents == nil {
-		return
-	}
-	key := connStatsCacheKey(closedEvents.Info)
-	_, knownClosed := c.closedConns[key]
-	_, knownActive := c.lastActiveConns[key]
-	if !knownClosed && !knownActive && c.closedConnLimit > 0 && len(c.closedConns) >= c.closedConnLimit {
-		exporter.IncBPFEventDrop(componentID, "conn_closed_cache", "limit")
-		return
-	}
-	if connLastActive, ok := c.lastActiveConns[key]; ok {
-		// Connections that were not closed during the last collection cycle.
-		if ConnProtocolIsTCP(closedEvents.Info.Meta) {
-			connLastActive.TotalEstablished = 0
-			connLastActive.TotalClosed = 1
-			connLastActive = StatsTCPOp("-", connLastActive, closedEvents.Stats, closedEvents.TCPStats)
-		} else {
-			connLastActive = StatsOp("-", connLastActive, closedEvents.Stats)
-		}
-		c.closedConnInfo[key] = mergeConnDisplayInfo(c.lastActiveInfo[key], closedEvents.Info)
-		c.deleteLastActive(closedEvents.Info)
-		// Save to closedConns.
-
-		c.closedConns[key] = connLastActive
-	} else if connClosed, ok := c.closedConns[key]; ok {
-		// A connection that has been closed, has been recorded.
-
-		if ConnProtocolIsTCP(closedEvents.Info.Meta) {
-			connClosed.TotalClosed += 1
-			connClosed.TotalEstablished += 1
-			connClosed = StatsTCPOp("+", connClosed, closedEvents.Stats, closedEvents.TCPStats)
-		} else {
-			connClosed = StatsOp("+", connClosed, closedEvents.Stats)
-		}
-		c.closedConnInfo[key] = mergeConnDisplayInfo(c.closedConnInfo[key], closedEvents.Info)
-		c.closedConns[key] = connClosed
-	} else {
-		// Connections established and closed during the current cycle, the first record.
-		connF := ConnFullStats{
-			Stats:    closedEvents.Stats,
-			TCPStats: closedEvents.TCPStats,
-		}
-		if ConnProtocolIsTCP((closedEvents.Info.Meta)) {
-			connF.TotalClosed = 1
-			connF.TotalEstablished = 1
-		}
-		c.closedConnInfo[key] = closedEvents.Info
-		c.closedConns[key] = connF
-	}
-}
-
-func (c *ConnStatsRecord) updateLastActive(activeConnInfo ConnectionInfo, activeConnFullStats ConnFullStats) {
-	activeConnFullStats.TotalEstablished = 0
-	activeConnFullStats.TotalClosed = 0
-	key := connStatsCacheKey(activeConnInfo)
-	c.lastActiveConns[key] = activeConnFullStats
-	c.lastActiveInfo[key] = activeConnInfo
-}
-
-func (c *ConnStatsRecord) readLastActive(conninfo ConnectionInfo) (ConnFullStats, bool) {
-	v, ok := c.lastActiveConns[connStatsCacheKey(conninfo)]
-	return v, ok
-}
-
-func (c *ConnStatsRecord) deleteLastActive(conninfo ConnectionInfo) {
-	key := connStatsCacheKey(conninfo)
-	delete(c.lastActiveConns, key)
-	delete(c.lastActiveInfo, key)
-}
-
-// Return the merged result (closed and unclosed in the previous cycle);
-// Calling this method will update/delete the elements of Map: lastActiveConns, closedConns in record.
-func (c *ConnStatsRecord) mergeWithClosedLastActive(connInfo ConnectionInfo, connFullStats ConnFullStats) ConnFullStats {
-	key := connStatsCacheKey(connInfo)
-	if v, ok := c.closedConns[key]; ok {
-		// closed
-		if ConnProtocolIsTCP(connInfo.Meta) {
-			v = StatsTCPOp("+", v, connFullStats.Stats, connFullStats.TCPStats)
-			v.TotalEstablished += 1
-		} else {
-			v = StatsOp("+", v, connFullStats.Stats)
-		}
-
-		c.updateLastActive(connInfo, connFullStats) // Copy current active to lastActiveConns.
-
-		// Remove the information that the current connection is closed after the connection is established in the current cycle.
-		delete(c.closedConns, key)
-		delete(c.closedConnInfo, key)
-
-		return v
-	} else if v, ok := c.readLastActive(connInfo); ok {
-		// last active
-		if ConnProtocolIsTCP(connInfo.Meta) {
-			v = StatsTCPOp("-", v, connFullStats.Stats, connFullStats.TCPStats)
-			v.TotalEstablished = 0
-		} else {
-			v = StatsOp("-", v, connFullStats.Stats)
-		}
-		c.updateLastActive(connInfo, connFullStats)
-		return v
-	} else {
-		if ConnProtocolIsTCP(connInfo.Meta) {
-			// Connections established before ebpf-net started cannot record TCP_ESTABLISHED.
-			// Do not judge whether the connection is established according to TCP_ESTABLISHED,
-			// connections that exist in bpfmap_conn_stats are considered unclosed connections
-			// if connFullStats.TcpStats.State_transitions>>TCP_ESTABLISHED == 1 .
-			connFullStats.TotalEstablished = 1
-		}
-		c.updateLastActive(connInfo, connFullStats)
-		return connFullStats
-	}
+	return 0
 }
 
 // StatsOp fullConn = connStats op("+", "-", ...) fullConn.
@@ -427,18 +205,10 @@ func StatsOp(op string, fullConn ConnFullStats, connStats ConnectionStats) ConnF
 		fullConn.Stats.SentPackets += connStats.SentPackets
 		fullConn.Stats.RecvPackets += connStats.RecvPackets
 	case "-":
-		if connStats.SentBytes >= fullConn.Stats.SentBytes && connStats.RecvBytes >= fullConn.Stats.RecvBytes &&
-			connStats.SentPackets >= fullConn.Stats.SentPackets && connStats.RecvPackets >= fullConn.Stats.RecvPackets {
-			fullConn.Stats.SentBytes = connStats.SentBytes - fullConn.Stats.SentBytes
-			fullConn.Stats.RecvBytes = connStats.RecvBytes - fullConn.Stats.RecvBytes
-			fullConn.Stats.SentPackets = connStats.SentPackets - fullConn.Stats.SentPackets
-			fullConn.Stats.RecvPackets = connStats.RecvPackets - fullConn.Stats.RecvPackets
-		} else {
-			fullConn.Stats.SentBytes = 0
-			fullConn.Stats.RecvBytes = 0
-			fullConn.Stats.SentPackets = 0
-			fullConn.Stats.RecvPackets = 0
-		}
+		fullConn.Stats.SentBytes = counterDelta(connStats.SentBytes, fullConn.Stats.SentBytes)
+		fullConn.Stats.RecvBytes = counterDelta(connStats.RecvBytes, fullConn.Stats.RecvBytes)
+		fullConn.Stats.SentPackets = counterDelta(connStats.SentPackets, fullConn.Stats.SentPackets)
+		fullConn.Stats.RecvPackets = counterDelta(connStats.RecvPackets, fullConn.Stats.RecvPackets)
 	}
 	fullConn.Stats.Direction = connStats.Direction
 	fullConn.Stats.Flags = connStats.Flags

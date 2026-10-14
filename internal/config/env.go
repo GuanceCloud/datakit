@@ -620,6 +620,10 @@ func (c *Config) loadRemoteJobEnvs() {
 }
 
 func (c *Config) loadElectionEnvs() {
+	if v := datakit.GetEnv("ENV_ELECTION_NODE_LABEL_SELECTOR"); v != "" {
+		c.Election.NodeLabelSelector = v
+	}
+
 	if v := datakit.GetEnv("ENV_ELECTION_OPERATOR_URL"); v != "" {
 		c.Election.OperatorURL = v
 	}

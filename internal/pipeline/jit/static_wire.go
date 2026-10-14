@@ -21,6 +21,7 @@ const (
 	staticBatchHeaderSize         = 56
 	staticBatchHasErrors          = 1
 	staticRecordCommitPrefixError = 1
+	staticRecordDropped           = 2
 )
 
 func decodeStaticBatch(input []byte, schema StaticOutputSchema) (Batch, error) {
@@ -110,9 +111,24 @@ func decodeStaticBatchInto(input []byte, schema StaticOutputSchema, scratch *Bat
 		if err != nil {
 			return Batch{}, fmt.Errorf("decode static record %d flags: %w", recordIndex, err)
 		}
-		if recordFlags&^uint16(staticRecordCommitPrefixError) != 0 ||
+		allowedFlags := uint16(staticRecordCommitPrefixError)
+		if schema.ErrorDropState {
+			allowedFlags |= staticRecordDropped
+		}
+		if recordFlags&^allowedFlags != 0 ||
+			(recordFlags&staticRecordDropped != 0 && recordFlags&staticRecordCommitPrefixError == 0) ||
 			(recordFlags != 0 && status != TerminalError) {
 			return Batch{}, fmt.Errorf("static record %d has invalid flags %d", recordIndex, recordFlags)
+		}
+		if recordFlags&staticRecordDropped != 0 {
+			if len(batch.Static.Dropped) == 0 {
+				if cap(batch.Static.Dropped) < int(recordCount) {
+					batch.Static.Dropped = make([]bool, recordCount)
+				} else {
+					batch.Static.Dropped = batch.Static.Dropped[:recordCount]
+				}
+			}
+			batch.Static.Dropped[recordIndex] = true
 		}
 		batch.Records[recordIndex].Status = status
 		batch.Records[recordIndex].CommitPrefixError = recordFlags&staticRecordCommitPrefixError != 0

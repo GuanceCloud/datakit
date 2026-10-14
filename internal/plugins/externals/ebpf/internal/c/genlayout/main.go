@@ -46,6 +46,11 @@ type goField struct {
 	Type string
 }
 
+type fieldAssertion struct {
+	Name   string
+	Offset int
+}
+
 func main() {
 	target := flag.String("target", "netflow", "layout target")
 	out := flag.String("out", "", "output file")
@@ -99,6 +104,9 @@ func generateOffset(out string) error {
 		"offset_sk_dport",
 		"offset_tcp_sk_srtt_us",
 		"offset_tcp_sk_mdev_us",
+		"offset_tcp_segs_in",
+		"offset_tcp_segs_out",
+		"offset_inet_cork_fl",
 		"offset_flowi4_saddr",
 		"offset_flowi4_daddr",
 		"offset_flowi4_sport",
@@ -149,6 +157,8 @@ func generateOffset(out string) error {
 		"meta",
 		"rtt",
 		"rtt_var",
+		"segs_in",
+		"segs_out",
 		"_pad",
 	)...)
 
@@ -267,6 +277,7 @@ func generateProcwatch(out string) error {
 				{CName: "nxt_pid", GoName: "nxt_pid", GoType: "int32"},
 				{CName: "__pad", GoName: "__pad", GoType: "int32"},
 				{CName: "comm", GoName: "comm", GoType: "[16]uint8"},
+				{CName: "timestamp", GoName: "timestamp", GoType: "uint64"},
 			},
 		},
 		{
@@ -285,6 +296,9 @@ func generateProcwatch(out string) error {
 			Fields: []fieldSpec{
 				{CName: "offset_go_runtime_g_goid", GoName: "offset_go_runtime_g_goid", GoType: "uint64"},
 				{CName: "go_use_register", GoName: "go_use_register", GoType: "uint64"},
+				{CName: "exec_epoch", GoName: "exec_epoch", GoType: "uint64"},
+				{CName: "offset_go_runtime_g_m", GoName: "offset_go_runtime_g_m", GoType: "uint64"},
+				{CName: "offset_go_runtime_m_curg", GoName: "offset_go_runtime_m_curg", GoType: "uint64"},
 			},
 		},
 	}
@@ -346,6 +360,12 @@ func generateL7Flow(out string) error {
 				{CName: "index", GoName: "index", GoType: "uint64"},
 				{CName: "skptr", GoName: "skptr", GoType: "uint64"},
 				{CName: "conn", GoName: "conn", GoType: "ConnectionInfoC"},
+				{CName: "readers", GoName: "readers", GoType: "uint64"},
+				{CName: "writers", GoName: "writers", GoType: "uint64"},
+				{CName: "read_base", GoName: "read_base", GoType: "uint32"},
+				{CName: "write_base", GoName: "write_base", GoType: "uint32"},
+				{CName: "read_bytes", GoName: "read_bytes", GoType: "uint64"},
+				{CName: "write_bytes", GoName: "write_bytes", GoType: "uint64"},
 			},
 		},
 		{
@@ -354,11 +374,14 @@ func generateL7Flow(out string) error {
 			Fields: []fieldSpec{
 				{CName: "ts", GoName: "ts", GoType: "uint64"},
 				{CName: "ts_tail", GoName: "ts_tail", GoType: "uint64"},
-				{CName: "tid_utid", GoName: "tid_utid", GoType: "uint64"},
+				{CName: "goid", GoName: "goid", GoType: "uint64"},
+				{CName: "tid", GoName: "tid", GoType: "uint32"},
+				{CName: "source_seq", GoName: "source_seq", GoType: "uint64"},
+				{CName: "loss_epoch", GoName: "loss_epoch", GoType: "uint64"},
 				{CName: "comm", GoName: "comm", GoType: "[16]uint8"},
 				{CName: "sk_inf", GoName: "sk_inf", GoType: "cSkInf"},
 				{CName: "tcp_seq", GoName: "tcp_seq", GoType: "uint32"},
-				{CName: "_pad0", GoName: "_pad0", GoType: "uint16"},
+				{CName: "flags", GoName: "flags", GoType: "uint16"},
 				{CName: "func_id", GoName: "func_id", GoType: "uint16"},
 				{CName: "original_size", GoName: "original_size", GoType: "int32"},
 				{CName: "capture_size", GoName: "capture_size", GoType: "int32"},
@@ -505,7 +528,90 @@ func generateNetflow(out string) error {
 				{CName: "conn_tcp_stats", GoName: "conn_tcp_stats", GoType: "ConnectionTCPStatsC"},
 			},
 		},
+		{CName: "socket_identity", GoName: "socketIdentity", Fields: []fieldSpec{
+			{CName: "birth", GoName: "Birth", GoType: "uint64"},
+			{CName: "conn", GoName: "Conn", GoType: "ConnectionInfoC"},
+			{CName: "direction", GoName: "Direction", GoType: "uint32"},
+			{CName: "packets_in_base", GoName: "PacketsInBase", GoType: "uint32"},
+			{CName: "packets_out_base", GoName: "PacketsOutBase", GoType: "uint32"},
+		}},
+		{CName: "flow_key", GoName: "flowKey", Fields: []fieldSpec{
+			{CName: "socket", GoName: "Socket", GoType: "uint64"},
+			{CName: "birth", GoName: "Birth", GoType: "uint64"},
+			{CName: "epoch", GoName: "Epoch", GoType: "uint64"},
+			{CName: "conn", GoName: "Conn", GoType: "ConnectionInfoC"},
+		}},
+		{CName: "flow_tcp_diagnostics", GoName: "flowTCPDiagnostics", Fields: []fieldSpec{
+			{CName: "established", GoName: "Established", GoType: "uint64"},
+			{CName: "state_changed", GoName: "StateChanged", GoType: "uint64"},
+			{CName: "close_wait_start", GoName: "CloseWaitStart", GoType: "uint64"},
+			{CName: "close_wait_end", GoName: "CloseWaitEnd", GoType: "uint64"},
+			{CName: "last_rto", GoName: "LastRTO", GoType: "uint64"},
+			{CName: "last_probe0", GoName: "LastProbe0", GoType: "uint64"},
+			{CName: "last_reset", GoName: "LastReset", GoType: "uint64"},
+			{CName: "state", GoName: "State", GoType: "uint32"},
+			{CName: "rto_fires", GoName: "RTOFires", GoType: "uint32"},
+			{CName: "probe0_calls", GoName: "Probe0Calls", GoType: "uint32"},
+			{CName: "active_reset_calls", GoName: "ActiveResetCalls", GoType: "uint32"},
+			{CName: "received_resets", GoName: "ReceivedResets", GoType: "uint32"},
+		}},
+		{CName: "flow_faults", GoName: "flowFaults", Fields: []fieldSpec{
+			{CName: "last_error_at", GoName: "LastErrorAt", GoType: "uint64"},
+			{CName: "socket_error_at", GoName: "SocketErrorAt", GoType: "uint64"},
+			{CName: "sampled_at", GoName: "SampledAt", GoType: "uint64"},
+			{CName: "ack_progress_at", GoName: "ACKProgressAt", GoType: "uint64"},
+			{CName: "errors", GoName: "Errors", GoType: "[8]uint64"},
+			{CName: "send_errors", GoName: "SendErrors", GoType: "uint64"},
+			{CName: "recv_errors", GoName: "RecvErrors", GoType: "uint64"},
+			{CName: "last_error", GoName: "LastError", GoType: "int32"},
+			{CName: "socket_error", GoName: "SocketError", GoType: "int32"},
+			{CName: "flags", GoName: "Flags", GoType: "uint32"},
+			{CName: "snd_una", GoName: "SndUna", GoType: "uint32"},
+			{CName: "unacked_bytes", GoName: "UnackedBytes", GoType: "uint32"},
+			{CName: "unsent_bytes", GoName: "UnsentBytes", GoType: "uint32"},
+			{CName: "unread_bytes", GoName: "UnreadBytes", GoType: "uint32"},
+			{CName: "send_window", GoName: "SendWindow", GoType: "uint32"},
+		}},
+		{CName: "connect_failure", GoName: "failedConnectC", Fields: []fieldSpec{
+			{CName: "start", GoName: "Start", GoType: "uint64"},
+			{CName: "end", GoName: "End", GoType: "uint64"},
+			{CName: "sk", GoName: "Socket", GoType: "uint64"},
+			{CName: "birth", GoName: "Birth", GoType: "uint64"},
+			{CName: "conn", GoName: "Conn", GoType: "ConnectionInfoC"},
+			{CName: "error", GoName: "Errno", GoType: "int32"},
+			{CName: "pad", GoName: "Pad", GoType: "uint32"},
+			{CName: "actor", GoName: "Actor", GoType: "uint32"},
+		}},
+		{CName: "listener_stats", GoName: "listenerStats", Fields: []fieldSpec{
+			{CName: "version", GoName: "Version", GoType: "uint64"},
+			{CName: "writers", GoName: "Writers", GoType: "uint64"},
+			{CName: "syn_requests", GoName: "SYNRequests", GoType: "uint64"},
+			{CName: "queue_full_samples", GoName: "QueueFullSamples", GoType: "uint64"},
+			{CName: "last_seen", GoName: "LastSeen", GoType: "uint64"},
+			{CName: "accept_queue", GoName: "AcceptQueue", GoType: "uint32"},
+			{CName: "accept_queue_limit", GoName: "AcceptQueueLimit", GoType: "uint32"},
+			{CName: "queue_available", GoName: "QueueAvailable", GoType: "uint32"},
+		}},
+		{CName: "flow_observation", GoName: "flowSnapshot", Fields: []fieldSpec{
+			{CName: "version", GoName: "Version", GoType: "uint64"},
+			{CName: "writers", GoName: "Writers", GoType: "uint64"},
+			{CName: "stats", GoName: "Stats", GoType: "ConnectionStatsC"},
+			{CName: "tcp", GoName: "TCP", GoType: "ConnectionTCPStatsC"},
+			{CName: "lifecycle", GoName: "Lifecycle", GoType: "uint32"},
+			{CName: "last_error", GoName: "LastError", GoType: "int32"},
+			{CName: "send_errors", GoName: "SendErrors", GoType: "uint32"},
+			{CName: "recv_errors", GoName: "RecvErrors", GoType: "uint32"},
+			{CName: "last_actor", GoName: "LastActor", GoType: "uint32"},
+			{CName: "app_close", GoName: "AppClose", GoType: "uint64"},
+			{CName: "destroy", GoName: "Destroy", GoType: "uint64"},
+			{CName: "diagnostics", GoName: "Diagnostics", GoType: "flowTCPDiagnostics"},
+			{CName: "faults", GoName: "Faults", GoType: "flowFaults"},
+		}},
 	}
+
+	observation := specs[len(specs)-1]
+	specs = append(specs, structSpec{CName: "flow_snapshot", GoName: "kernelFlowSnapshot", Fields: observation.Fields[:len(observation.Fields)-1]},
+		structSpec{CName: "fault_key", GoName: "faultKey", Fields: []fieldSpec{{CName: "socket", GoName: "Socket", GoType: "uint64"}, {CName: "birth", GoName: "Birth", GoType: "uint64"}}})
 
 	header := filepath.Join(root, "internal/plugins/externals/ebpf/internal/c/netflow/conn_stats.h")
 	layouts, err := readCLayouts(header, specs)
@@ -669,10 +775,11 @@ func parseLayoutOutput(out []byte) (map[string]structLayout, error) {
 
 func renderLayouts(packageName, goBuild, plusBuild, aliases string, layouts map[string]structLayout, specs []structSpec) ([]byte, error) {
 	type renderedStruct struct {
-		Name   string
-		Size   int
-		Align  int
-		Fields []goField
+		Name       string
+		Size       int
+		Align      int
+		Fields     []goField
+		Assertions []fieldAssertion
 	}
 
 	rendered := make([]renderedStruct, 0, len(specs))
@@ -686,11 +793,20 @@ func renderLayouts(packageName, goBuild, plusBuild, aliases string, layouts map[
 		if err != nil {
 			return nil, err
 		}
+		assertions := make([]fieldAssertion, 0, len(spec.Fields))
+		for _, field := range spec.Fields {
+			name := field.GoName
+			if name == "_pad0" {
+				name = "_c_pad0"
+			}
+			assertions = append(assertions, fieldAssertion{Name: name, Offset: layout.Fields[field.CName].Offset})
+		}
 		rendered = append(rendered, renderedStruct{
-			Name:   spec.GoName,
-			Size:   layout.Size,
-			Align:  layout.Align,
-			Fields: fields,
+			Name:       spec.GoName,
+			Size:       layout.Size,
+			Align:      layout.Align,
+			Fields:     fields,
+			Assertions: assertions,
 		})
 	}
 
@@ -705,6 +821,8 @@ func renderLayouts(packageName, goBuild, plusBuild, aliases string, layouts map[
 
 package {{.PackageName}}
 
+import "unsafe"
+
 {{.Aliases}}
 {{range .Structs}}
 type {{.Name}} struct {
@@ -712,6 +830,18 @@ type {{.Name}} struct {
 	{{.Name}} {{.Type}}
 {{- end}}
 }
+
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [{{.Size}} - unsafe.Sizeof({{.Name}}{})]byte
+	_ [unsafe.Sizeof({{.Name}}{}) - {{.Size}}]byte
+{{- $struct := .Name}}
+{{- range .Assertions}}
+	_ [{{.Offset}} - unsafe.Offsetof({{$struct}}{}.{{.Name}})]byte
+	_ [unsafe.Offsetof({{$struct}}{}.{{.Name}}) - {{.Offset}}]byte
+{{- end}}
+)
 
 {{end -}}
 `

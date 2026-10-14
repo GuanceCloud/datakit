@@ -21,11 +21,13 @@ import (
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/afpacket"
 	"github.com/google/gopacket/layers"
+	"golang.org/x/sys/unix"
+
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/ntp"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/netflow"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/pkg/cli"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/pkg/spanid"
-	"golang.org/x/sys/unix"
 )
 
 func isPacketReadTimeout(err error) bool {
@@ -454,7 +456,7 @@ type TCPConns struct {
 	tagsMu sync.RWMutex
 	tags   map[string]string
 
-	started int64 // -1 stop, 0 wait init, 1 started
+	started atomic.Int64 // -1 stop, 0 wait init, 1 started
 
 	ctrID string
 	nsUID string
@@ -464,12 +466,14 @@ type TCPConns struct {
 
 	lastTPacketStats tpacketStatsSnapshot
 
-	directionUnknownLastLog    int64
-	directionUnknownSuppressed uint64
+	directionUnknownLastLog    atomic.Int64
+	directionUnknownSuppressed atomic.Uint64
 	connLimit                  int
 
-	stop     chan struct{}
-	stopOnce sync.Once
+	stop           chan struct{}
+	stopOnce       sync.Once
+	packetsStopped bool
+	feed           func(string, point.Category, []*point.Point) error
 
 	runtime   *filterRuntime
 	blacklist ast.Stmts
@@ -600,6 +604,9 @@ func (conns *TCPConns) signalStop() {
 	}
 
 	conns.stopOnce.Do(func() {
+		conns.conns.Lock()
+		conns.packetsStopped = true
+		conns.conns.Unlock()
 		if conns.stop != nil {
 			close(conns.stop)
 		}
@@ -638,11 +645,6 @@ func (conns *TCPConns) getVal(k *PMeta, ts int64, syncFlagOnly bool) (*PValue, *
 
 	v := &PValue{
 		sMACEQ: conns.trustLocal,
-		tcpInfo: TCPLog{
-			metric: TCPMetrics{
-				recEstab: true,
-			},
-		},
 	}
 	if id, ok := genID128(); ok {
 		// set conn innter traceid
@@ -730,6 +732,10 @@ func (conns *TCPConns) update(txRx int8, k *PMeta, ln *PktTCPHdr, pktLen,
 
 	conns.conns.Lock()
 	defer conns.conns.Unlock()
+	if conns.packetsStopped {
+		exporter.IncBPFEventDrop("l4log", "packet", "capture_stopped")
+		return
+	}
 
 	// get conn stautus
 
@@ -786,6 +792,22 @@ func (conns *TCPConns) update(txRx int8, k *PMeta, ln *PktTCPHdr, pktLen,
 		}
 	}
 
+	if synOnly {
+		if txRx == directionRX {
+			pktVal.tcpInfo.direction = directionIncoming
+		} else if txRx == directionTX {
+			pktVal.tcpInfo.direction = directionOutgoing
+		}
+		pktVal.tcpInfo.roleFact = true
+	} else if !pktVal.tcpInfo.roleFact {
+		if role, ok := netflow.ResolveSocketDirection(k.SrcIP, k.DstIP, uint32(k.SrcPort), uint32(k.DstPort), conns.nsUID, ln.TS); ok {
+			if role == netflow.DirectionIncoming {
+				pktVal.tcpInfo.direction = directionIncoming
+			} else {
+				pktVal.tcpInfo.direction = directionOutgoing
+			}
+		}
+	}
 	switch pktVal.tcpInfo.direction {
 	case directionIncoming:
 	case directionOutgoing:
@@ -1107,7 +1129,7 @@ func (conns *TCPConns) CapturePacket(ctx context.Context, name, mac, netns strin
 		return
 	}
 
-	if !atomic.CompareAndSwapInt64(&conns.started, 0, 1) {
+	if !conns.started.CompareAndSwap(0, 1) {
 		// or maybe started == -1
 		log.Warnf("already started (name: %s ,iface: %s)", name, mac)
 		return
@@ -1135,7 +1157,7 @@ func (conns *TCPConns) CapturePacket(ctx context.Context, name, mac, netns strin
 			}
 		case <-ctx.Done():
 			h.Close()
-			if old := atomic.SwapInt64(&conns.started, -1); old == 1 {
+			if old := conns.started.Swap(-1); old == 1 {
 				conns.signalStop()
 			}
 			return
@@ -1271,17 +1293,17 @@ func (conns *TCPConns) logPacketDirectionUnknown() {
 	}
 
 	now := time.Now().UnixNano()
-	last := atomic.LoadInt64(&conns.directionUnknownLastLog)
+	last := conns.directionUnknownLastLog.Load()
 	if last != 0 && now-last < int64(time.Minute) {
-		atomic.AddUint64(&conns.directionUnknownSuppressed, 1)
+		conns.directionUnknownSuppressed.Add(1)
 		return
 	}
-	if !atomic.CompareAndSwapInt64(&conns.directionUnknownLastLog, last, now) {
-		atomic.AddUint64(&conns.directionUnknownSuppressed, 1)
+	if !conns.directionUnknownLastLog.CompareAndSwap(last, now) {
+		conns.directionUnknownSuppressed.Add(1)
 		return
 	}
 
-	suppressed := atomic.SwapUint64(&conns.directionUnknownSuppressed, 0)
+	suppressed := conns.directionUnknownSuppressed.Swap(0)
 	if suppressed > 0 {
 		log.Warnf("iface %s, name %s, packet direction unknown (suppressed %d similar packets)",
 			conns.nsUID, conns.ifaceNameMAC, suppressed)
@@ -1315,7 +1337,39 @@ func logPacketReadError(name, mac, netns string, err error, lastLog *int64, supp
 	log.Errorf("read packet failed name=%s mac=%s ns=%s err=%v", name, mac, netns, err)
 }
 
+// The gather worker owns aggregation; every exit submits its final window.
+func (conns *TCPConns) flushAggregates() {
+	if enabledNetMetric {
+		for _, item := range []struct {
+			name string
+			pts  []*point.Point
+		}{
+			{"bpf-netlog/netflow", conns.agg.ToPoint(conns.runtimeTags(), k8sNetInfo)},
+			{"bpf-netlog/httpflow", conns.aggHTTP.ToPoint(conns.runtimeTags(), k8sNetInfo)},
+		} {
+			if len(item.pts) > 0 {
+				feed := conns.feed
+				if feed == nil {
+					feed = exporter.FeedPoint
+				}
+				if err := feed(item.name, point.Network, item.pts); err != nil {
+					log.Errorf("final %s flush failed: %v", item.name, err)
+				}
+			}
+		}
+	}
+	conns.agg.Clean()
+	conns.aggHTTP.Clean()
+}
+
 func (conns *TCPConns) Gather(ctx context.Context, nicIPList []string) {
+	stateMetrics := exporter.NewStateMetrics()
+	defer stateMetrics.Close()
+	defer func() {
+		conns.signalStop()
+		conns._ForceGather(nicIPList)
+		conns.flushAggregates()
+	}()
 	aggTicker := time.NewTicker(time.Second * 60)
 	defer aggTicker.Stop()
 
@@ -1331,20 +1385,21 @@ func (conns *TCPConns) Gather(ctx context.Context, nicIPList []string) {
 			log.Infof("close raw socket %s %s %s",
 				conns.ifaceNameMAC[0], conns.ifaceNameMAC[1], conns.nsUID)
 
-			// 强制清理所有数据进行上报
-			conns._ForceGather(nicIPList)
-
 			return
 		case <-ticker.C:
-			exporter.ObserveCacheEntries("l4log", "conn_pool", conns.conns.pool.entries())
-			exporter.ObserveCacheEntries("l4log", "two_msl_pool", conns.conns.twoMSLPool.entries())
-			exporter.ObserveCacheEntries("l4log", "blacklist_cache", conns.blacklistCacheLen())
+			conns.conns.Lock()
+			stateMetrics.Cache("l4log", "conn_pool", conns.conns.pool.entries())
+			stateMetrics.Cache("l4log", "two_msl_pool", conns.conns.twoMSLPool.entries())
+			conns.conns.Unlock()
+			stateMetrics.Cache("l4log", "blacklist_cache", conns.blacklistCacheLen())
 			conns._Gather(nicIPList)
+			stateMetrics.Aggregate("l4log_netflow", conns.agg.Len())
+			stateMetrics.Aggregate("l4log_httpflow", conns.aggHTTP.Len())
 
 		case <-aggTicker.C:
 			// netflow data (cat: Network)
 			if enabledNetMetric {
-				exporter.ObserveAggEntries("l4log_netflow", conns.agg.Len())
+				stateMetrics.Aggregate("l4log_netflow", conns.agg.Len())
 				flushStart := time.Now()
 				pts := conns.agg.ToPoint(conns.runtimeTags(), k8sNetInfo)
 				if len(pts) > 0 {
@@ -1361,12 +1416,12 @@ func (conns *TCPConns) Gather(ctx context.Context, nicIPList []string) {
 			}
 
 			conns.agg.Clean()
-			exporter.ObserveAggEntries("l4log_netflow", 0)
+			stateMetrics.Aggregate("l4log_netflow", 0)
 
 		case <-aggHTTPTicker.C:
 			// httpflow
 			if enabledNetMetric {
-				exporter.ObserveAggEntries("l4log_httpflow", conns.aggHTTP.Len())
+				stateMetrics.Aggregate("l4log_httpflow", conns.aggHTTP.Len())
 				flushStart := time.Now()
 				pts := conns.aggHTTP.ToPoint(conns.runtimeTags(), k8sNetInfo)
 				if len(pts) > 0 {
@@ -1382,7 +1437,7 @@ func (conns *TCPConns) Gather(ctx context.Context, nicIPList []string) {
 				}
 			}
 			conns.aggHTTP.Clean()
-			exporter.ObserveAggEntries("l4log_httpflow", 0)
+			stateMetrics.Aggregate("l4log_httpflow", 0)
 
 		case <-ctx.Done():
 			return

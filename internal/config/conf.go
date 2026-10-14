@@ -20,6 +20,7 @@ import (
 	bstoml "github.com/BurntSushi/toml"
 	"github.com/GuanceCloud/cliutils/logger"
 	"github.com/GuanceCloud/cliutils/point"
+
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 )
 
@@ -123,7 +124,7 @@ func (i *inputHostList) MatchInput(input string) bool {
 
 // DKConfBackupName generate backup filename of datakit.conf.
 func DKConfBackupName(p string) string {
-	return p + ".old." + time.Now().Format("2006.01.02-15.04.05")
+	return p + ".old." + time.Now().Format("2006.01.02-15.04.05.000000000")
 }
 
 // TryUpgradeCfg apply settings in @c into filepath @p.
@@ -363,6 +364,9 @@ func (c *Config) ApplyMainConfig() error {
 	}
 	if err := c.Election.Normalize(); err != nil {
 		return fmt.Errorf("invalid election Operator URL: %w", err)
+	}
+	if _, err := c.ElectionNodeLabelChecker(); err != nil {
+		return err
 	}
 
 	c.setLogging()

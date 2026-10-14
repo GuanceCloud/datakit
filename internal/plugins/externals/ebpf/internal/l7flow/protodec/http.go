@@ -10,15 +10,14 @@ import (
 
 	"github.com/GuanceCloud/cliutils/logger"
 	"github.com/GuanceCloud/cliutils/point"
+
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/l7flow/comm"
-	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/tracing"
 )
 
 var _ ProtoDecPipe = (*httpDecPipe)(nil)
 
 var (
-	// skip http method: CONNECT, TRACE.
-	RequestPrefixHTTP  = regexp.MustCompile(`^(?:GET|PUT|POST|HEAD|PATCH|DELETE|OPTIONS) `)
+	RequestPrefixHTTP  = regexp.MustCompile(`^(?:GET|PUT|POST|HEAD|PATCH|DELETE|OPTIONS|CONNECT|TRACE) `)
 	ResponsePrefixHTTP = regexp.MustCompile(`^HTTP/\d.\d \d{3}`)
 )
 
@@ -34,7 +33,6 @@ const (
 	HTTPMethodOPTIONS
 	HTTPMethodPATCH
 
-	// TODO parse such HTTP data.
 	HTTPMethodCONNECT
 	HTTPMethodTRACE
 )
@@ -55,6 +53,10 @@ func HTTPMethodInt(method int) string {
 		return "OPTIONS"
 	case HTTPMethodPATCH:
 		return "PATCH"
+	case HTTPMethodCONNECT:
+		return "CONNECT"
+	case HTTPMethodTRACE:
+		return "TRACE"
 	default:
 		return ""
 	}
@@ -125,7 +127,9 @@ func FindHTTPURI(payload []byte) string {
 }
 
 func HTTPProtoDetect(data []byte, actSize int) (L7Protocol, ProtoDecPipe, bool) {
-	if RequestPrefixHTTP.Match(data) {
+	// A response syscall may complete before the request syscall returns. The
+	// decoder retains displaced responses and reports only matched requests.
+	if RequestPrefixHTTP.Match(data) || ResponsePrefixHTTP.Match(data) {
 		return ProtoHTTP, newHTTPDecPipe(ProtoHTTP), true
 	}
 
@@ -143,127 +147,30 @@ type httpInfo struct {
 
 	statusCode int
 
-	reqBytes  int
-	respBytes int
+	reqBytes  int64
+	respBytes int64
 
-	ktime [4]uint64
-	ts    int64
-	dur   [2]uint64
+	ktime    [4]uint64
+	ts       int64
+	dur      [2]uint64
+	reqDone  bool
+	respDone bool
 }
 
 type httpDecPipe struct {
-	direction  comm.Direcion
-	infCache   []*httpInfo
-	inf        *httpInfo
-	reqResp    int // 0, 1, 2
-	connClosed bool
-}
-
-func (dec *httpDecPipe) Decode(txRx comm.NICDirection, data *comm.NetwrkData,
-	ts int64, thrTr threadTrace,
-) {
-	var (
-		req, resp, ok bool
-		v             string
-		statusCode    int
-	)
-	if v, ok = httpMethod(data.Payload); ok {
-		req = true
-	} else if v, statusCode, ok = httpProtoVersion(data.Payload); ok {
-		resp = true
-	}
-
-	if dec.inf == nil {
-		dec.inf = &httpInfo{}
-		dec.reqResp = 0
-	}
-	inf := dec.inf
-
-	switch {
-	case req:
-		url := FindHTTPURI(data.Payload)
-		if url == "" {
-			break
-		}
-
-		if dec.reqResp == 2 { // switch to next req-resp
-			dec.infCache = append(dec.infCache, inf)
-			inf = &httpInfo{}
-			dec.inf = inf
-		}
-		dec.reqResp = 1
-		inf.method = v
-		inf.path = url
-		inf.meta.Threads[0] = data.Thread
-		inf.ts = ts
-
-		if dec.direction == comm.DUnknown {
-			switch txRx { //nolint:exhaustive
-			case comm.NICDIngress:
-				dec.direction = comm.DIn
-			case comm.NICDEgress:
-				dec.direction = comm.DOut
-			}
-		}
-
-		if dec.direction == comm.DIn {
-			inf.meta.InnerID = thrTr.Insert(dec.direction, int32(data.Conn.Pid), data.Thread, data.TSTail)
-		}
-
-		inf.meta.ReqTCPSeq = data.TCPSeq
-		inf.dur[0] = data.TS
-		inf.ktime[0] = data.TSTail
-
-		headers := tracing.GetHTTPHeader(data.Payload)
-		inf.host = extractHTTPRequestHost(data.Payload, headers)
-		inf.meta.SampledSpan,
-			inf.meta.SpanHexEnc,
-			inf.meta.TraceID,
-			inf.meta.ParentSpanID = tracing.GetTraceInfo(headers)
-
-	case resp:
-		dec.reqResp = 2
-		inf.meta.RespTCPSeq = data.TCPSeq
-		inf.meta.Threads[1] = data.Thread
-
-		inf.statusCode = statusCode
-		inf.httpVersion = v
-
-		if dec.direction == comm.DUnknown {
-			switch txRx { //nolint:exhaustive
-			case comm.NICDIngress:
-				dec.direction = comm.DOut
-			case comm.NICDEgress:
-				dec.direction = comm.DIn
-			}
-		}
-		inf.dur[1] = data.TS
-		inf.ktime[2] = data.TSTail
-	}
-
-	switch dec.direction { //nolint:exhaustive
-	case comm.DIn:
-		switch txRx { //nolint:exhaustive
-		case comm.NICDIngress:
-			inf.reqBytes += data.CaptureSize
-		case comm.NICDEgress:
-			inf.respBytes += data.CaptureSize
-		}
-	case comm.DOut:
-		switch txRx { //nolint:exhaustive
-		case comm.NICDIngress:
-			inf.respBytes += data.CaptureSize
-		case comm.NICDEgress:
-			inf.reqBytes += data.CaptureSize
-		}
-	}
-
-	switch dec.reqResp {
-	case 1:
-		inf.ktime[1] = data.TSTail
-	case 2:
-		inf.ktime[3] = data.TSTail
-	}
+	memory            decoderMemory
+	direction         comm.Direcion
+	infCache          []*httpInfo
+	inf               *httpInfo
+	connClosed        bool
+	aggregateOnly     bool
+	streams           [2]httpStream
+	requests          []*httpInfo
+	desynced          bool
+	upgraded          bool
+	deferredResponses []httpResponseFragment
+	deferredBytes     int
+	deferredHead      int
 }
 
 func (dec *httpDecPipe) Proto() L7Protocol {
@@ -272,8 +179,7 @@ func (dec *httpDecPipe) Proto() L7Protocol {
 
 func (dec *httpDecPipe) Export(force bool) []*ProtoData {
 	if force {
-		dec.infCache = append(dec.infCache, dec.inf)
-		dec.inf = nil
+		dec.finishClose()
 	}
 
 	var result []*ProtoData
@@ -283,36 +189,24 @@ func (dec *httpDecPipe) Export(force bool) []*ProtoData {
 			continue
 		}
 
-		kvs := make(point.KVs, 0, 20)
-
-		// 这几个字段需要与聚合函数的字段相同
-		switch dec.direction { //nolint:exhaustive
-		case comm.DIn:
-			kvs = appendKV(kvs, comm.FieldBytesRead, int64(inf.reqBytes))
-			kvs = appendKV(kvs, comm.FieldBytesWritten, int64(inf.respBytes))
-		default:
-			kvs = appendKV(kvs, comm.FieldBytesRead, int64(inf.respBytes))
-			kvs = appendKV(kvs, comm.FieldBytesWritten, int64(inf.reqBytes))
+		summary := &HTTPTransaction{Method: inf.method, Path: inf.path, Host: inf.host, Version: inf.httpVersion, Status: inf.statusCode}
+		if dec.direction == comm.DIn {
+			summary.ReadBytes, summary.WrittenBytes = inf.reqBytes, inf.respBytes
+		} else {
+			summary.ReadBytes, summary.WrittenBytes = inf.respBytes, inf.reqBytes
 		}
-		kvs = appendKV(kvs, comm.FieldHTTPMethod, inf.method)
-		kvs = appendKV(kvs, comm.FieldHTTPRoute, inf.path)
-		if inf.host != "" {
-			kvs = appendKV(kvs, comm.FieldHTTPHost, inf.host)
+		var kvs point.KVs
+		if !dec.aggregateOnly {
+			kvs = summary.Fields(ProtoHTTP)
 		}
-		kvs = appendKV(kvs, comm.FieldHTTPVersion, inf.httpVersion)
-		kvs = appendKV(kvs, comm.FieldHTTPStatusCode, strconv.Itoa(inf.statusCode))
-		kvs = appendKV(kvs, comm.FieldStatus, httpCode2Status(inf.statusCode))
 
-		// 页面 span 上显示的是 `<opperation> <resource>`
-		kvs = appendKV(kvs, comm.FieldOperation, ProtoHTTP.String())
-		kvs = appendKV(kvs, comm.FieldResource, inf.method+" "+inf.path)
-
-		dur := int64(inf.ktime[3] - inf.ktime[0])
-		cost := int64(inf.ktime[2] - inf.ktime[1])
+		dur := elapsed(inf.ktime[3], inf.ktime[0])
+		cost := elapsed(inf.ktime[2], inf.ktime[1])
 		result = append(result, &ProtoData{
 			Meta:      inf.meta,
 			Time:      inf.ts,
 			KVs:       kvs,
+			HTTP:      summary,
 			Cost:      cost,
 			Duration:  dur,
 			Direction: dec.direction,
@@ -325,12 +219,18 @@ func (dec *httpDecPipe) Export(force bool) []*ProtoData {
 		dec.infCache[i] = nil
 	}
 	dec.infCache = dec.infCache[:0]
+	dec.memory.completed = 0
+	// The last request is otherwise kept alive after its output has been handed off.
+	if dec.inf != nil && dec.inf.reqDone && dec.inf.respDone {
+		dec.inf = nil
+	}
 
 	return result
 }
 
 func (dec *httpDecPipe) ConnClose() {
 	dec.connClosed = true
+	dec.finishClose()
 }
 
 func newHTTPDecPipe(L7Protocol) ProtoDecPipe {
@@ -369,3 +269,5 @@ func httpCode2Status(code int) string {
 		return ""
 	}
 }
+
+func (dec *httpDecPipe) SetDetailedExport(enabled bool) { dec.aggregateOnly = !enabled }

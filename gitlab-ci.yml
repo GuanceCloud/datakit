@@ -1,6 +1,6 @@
 variables:
   PROJECT: "datakit"
-  CI_VERSION: "2.14.3"
+  CI_VERSION: "2.15.0"
   CI_TESTING_VERSION: $CI_VERSION-testing_$CI_COMMIT_BRANCH
   DCA_CI_VERSION: "0.2.0"
   DCA_CI_TESTING_VERSION: $DCA_CI_VERSION-testing_$CI_COMMIT_BRANCH
@@ -13,36 +13,54 @@ variables:
   GOLANGCI_LINT_BIN: "./bin/golangci-lint"
   # Release jobs enable glibc JIT packaging after downloading the runtime.
   PIPELINE_JIT_ENABLED: "0"
-  PP_JIT_VERSION: "v0.1.3"
+  PP_JIT_VERSION: "v0.1.5"
   PLATYPUS_JIT_RUNTIME_DIR: "$CI_PROJECT_DIR/.cache/pipeline-jit-runtime"
 
 before_script:
   - uname -a
   - echo $DK_BPF_KERNEL_SRC_PATH
   - echo $CC_HTTP_PROXY
-  - env | grep ^OSS_
   - |
     export GO_DIST_ARCH="$(uname -m)"
-    if [ "$GO_DIST_ARCH" = "x86_64" ] || [ "$GO_DIST_ARCH" = "amd64" ]; then
-      export GO_DIST_ARCH="amd64"
-    elif [ "$GO_DIST_ARCH" = "aarch64" ] || [ "$GO_DIST_ARCH" = "arm64" ]; then
-      export GO_DIST_ARCH="arm64"
-    else
-      echo "unsupported architecture: $GO_DIST_ARCH"
+    case "$GO_DIST_ARCH" in
+      x86_64|amd64) export GO_DIST_ARCH="amd64" ;;
+      aarch64|arm64) export GO_DIST_ARCH="arm64" ;;
+      *) echo "unsupported architecture: $GO_DIST_ARCH" >&2; exit 1 ;;
+    esac
+    export GO_VERSION_NORMALIZED="${DK_GO_VERSION#go}"
+    if [[ ! "$GO_VERSION_NORMALIZED" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+      echo "invalid DK_GO_VERSION" >&2
       exit 1
     fi
-    export GO_VERSION_NORMALIZED="${DK_GO_VERSION#go}"
-    export GO_DIST_TARBALL="go${GO_VERSION_NORMALIZED}.linux-${GO_DIST_ARCH}.tar.gz"
-    export GO_DIST_URL="https://dl.google.com/go/${GO_DIST_TARBALL}"
-    # Isolate concurrent jobs and keep Go sources outside repository-wide lint scans.
+    export GO_DIST_URL="https://dl.google.com/go/go${GO_VERSION_NORMALIZED}.linux-${GO_DIST_ARCH}.tar.gz"
+    # GitLab gives concurrent jobs separate workspaces; keep Go outside lint scans.
     export GO_CACHE_ROOT="${CI_PROJECT_DIR}.go-toolchain"
     export GOROOT="${GO_CACHE_ROOT}/${GO_VERSION_NORMALIZED}"
     mkdir -p "$GO_CACHE_ROOT"
-    rm -rf "$GOROOT"
-    echo "download golang from $GO_DIST_URL"
-    https_proxy="$CC_HTTP_PROXY" curl -sSfL "$GO_DIST_URL" -o "${GO_CACHE_ROOT}/${GO_DIST_TARBALL}"
-    tar -C "$GO_CACHE_ROOT" -xzf "${GO_CACHE_ROOT}/${GO_DIST_TARBALL}"
-    mv "${GO_CACHE_ROOT}/go" "$GOROOT"
+    (
+      task_stage="$(mktemp -d "$GO_CACHE_ROOT/.install.XXXXXX")" || exit 1
+      trap 'rm -rf -- "$task_stage"' EXIT
+      task_valid=false
+      for task_attempt in 1 2 3; do
+        echo "download golang from $GO_DIST_URL (attempt $task_attempt)"
+        if https_proxy="${CC_HTTP_PROXY:-}" curl -sSfL --connect-timeout 20 --max-time 180 \
+            "$GO_DIST_URL" -o "$task_stage/go.tar.gz" && tar -tzf "$task_stage/go.tar.gz" >/dev/null; then
+          task_valid=true
+          break
+        fi
+      done
+      if [ "$task_valid" != true ]; then
+        echo "Go download did not produce a complete archive" >&2
+        exit 1
+      fi
+      tar -C "$task_stage" -xzf "$task_stage/go.tar.gz" || exit 1
+      if [ "$(GOROOT="$task_stage/go" GOTOOLCHAIN=local "$task_stage/go/bin/go" version)" != "go version go$GO_VERSION_NORMALIZED linux/$GO_DIST_ARCH" ]; then
+        echo "downloaded Go version/architecture mismatch" >&2
+        exit 1
+      fi
+      rm -rf -- "$GOROOT" || exit 1
+      mv -- "$task_stage/go" "$GOROOT" || exit 1
+    )
     export PATH="$GOROOT/bin:$PATH"
   - go version
   - https_proxy="$CC_HTTP_PROXY" curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh | https_proxy="$CC_HTTP_PROXY" sh -s -- -b ./bin ${GOLANGCI_LINT_VERSION}
@@ -81,6 +99,7 @@ ci_lint_and_ut:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
 
   script:
+    - python3 scripts/test-ci-go-toolchain.py
     - nvm use v16.14.0
     - make clean
     - make detect_mr_target_branch MERGE_REQUEST_SOURCE_BRANCH="$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" MERGE_REQUEST_TARGET_BRANCH="$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
@@ -140,6 +159,8 @@ ut-datakit-production:
     - nvm use v16.14.0
     - make clean
     - make production_notify GIT_BRANCH=$CI_COMMIT_BRANCH VERSION="$CI_VERSION"
+    # ELF layout tests need freshly built objects embedded for the runner architecture.
+    - make ebpf_nocgo_ci EBPF_CI_ARCHS="$(go env GOARCH)"
     - make lint GOLINT_BINARY="$GOLANGCI_LINT_BIN" AUTO_FIX=false
     - make ut DATAWAY_URL="$TESTING_METRIC_DATAWAY" UT_EXCLUDE="$UT_EXCLUDE" UT_PARALLEL="$UT_PARALLEL"
     - bash scripts/test-pipeline-jit-ci.sh
@@ -156,8 +177,10 @@ ut-datakit-testing:
     - nvm use v16.14.0
     - make clean
     - make testing_notify GIT_BRANCH=$CI_COMMIT_BRANCH VERSION="$CI_TESTING_VERSION"
+    # Keep the eBPF test prerequisites aligned with the production unit-test job.
+    - make ebpf_nocgo_ci EBPF_CI_ARCHS="$(go env GOARCH)"
     #- make lint GOLINT_BINARY="$GOLANGCI_LINT_BIN" AUTO_FIX=false
-    #- make ut DATAWAY_URL="$TESTING_METRIC_DATAWAY" UT_EXCLUDE="$UT_EXCLUDE"
+    - make ut DATAWAY_URL="$TESTING_METRIC_DATAWAY" UT_EXCLUDE="$UT_EXCLUDE" UT_PARALLEL="$UT_PARALLEL"
     - bash scripts/test-pipeline-jit-ci.sh
   tags:
     - cloudcare-ft

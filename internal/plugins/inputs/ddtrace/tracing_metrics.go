@@ -44,13 +44,17 @@ func addCollect(collect prometheus.Collector) {
 }
 
 func initP8SMetrics(labels []string) {
+	initP8SMetricsWithBuckets(labels, itrace.DefaultTraceLatencyBuckets)
+}
+
+func initP8SMetricsWithBuckets(labels []string, buckets []float64) {
 	traceHits = itrace.NewTraceHits(labels)
 	addCollect(traceHits)
 
 	TraceHitsByHTTPStatus = itrace.NewTraceHitsByHTTPStatus(labels)
 	addCollect(TraceHitsByHTTPStatus)
 
-	traceLatency = itrace.NewTraceLatency(labels)
+	traceLatency = itrace.NewTraceLatencyWithBuckets(labels, buckets)
 	addCollect(traceLatency)
 
 	traceErrors = itrace.NewTraceErrors(labels)
@@ -131,7 +135,7 @@ func traceMetric(trace DDTrace, sourceLabels []string, values []string) {
 	}
 
 	for _, span := range trace {
-		isHTTP := false
+		isHTTP := firstMetaValue(span.GetMeta(), "http.status_code", "http_status_code") != ""
 		isError := false
 		values = values[:0]
 		durationUS := float64(span.Duration) / float64(time.Microsecond)
@@ -162,9 +166,6 @@ func traceMetric(trace DDTrace, sourceLabels []string, values []string) {
 						if x, ok := meta[key]; ok {
 							val = x
 						}
-					}
-					if repKey == itrace.TagHttpStatusCode {
-						isHTTP = true
 					}
 				}
 				values = append(values, val)

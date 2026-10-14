@@ -214,6 +214,8 @@ DataKit 以 DaemonSet 方式运行时，需要访问节点上的容器运行时�
 
 ## 日志 {#logging}
 
+Kubernetes Event 采集会在 WATCH 断流或资源版本过期后自动恢复。启动或 Leader 切换时，补采最后发生时间在此前 10 秒内且仍保留的事件，可能重复上报；正常 WATCH 不按时间过滤。切换空窗超过 10 秒、事件已删除或中间版本被覆盖时，可能无法补回。DataKit 日志记录补采窗口及事件统计。
+
 {{ range $i, $l := .Measurements }}
 
 {{if eq $l.Type "logging"}}

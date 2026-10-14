@@ -29,7 +29,7 @@ func TestReleaseArtifactChecksBeforeLoading(t *testing.T) {
 	manifest := map[string]any{"schema_version": 1, "source_revision": "0123456789012345678901234567890123456789",
 		"sha256": digest, "target": map[string]string{"amd64": "x86_64-unknown-linux-gnu", "arm64": "aarch64-unknown-linux-gnu"}[runtime.GOARCH],
 		"artifact": "libplatypus_jit.so", "profile": "pipeline-go-1.4.3-datakit", "runtime_abi": "pp-jit-flat-v1+ppr3+pps2+modules-v2+services-v1+cancel-v1+cache-v1+aggregate-ppf1-v2",
-		"features": []string{"scalar-slots"}, "rust_toolchain": "1.97.1"}
+		"features": []string{"go-regexp", "scalar-slots"}, "rust_toolchain": "1.97.1"}
 	write := func() {
 		t.Helper()
 		payload, err := json.Marshal(manifest)
@@ -48,7 +48,8 @@ func TestReleaseArtifactChecksBeforeLoading(t *testing.T) {
 		key   string
 		value any
 	}{
-		{"features", []string{}}, {"features", []string{"scalar-slots", "phase-profile"}},
+		{"features", []string{}}, {"features", []string{"scalar-slots"}},
+		{"features", []string{"go-regexp", "scalar-slots", "phase-profile"}},
 		{"rust_toolchain", "unknown"}, {"target", "other"}, {"source_revision", "garbage"},
 		{"profile", "other"}, {"sha256", fmt.Sprintf("%064x", 0)},
 	} {

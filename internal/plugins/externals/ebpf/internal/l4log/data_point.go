@@ -10,6 +10,7 @@ import (
 	"github.com/goccy/go-json"
 
 	"github.com/GuanceCloud/cliutils/point"
+
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/ntp"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/netflow"
@@ -53,14 +54,13 @@ func (conns *TCPConns) netlogConv2Point(k *PMeta, v *PValue,
 	pts := []*point.Point{}
 	tsnow := ntp.Now().UnixNano()
 
-	if !enableNetlog {
-		trimHTTPLogState(v, rm)
-		trimHTTP2LogState(v, rm)
-		trimTCPLogState(v, rm, tsnow)
-		return nil, nil
+	var baseKVs point.KVs
+	commKVs := func() point.KVs {
+		if baseKVs == nil {
+			baseKVs = buildCommKVs(k, v, conns)
+		}
+		return baseKVs
 	}
-
-	baseKVs := buildCommKVs(k, v, conns)
 
 	{ // http log and metric
 		var feedHTTPElem []*HTTPLogElem
@@ -84,8 +84,12 @@ func (conns *TCPConns) netlogConv2Point(k *PMeta, v *PValue,
 				continue
 			}
 
-			if kvs, reqTS, ok, err := buildHTTPLog(k, v, elem, baseKVs,
-				&conns.aggHTTP, conns.nsUID, nicIPList); err != nil {
+			observeHTTPMetric(k, v, elem, &conns.aggHTTP, conns.nsUID, nicIPList)
+			if !enableNetlog || !exporter.SelectDetail("bpf-netlog/netlog", point.Logging) {
+				continue
+			}
+			if kvs, reqTS, ok, err := buildHTTPLog(k, v, elem, commKVs(),
+				nil, conns.nsUID, nicIPList); err != nil {
 				log.Errorf("build http log failed: %s", err.Error())
 			} else if ok && enableNetlog {
 				pts = append(pts, point.NewPoint("bpf_net_l7_log", kvs, append(
@@ -121,8 +125,12 @@ func (conns *TCPConns) netlogConv2Point(k *PMeta, v *PValue,
 				continue
 			}
 
-			if kvs, reqTS, ok, err := buildH2Log(k, v, elem, baseKVs,
-				&conns.aggHTTP, conns.nsUID, nicIPList); err != nil {
+			observeH2Metric(k, v, elem, &conns.aggHTTP, conns.nsUID, nicIPList)
+			if !enableNetlog || !exporter.SelectDetail("bpf-netlog/netlog", point.Logging) {
+				continue
+			}
+			if kvs, reqTS, ok, err := buildH2Log(k, v, elem, commKVs(),
+				nil, conns.nsUID, nicIPList); err != nil {
 				log.Errorf("build http2 log failed: %s", err.Error())
 			} else if ok && enableNetlog {
 				pts = append(pts, point.NewPoint("bpf_net_l7_log", kvs, append(
@@ -131,6 +139,11 @@ func (conns *TCPConns) netlogConv2Point(k *PMeta, v *PValue,
 			elem.messageCache = ""
 		}
 		clearHTTP2LogElems(feedH2Elem)
+	}
+
+	if !enableNetlog {
+		trimTCPLogState(v, rm, tsnow)
+		return nil, nil
 	}
 
 	{ // tcp log
@@ -155,7 +168,11 @@ func (conns *TCPConns) netlogConv2Point(k *PMeta, v *PValue,
 			}
 			cCur++
 
-			kvs, ts, ok, err := buildTCPLog(chunk, tsnow, baseKVs, v)
+			if !exporter.SelectDetail("bpf-netlog/netlog", point.Logging) {
+				chunk.releaseLogPayload()
+				continue
+			}
+			kvs, ts, ok, err := buildTCPLog(chunk, tsnow, commKVs(), v)
 			if err != nil {
 				log.Errorf("build tcp log failed: %s", err.Error())
 			} else if ok && enableNetlog {
@@ -173,47 +190,6 @@ func (conns *TCPConns) netlogConv2Point(k *PMeta, v *PValue,
 		}
 	}
 	return pts, nil
-}
-
-func trimHTTPLogState(v *PValue, rm bool) {
-	if rm {
-		v.httpInfo.elems = nil
-		return
-	}
-
-	hReqLen := len(v.httpInfo.elems)
-	if hReqLen > 0 && !v.httpInfo.elems[hReqLen-1].hFinished {
-		last := v.httpInfo.elems[hReqLen-1]
-		clearHTTPLogElems(v.httpInfo.elems)
-		v.httpInfo.elems = []*HTTPLogElem{last}
-		return
-	}
-
-	clearHTTPLogElems(v.httpInfo.elems)
-	v.httpInfo.elems = nil
-}
-
-func trimHTTP2LogState(v *PValue, rm bool) {
-	if rm {
-		v.http2Info.elems = nil
-		return
-	}
-
-	oldLen := len(v.http2Info.elems)
-	keep := v.http2Info.elems[:0]
-	for _, elem := range v.http2Info.elems {
-		if elem != nil && !elem.hFinished {
-			keep = append(keep, elem)
-		}
-	}
-	clearHTTP2LogElems(v.http2Info.elems[len(keep):oldLen])
-	v.http2Info.elems = keep
-}
-
-func clearHTTPLogElems(elems []*HTTPLogElem) {
-	for i := range elems {
-		elems[i] = nil
-	}
 }
 
 func clearHTTP2LogElems(elems []*HTTP2LogElem) {
@@ -322,17 +298,12 @@ func (conns *TCPConns) feedNetworkLog(pool *connMap,
 		}
 
 		v.tcpInfo.metric.RTT = v.tcpInfo.rtt.getRTT() / int64(time.Microsecond)
-		if removeConn {
-			if !v.tcpInfo.metric.recClose[0] || v.tcpInfo.metric.recClose[1] {
-				v.tcpInfo.metric.recClose[0] = true
-				v.tcpInfo.metric.recClose[1] = true
-				conns.agg.Append(&k, &v.tcpInfo.metric, conns.nsUID,
-					v.tcpInfo.direction, v.v6, v.sMACEQ, nicIPList)
-			}
-		} else {
-			conns.agg.Append(&k, &v.tcpInfo.metric, conns.nsUID,
-				v.tcpInfo.direction, v.v6, v.sMACEQ, nicIPList)
+		// Expiration and shutdown release observation state, not the socket.
+		if v.tcpInfo.Closed() && !v.tcpInfo.metric.recClose[0] {
+			v.tcpInfo.metric.recClose = [2]bool{true, true}
 		}
+		conns.agg.Append(&k, &v.tcpInfo.metric, conns.nsUID,
+			v.tcpInfo.direction, v.v6, v.sMACEQ, nicIPList)
 
 		if ptsGot, err := conns.netlogConv2Point(&k, v, logOpt, removeConn,
 			nicIPList); err == nil && len(ptsGot) > 0 {
@@ -343,7 +314,7 @@ func (conns *TCPConns) feedNetworkLog(pool *connMap,
 		}
 		if count >= maxFeedCount {
 			if len(pts) > 0 && enableNetlog {
-				if err := exporter.FeedPoint("bpf-netlog/netlog", point.Logging, pts); err != nil {
+				if err := exporter.FeedSelectedPoint("bpf-netlog/netlog", point.Logging, pts); err != nil {
 					log.Errorf("feed point(toatl %d) failed: %v", len(pts), err)
 				}
 			}
@@ -368,7 +339,7 @@ func (conns *TCPConns) feedNetworkLog(pool *connMap,
 	}
 
 	if len(pts) > 0 && enableNetlog {
-		if err := exporter.FeedPoint("bpf-netlog/netlog", point.Logging, pts); err != nil {
+		if err := exporter.FeedSelectedPoint("bpf-netlog/netlog", point.Logging, pts); err != nil {
 			log.Errorf("feed point(toatl %d) failed: %v", len(pts), err)
 		}
 	}
@@ -402,7 +373,7 @@ func buildCommTags(k *PMeta, v *PValue, conns *TCPConns) map[string]string {
 		Transport: "tcp",
 	}, tags)
 
-	direction := netflow.NormalizeDirectionByPorts(v.tcpInfo.direction.String(),
+	direction := netflow.NormalizeDirectionByPorts(packetDirection(k, v, conns),
 		uint32(k.SrcPort), uint32(k.DstPort))
 
 	switch direction {
@@ -434,7 +405,7 @@ func buildCommTags(k *PMeta, v *PValue, conns *TCPConns) map[string]string {
 
 func buildCommKVs(k *PMeta, v *PValue, conns *TCPConns) point.KVs {
 	now := ntp.Now().UnixNano()
-	dir := v.tcpInfo.direction.String()
+	dir := packetDirection(k, v, conns)
 	runtimeTags := conns.runtimeTags()
 
 	cacheBaseKVs := netlogBaseKVsCacheEnabled()
@@ -601,6 +572,10 @@ func appendUintFieldKVFast(kvs point.KVs, key string, val uint64) point.KVs {
 func buildHTTPLog(k *PMeta, v *PValue, elem *HTTPLogElem, baseKVs point.KVs,
 	agg *FlowAggHTTP, nsUID string, nicIPList []string,
 ) (point.KVs, int64, bool, error) {
+	waitRespDur := httpResponseWait(elem.txFirstByteTS, elem.rxLastByteTS, elem.rxFirstByteTS, elem.txLastByteTS)
+	if agg != nil {
+		agg.Append(k, elem, nsUID, v.v6, v.sMACEQ, nicIPList, waitRespDur)
+	}
 	kvs := cloneBaseKVs(baseKVs, 34)
 	if k != nil && elem.Host != "" {
 		netflow.RecordPeerDomain(k.DstIP, uint32(k.DstPort), "tcp", nsUID, elem.Host)
@@ -678,21 +653,6 @@ func buildHTTPLog(k *PMeta, v *PValue, elem *HTTPLogElem, baseKVs point.KVs,
 	kvs = appendFloatFieldKVFast(kvs, "cost_req_sent", reqDlDur)
 	kvs = appendFloatFieldKVFast(kvs, "cost_cnt_dl", respDlDur)
 
-	var waitRespDur int64
-	switch {
-	case elem.txFirstByteTS > elem.rxLastByteTS:
-		waitRespDur = elem.txFirstByteTS - elem.rxLastByteTS
-	case elem.rxFirstByteTS > elem.txLastByteTS:
-		waitRespDur = elem.rxFirstByteTS - elem.txLastByteTS
-	}
-
-	if waitRespDur > int64(time.Hour) {
-		waitRespDur = 0
-	}
-	if agg != nil {
-		agg.Append(k, elem, nsUID, v.v6, v.sMACEQ, nicIPList, waitRespDur)
-	}
-
 	// conv to millsecond
 	kvs = appendFloatFieldKVFast(kvs, "cost_resp_wait", float64(waitRespDur)/float64(time.Millisecond))
 
@@ -767,6 +727,10 @@ var _ = buildH2Log
 func buildH2Log(k *PMeta, v *PValue, elem *HTTP2LogElem, baseKVs point.KVs,
 	agg *FlowAggHTTP, nsUID string, nicIPList []string,
 ) (point.KVs, int64, bool, error) {
+	waitRespDur := httpResponseWait(elem.txFirstByteTS, elem.rxLastByteTS, elem.rxFirstByteTS, elem.txLastByteTS)
+	if agg != nil {
+		agg.AppendH2(k, elem, nsUID, v.v6, v.sMACEQ, nicIPList, waitRespDur)
+	}
 	kvs := cloneBaseKVs(baseKVs, 30)
 	if k != nil && elem.Host != "" {
 		netflow.RecordPeerDomain(k.DstIP, uint32(k.DstPort), "tcp", nsUID, elem.Host)
@@ -847,23 +811,6 @@ func buildH2Log(k *PMeta, v *PValue, elem *HTTP2LogElem, baseKVs point.KVs,
 	kvs = appendFloatFieldKVFast(kvs, "cost_req_sent", reqDlDur)
 	kvs = appendFloatFieldKVFast(kvs, "cost_cnt_dl", respDlDur)
 
-	var waitRespDur int64
-	switch {
-	case elem.txFirstByteTS > elem.rxLastByteTS:
-		waitRespDur = elem.txFirstByteTS - elem.rxLastByteTS
-	case elem.rxFirstByteTS > elem.txLastByteTS:
-		waitRespDur = elem.rxFirstByteTS - elem.txLastByteTS
-	}
-
-	if waitRespDur > int64(time.Hour) {
-		waitRespDur = 0
-	}
-
-	// 由于平台的不支持，暂时不分离 grpc 进行数据聚合，且 h2 作为 http 聚合
-	if agg != nil {
-		agg.AppendH2(k, elem, nsUID, v.v6, v.sMACEQ, nicIPList, waitRespDur)
-	}
-
 	// conv to millsecond
 	kvs = appendFloatFieldKVFast(kvs, "cost_resp_wait", float64(waitRespDur)/float64(time.Millisecond))
 
@@ -943,4 +890,49 @@ func http2LogMessageJSON(elem *HTTP2LogElem) (string, error) {
 	elem.messageCache = string(buf)
 	elem.messageDirty = false
 	return elem.messageCache, nil
+}
+
+func packetDirection(k *PMeta, v *PValue, conns *TCPConns) string {
+	dir := v.tcpInfo.direction.String()
+	if v.tcpInfo.roleFact {
+		return dir
+	}
+	ts := v.lastGetTS
+	if len(v.tcpInfo.chunk) > 0 && v.tcpInfo.chunk[0] != nil {
+		ts = v.tcpInfo.chunk[0].TimePos
+	}
+	if role, ok := netflow.ResolveSocketDirection(k.SrcIP, k.DstIP, uint32(k.SrcPort), uint32(k.DstPort), conns.nsUID, ts); ok {
+		return role
+	}
+	return dir
+}
+
+func httpResponseWait(txFirst, rxLast, rxFirst, txLast int64) int64 {
+	var duration int64
+	switch {
+	case txFirst > rxLast:
+		duration = txFirst - rxLast
+	case rxFirst > txLast:
+		duration = rxFirst - txLast
+	}
+	if duration > int64(time.Hour) {
+		return 0
+	}
+	return duration
+}
+
+func observeHTTPMetric(k *PMeta, v *PValue, elem *HTTPLogElem, agg *FlowAggHTTP, ns string, nics []string) {
+	if k != nil && elem.Host != "" {
+		netflow.RecordPeerDomain(k.DstIP, uint32(k.DstPort), "tcp", ns, elem.Host)
+	}
+	agg.Append(k, elem, ns, v.v6, v.sMACEQ, nics,
+		httpResponseWait(elem.txFirstByteTS, elem.rxLastByteTS, elem.rxFirstByteTS, elem.txLastByteTS))
+}
+
+func observeH2Metric(k *PMeta, v *PValue, elem *HTTP2LogElem, agg *FlowAggHTTP, ns string, nics []string) {
+	if k != nil && elem.Host != "" {
+		netflow.RecordPeerDomain(k.DstIP, uint32(k.DstPort), "tcp", ns, elem.Host)
+	}
+	agg.AppendH2(k, elem, ns, v.v6, v.sMACEQ, nics,
+		httpResponseWait(elem.txFirstByteTS, elem.rxLastByteTS, elem.rxFirstByteTS, elem.txLastByteTS))
 }

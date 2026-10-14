@@ -6,15 +6,14 @@
 package upgrader
 
 import (
-	"errors"
 	"fmt"
 	"os"
 
 	"github.com/GuanceCloud/cliutils/logger"
 	"github.com/kardianos/service"
 
-	cp "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/colorprint"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
+	dkservice "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/service"
 )
 
 func newUpgradeService(username string) (service.Service, error) {
@@ -42,34 +41,15 @@ func newUpgradeService(username string) (service.Service, error) {
 }
 
 // StopUpgradeService stop upgrader service.
-func StopUpgradeService(username string) {
+func StopUpgradeService(username string) error {
 	l = logger.SLogger(ServiceName)
 
 	serv, err := newUpgradeService(username)
 	if err != nil {
-		l.Fatalf("unable to create upgrade service: %s", err)
+		return fmt.Errorf("create upgrade service: %w", err)
 	}
 
-	svcStatus, err := serv.Status()
-	if err != nil {
-		if errors.Is(err, service.ErrNotInstalled) {
-			cp.Infof("%s service not installed before\n", ServiceName)
-		} else {
-			cp.Warnf("svc.Status: %s, ignored\n", err.Error())
-		}
-	} else {
-		switch svcStatus {
-		case service.StatusUnknown: // not installed
-			cp.Infof("%s service maybe not installed\n", ServiceName)
-		case service.StatusStopped: // pass
-			cp.Infof("%s service stopped\n", ServiceName)
-		case service.StatusRunning:
-			cp.Infof("Stopping running %s...\n", ServiceName)
-			if err = serv.Stop(); err != nil {
-				l.Warnf("stop service failed %s, ignored", err.Error())
-			}
-		}
-	}
+	return dkservice.DefaultLifecycle().Stop(serv)
 }
 
 // InstallUpgradeService install upgrader service used to upgrade datakit version remotely.
@@ -81,7 +61,7 @@ func InstallUpgradeService(opts ...UpgraderOpt) error {
 	// load exist(old) main.conf
 	if datakit.FileExist(MainConfigFile) {
 		if err := c.LoadMainTOML(MainConfigFile); err != nil {
-			l.Warnf("unable to load current main config: %s", err)
+			return fmt.Errorf("load current upgrader config: %w", err)
 		}
 	}
 
@@ -105,30 +85,7 @@ func InstallUpgradeService(opts ...UpgraderOpt) error {
 			return err
 		}
 
-		status, err := serv.Status()
-		if err != nil {
-			l.Warnf("get dk-upgrader service status failed: %s, ignored", err)
-		}
-
-		switch status {
-		case service.StatusRunning:
-			if err := serv.Stop(); err != nil {
-				l.Warnf("stop dk-upgrader service failed: %s, ignored", err)
-			}
-			if err := serv.Uninstall(); err != nil {
-				l.Warnf("uninstall dk-upgrader service failed: %s, ignored", err)
-			}
-		case service.StatusStopped:
-			l.Warnf("dk-upgrader service stopped")
-			if err := serv.Uninstall(); err != nil {
-				l.Warnf("uninstall dk-upgrader service failed: %s, ignored", err)
-			}
-
-		case service.StatusUnknown: // pass
-			l.Infof("dk-upgrader service status unknown, maybe 1st time install")
-		}
-
-		if err := serv.Install(); err != nil {
+		if err := dkservice.DefaultLifecycle().Replace(serv); err != nil {
 			l.Warnf("unable to install %s service: %s", ServiceName, err)
 			return err
 		}

@@ -57,7 +57,7 @@ typedef struct connection_info
     __u16 dport;     // dst port
     __u32 pid;
     __u32 netns; // network namespace
-    __u32 meta;  // first byte: 0x0000|IPv4 or 0x0001|IPv6; second byte 0x0000|TCP or 0x0100|UDP; ...
+    __u32 meta; // first byte: 0x0000|IPv4 or 0x0001|IPv6; second byte 0x0000|TCP or 0x0100|UDP; ...
 } conn_inf_t;
 
 struct connection_stats
@@ -112,6 +112,105 @@ struct pid_fd
 {
     __u32 pid;
     __s32 fd;
+};
+
+/* Internal collector ABI. The public DataKit tuple and measurements stay unchanged.
+ * A socket pointer is only unique together with its birth timestamp. UDP flows
+ * are cumulative within immutable monotonic-minute windows. */
+struct flow_key
+{
+    __u64 socket;
+    __u64 birth;
+    __u64 epoch;
+    struct connection_info conn;
+};
+/* Optional TCP evidence: timestamps are monotonic and counts describe hook
+ * invocations, not proof that a packet reached the wire or a peer. */
+struct flow_tcp_diagnostics
+{
+    __u64 established;
+    __u64 state_changed;
+    __u64 close_wait_start;
+    __u64 close_wait_end;
+    __u64 last_rto;
+    __u64 last_probe0;
+    __u64 last_reset;
+    __u32 state;
+    __u32 rto_fires;
+    __u32 probe0_calls;
+    __u32 active_reset_calls;
+    __u32 received_resets;
+    __u32 _pad;
+};
+/* Error buckets are bounded and exclude nonblocking/pending/interrupted I/O.
+ * Queue values are snapshots, never packet-loss or application latency claims. */
+/* Diagnostic endpoints intentionally aggregate SO_REUSEPORT listeners. */
+struct listener_stats
+{
+    __u64 version, writers;
+    __u64 syn_requests, queue_full_samples, last_seen;
+    __u32 accept_queue, accept_queue_limit, queue_available, pad;
+};
+struct connect_failure
+{
+    __u64 start, end, sk, birth;
+    struct connection_info conn;
+    __s32 error;
+    __u32 pad;
+    __u32 actor, actor_pad;
+};
+struct flow_faults
+{
+    __u64 last_error_at;
+    __u64 socket_error_at;
+    __u64 sampled_at;
+    __u64 ack_progress_at;
+    __u64 errors[8];
+    __u64 send_errors;
+    __u64 recv_errors;
+    __s32 last_error;
+    __s32 socket_error;
+    __u32 flags; /* queue valid:1; errno observed:2; RTT valid:4; userspace joined:8 */
+    __u32 snd_una;
+    __u32 unacked_bytes;
+    __u32 unsent_bytes;
+    __u32 unread_bytes;
+    __u32 send_window;
+};
+#define FLOW_SNAPSHOT_FIELDS                                                                       \
+    __u64 version;                                                                                 \
+    __u64 writers;                                                                                 \
+    struct connection_stats stats;                                                                 \
+    struct connection_tcp_stats tcp;                                                               \
+    __u32 lifecycle; /* bit 0: application close, bit 1: final destruction */                      \
+    __s32 last_error;                                                                              \
+    __u32 send_errors;                                                                             \
+    __u32 recv_errors;                                                                             \
+    __u32 last_actor;                                                                              \
+    __u64 app_close;                                                                               \
+    __u64 destroy;                                                                                 \
+    struct flow_tcp_diagnostics diagnostics;
+struct flow_snapshot
+{
+    FLOW_SNAPSHOT_FIELDS
+};
+/* Userspace joins the generation-owned fault payload under flow version checks. */
+struct flow_observation
+{
+    FLOW_SNAPSHOT_FIELDS struct flow_faults faults;
+};
+struct fault_key
+{
+    __u64 socket, birth;
+};
+struct socket_identity
+{
+    __u64 birth;
+    struct connection_info conn;
+    __u32 direction;
+    __u32 packets_in_base;
+    __u32 packets_out_base;
+    __u32 _pad;
 };
 
 #endif // !__CONN_STATS_H

@@ -90,11 +90,17 @@ type Input struct {
 	TraceNameList      []string `toml:"trace_name_list"`
 	TraceNameBlacklist []string `toml:"trace_name_blacklist"`
 
-	IPv6Disabled          bool   `toml:"ipv6_disabled"`
-	EphemeralPort         int32  `toml:"ephemeral_port"`
-	Interval              string `toml:"interval"`
-	SamplingRate          string `toml:"sampling_rate"`
-	SamplingRatePtsPerMin string `toml:"sampling_rate_pts_per_min"`
+	EnableUDP                            bool   `toml:"enable_udp"`
+	NetworkDiagnostics                   *bool  `toml:"network_diagnostics"`
+	NetworkDiagnosticsFullMetrics        bool   `toml:"network_diagnostics_full_metrics"`
+	NetworkDiagnosticsMaxGroups          int    `toml:"network_diagnostics_max_groups"`
+	NetworkDiagnosticsLogBytesPerMinute  int    `toml:"network_diagnostics_log_bytes_per_minute"`
+	NetworkDiagnosticsLogPointsPerMinute int    `toml:"network_diagnostics_log_points_per_minute"`
+	IPv6Disabled                         bool   `toml:"ipv6_disabled"`
+	EphemeralPort                        int32  `toml:"ephemeral_port"`
+	Interval                             string `toml:"interval"`
+	SamplingRate                         string `toml:"sampling_rate"`
+	SamplingRatePtsPerMin                string `toml:"sampling_rate_pts_per_min"`
 
 	NetworkPathEnabled       bool   `toml:"network_path_enabled"`
 	NetworkPathAPI           string `toml:"network_path_api"`
@@ -180,6 +186,28 @@ func appendNetlogCaptureLimitArgs(args []string, fallbackSockets, fallbackBlocks
 	return args
 }
 
+func appendNetworkDiagnosticArgs(args []string, ipt *Input) []string {
+	if ipt == nil {
+		return args
+	}
+	if ipt.NetworkDiagnostics != nil && !*ipt.NetworkDiagnostics {
+		args = append(args, "--network-diagnostics-disabled")
+	}
+	if ipt.NetworkDiagnosticsFullMetrics {
+		args = append(args, "--network-diagnostics-full-metrics")
+	}
+	if ipt.NetworkDiagnosticsMaxGroups > 0 {
+		args = append(args, "--network-diagnostics-max-groups", strconv.Itoa(ipt.NetworkDiagnosticsMaxGroups))
+	}
+	if ipt.NetworkDiagnosticsLogPointsPerMinute > 0 {
+		args = append(args, "--network-diagnostics-log-points-per-minute", strconv.Itoa(ipt.NetworkDiagnosticsLogPointsPerMinute))
+	}
+	if ipt.NetworkDiagnosticsLogBytesPerMinute > 0 {
+		args = append(args, "--network-diagnostics-log-bytes-per-minute", strconv.Itoa(ipt.NetworkDiagnosticsLogBytesPerMinute))
+	}
+	return args
+}
+
 func appendNetworkPathArgs(args []string, ipt *Input) []string {
 	if ipt == nil || !ipt.NetworkPathEnabled {
 		return args
@@ -217,8 +245,7 @@ func (ipt *Input) Run() {
 
 loop:
 	for {
-		// not linux/amd64 or linux/arm64
-		if !(runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")) {
+		if !(runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64" || runtime.GOARCH == "386")) {
 			l.Error("unsupport OS/Arch")
 
 			metrics.FeedLastError(inputName,
@@ -334,6 +361,10 @@ loop:
 			"--pprof-port", ipt.PprofPort)
 	}
 
+	ipt.Input.Args = appendNetworkDiagnosticArgs(ipt.Input.Args, ipt)
+	if ipt.EnableUDP {
+		ipt.Input.Args = append(ipt.Input.Args, "--netflow-udp")
+	}
 	if ipt.IPv6Disabled {
 		ipt.Input.Args = append(ipt.Input.Args,
 			"--ipv6-disabled")
@@ -446,6 +477,8 @@ func (*Input) SampleConfig() string { return configSample }
 func (*Input) SampleMeasurement() []inputs.Measurement {
 	return []inputs.Measurement{
 		&ConnStatsM{},
+		&NetworkDiagnosticM{},
+		&NetworkEventM{},
 		&DNSStatsM{},
 		&BashM{},
 		&HTTPFlowM{},
@@ -464,6 +497,7 @@ func (*Input) AvailableArchs() []string {
 // ENV_INPUT_EBPF_ENABLED_PLUGINS : []string
 // ENV_INPUT_EBPF_L7NET_ENABLED   : []string
 // ENV_INPUT_EBPF_IPV6_DISABLED   : bool
+// ENV_INPUT_EBPF_ENABLE_UDP      : bool
 // ENV_INPUT_EBPF_EPHEMERAL_PORT  : int32
 // ENV_INPUT_EBPF_INTERVAL        : string
 // ENV_INPUT_EBPF_PPROF_HOST      : string
@@ -552,6 +586,7 @@ func (ipt *Input) ReadEnv(envs map[string]string) {
 		ipt.TraceNameBlacklist = strings.Split(nameBlack, ",")
 	}
 
+	ipt.readNetworkEnv(envs)
 	if v, ok := envs["ENV_INPUT_EBPF_IPV6_DISABLED"]; ok {
 		switch v {
 		case "", "f", "false", "FALSE", "False", "0": //nolint:goconst
@@ -753,4 +788,44 @@ func init() { //nolint:gochecknoinits
 		ret.Input.Election = false
 		return ret
 	})
+}
+
+func (ipt *Input) readNetworkEnv(envs map[string]string) {
+	if v, ok := envs["ENV_INPUT_EBPF_ENABLE_UDP"]; ok {
+		if enabled, err := strconv.ParseBool(v); err != nil {
+			l.Warnf("parse ENV_INPUT_EBPF_ENABLE_UDP: %v", err)
+		} else {
+			ipt.EnableUDP = enabled
+		}
+	}
+	if v, ok := envs["ENV_INPUT_EBPF_NETWORK_DIAGNOSTICS"]; ok {
+		if on, err := strconv.ParseBool(v); err == nil {
+			ipt.NetworkDiagnostics = &on
+		} else {
+			l.Warnf("parse ENV_INPUT_EBPF_NETWORK_DIAGNOSTICS: %v", err)
+		}
+	}
+	if v, ok := envs["ENV_INPUT_EBPF_NETWORK_DIAGNOSTICS_FULL_METRICS"]; ok {
+		if on, err := strconv.ParseBool(v); err == nil {
+			ipt.NetworkDiagnosticsFullMetrics = on
+		} else {
+			l.Warnf("parse ENV_INPUT_EBPF_NETWORK_DIAGNOSTICS_FULL_METRICS: %v", err)
+		}
+	}
+	for _, item := range []struct {
+		key    string
+		target *int
+	}{
+		{"ENV_INPUT_EBPF_NETWORK_DIAGNOSTICS_MAX_GROUPS", &ipt.NetworkDiagnosticsMaxGroups},
+		{"ENV_INPUT_EBPF_NETWORK_DIAGNOSTICS_LOG_BYTES_PER_MINUTE", &ipt.NetworkDiagnosticsLogBytesPerMinute},
+		{"ENV_INPUT_EBPF_NETWORK_DIAGNOSTICS_LOG_POINTS_PER_MINUTE", &ipt.NetworkDiagnosticsLogPointsPerMinute},
+	} {
+		if v, ok := envs[item.key]; ok {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				*item.target = n
+			} else {
+				l.Warnf("invalid %s=%q", item.key, v)
+			}
+		}
+	}
 }

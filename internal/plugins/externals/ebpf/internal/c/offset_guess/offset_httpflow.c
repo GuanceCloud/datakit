@@ -72,7 +72,17 @@ int kprobe__sock_common_getsockopt(struct pt_regs *ctx)
     struct file *file = NULL;
     if (offset.offset_socket_file >= 0 && offset.offset_socket_file <= 256)
     {
-        DK_READ_VALUE(file, skt, offset.offset_socket_file);
+        DK_READ_KERNEL_PTR(&file, (__u8 *)skt + offset.offset_socket_file);
+    }
+
+    if (file != NULL && offset.offset_file_private_data != 0)
+    {
+        void *private_data = NULL;
+        DK_READ_KERNEL_PTR(&private_data, (__u8 *)file + offset.offset_file_private_data);
+        if (private_data == skt)
+            offset.state |= 0b10;
+        else
+            file = NULL;
     }
 
     if (file != NULL && offset.offset_file_private_data == 0)
@@ -80,10 +90,9 @@ int kprobe__sock_common_getsockopt(struct pt_regs *ctx)
 #pragma unroll
         for (__u32 j = 0; j < 48; j++)
         {
-            __u32 private_data_offset = j * sizeof(void *);
+            __u32 private_data_offset = j * DK_KPTR_SIZE;
             void *private_data = NULL;
-            bpf_probe_read(&private_data, sizeof(private_data),
-                           (__u8 *)file + private_data_offset);
+            DK_READ_KERNEL_PTR(&private_data, (__u8 *)file + private_data_offset);
             if (private_data != NULL && private_data == skt)
             {
                 offset.offset_file_private_data = private_data_offset;
@@ -100,11 +109,11 @@ int kprobe__sock_common_getsockopt(struct pt_regs *ctx)
 #pragma unroll
         for (__u32 j = 0; j < 16; j++)
         {
-            __u32 socket_sk_offset = j * sizeof(void *);
+            __u32 socket_sk_offset = j * DK_KPTR_SIZE;
             struct sock *sk = NULL;
             conn_inf_t conn = {};
 
-            bpf_probe_read(&sk, sizeof(sk), (__u8 *)skt + socket_sk_offset);
+            DK_READ_KERNEL_PTR(&sk, (__u8 *)skt + socket_sk_offset);
             if (sk == NULL)
             {
                 continue;
@@ -140,7 +149,7 @@ save_file_arg:
     }
     else if ((offset.state & 0b10) == 0 && offset.offset_socket_file <= 256)
     {
-        offset.offset_socket_file += sizeof(void *);
+        offset.offset_socket_file += DK_KPTR_SIZE;
     }
 
 update:
@@ -196,7 +205,7 @@ int kpretrobe__sock_common_getsockopt(struct pt_regs *ctx)
     struct file **farry = NULL;
     void *skfile = NULL;
 
-    DK_READ_VALUE(files, task, offset.offset_task_struct_files);
+    DK_READ_KERNEL_PTR(&files, (__u8 *)task + offset.offset_task_struct_files);
 
     if (files == NULL)
     {
@@ -206,23 +215,22 @@ int kpretrobe__sock_common_getsockopt(struct pt_regs *ctx)
 #pragma unroll
     for (int i = 0; i < 32; i++)
     {
-        __u32 files_fdt_offset = i * sizeof(void *);
-        bpf_probe_read(&fdt, sizeof(fdt),
-                       (__u8 *)files + files_fdt_offset);
+        __u32 files_fdt_offset = i * DK_KPTR_SIZE;
+        DK_READ_KERNEL_PTR(&fdt, (__u8 *)files + files_fdt_offset);
 
         if (fdt == NULL)
         {
             continue;
         }
 
-        bpf_probe_read(&farry, sizeof(farry), &fdt->fd);
+        DK_READ_KERNEL_PTR(&farry, (__u8 *)fdt + DK_KPTR_SIZE);
 
         if (farry == NULL)
         {
             continue;
         }
 
-        bpf_probe_read(&skfile, sizeof(skfile), (void **)farry + fd);
+        DK_READ_KERNEL_PTR(&skfile, (__u8 *)farry + (__u64)fd * DK_KPTR_SIZE);
 
         if (skfile == NULL)
         {
@@ -238,7 +246,7 @@ int kpretrobe__sock_common_getsockopt(struct pt_regs *ctx)
     }
 
 offset_plusplus:
-    offset.offset_task_struct_files += sizeof(void *);
+    offset.offset_task_struct_files += DK_KPTR_SIZE;
 
 tail:
     offset.times++;

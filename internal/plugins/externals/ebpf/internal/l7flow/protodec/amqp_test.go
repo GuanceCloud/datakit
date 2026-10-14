@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/l7flow/comm"
 )
 
 func TestAMQPHeader(t *testing.T) {
@@ -21,8 +20,7 @@ func TestAMQPHeader(t *testing.T) {
 
 func TestAMQPDecodeRejectsOversizedFrame(t *testing.T) {
 	payload := []byte{0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x20, 0x00, 0x14, 0x00, 0x0a, 0xce}
-	dec := &amqpDecPipe{}
-	err := dec.decode(comm.NICDIngress, &comm.NetwrkData{Payload: payload}, 0, nil)
+	_, err := parseAMQPFrame(payload)
 	if err == nil {
 		t.Fatal("expected oversized AMQP frame to be rejected")
 	}

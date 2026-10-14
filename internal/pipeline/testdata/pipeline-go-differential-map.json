@@ -1316,7 +1316,7 @@
       "upstream_test": "TestMatch",
       "functions": ["match"],
       "differential_file": "internal/pipeline/jit_match_upstream_oracle_linux_test.go",
-      "differential_test": "TestJITUpstreamMatchOracle; TestJITMatchDynamicPatternExtension",
+      "differential_test": "TestJITUpstreamMatchOracle; TestJITMatchRejectsDynamicPatternInPipelineGoProfile",
       "upstream_case_indices": [0,1,2],
       "verification": {"result":"passed", "build":"existing release .so Linux amd64", "repetitions":3, "original_table_cases":3, "execution_cases":2, "compile_rejection_cases":1, "batch_sizes":[1,2,4,8,10], "assertions":"Original local-variable input, constant regex and literal pattern, expected bool true and full Point equality. Dynamic pattern case rejected by both Go and JIT checking; unreachable output assertion not counted as execution."},
       "remaining": ["Additional match failure/error and checking combinations", "Unicode differences separately accepted", "arm64"]

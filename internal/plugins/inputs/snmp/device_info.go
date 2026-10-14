@@ -59,6 +59,9 @@ type deviceInfo struct {
 	MetricTags  []snmputil.MetricTagConfig // SNMP metric tags definition
 	//--------------------------------------------------------------------------
 	UserProfileDefinition *snmputil.UserProfileDefinition
+
+	// Latest completed Ping result; collection jobs for the same IP are serialized.
+	pingReachable *float64
 }
 
 // NewDeviceInfo why not use a struct to pass parameters? Because every parameter matters.
@@ -477,4 +480,42 @@ func (di *deviceInfo) CollectLLDP(deviceIP string) ([]*point.Point, error) {
 	}
 
 	return pts, nil
+}
+
+// submitDeviceReachableMetric reports the existing SNMP probe, independently of profile collection errors.
+func (ipt *Input) submitDeviceReachableMetric(deviceIP string, device *deviceInfo, reachable bool, tn time.Time) *point.Point {
+	value := float64(0)
+	if reachable {
+		value = 1
+	}
+	measurement := snmpmeasurement.SNMPMetricName
+	if device.UserProfileDefinition != nil {
+		measurement = device.ClassName()
+	}
+	smtc := &snmpmeasurement.SNMPMetric{
+		Name:   measurement,
+		Tags:   ipt.deviceMetricTags(deviceIP, device),
+		Fields: map[string]interface{}{"device_reachable": value},
+		TS:     tn,
+	}
+	return smtc.Point()
+}
+
+func (ipt *Input) deviceMetricTags(deviceIP string, device *deviceInfo) map[string]string {
+	tags := make(map[string]string)
+	for k, v := range ipt.Tags {
+		tags[k] = v
+	}
+	tags["ip"] = deviceIP
+	tags["host"] = deviceIP
+	tags[deviceNamespaceTagKey] = device.Namespace
+	if device.Subnet != "" {
+		tags[subnetTagKey] = device.Subnet
+	}
+	for key := range tags {
+		if ipt.shouldIgnoreTag(key) {
+			delete(tags, key)
+		}
+	}
+	return tags
 }

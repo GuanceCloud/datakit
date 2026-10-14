@@ -527,7 +527,9 @@ func (ipt *Input) Run() {
 
 	// Init DB until OK.
 	for {
-		if err := ipt.initDB(); err != nil {
+		if ipt.pause.Load() {
+			l.Debug("not leader, database initialization skipped")
+		} else if err := ipt.initDB(); err != nil {
 			ipt.FeedErrUpMetric()
 			ipt.FeedCoByErr(err)
 			l.Errorf("initDB: %s", err.Error())

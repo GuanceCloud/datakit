@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/hex"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -120,17 +121,32 @@ func GetHTTPHeader(payload []byte) map[string]string {
 func GetTraceInfo(headers map[string]string) (sampled bool, hexEnc bool,
 	traceID spanid.ID128, parentID spanid.ID64,
 ) {
-	if tid, ok := headers["x-datadog-trace-id"]; ok {
+	tid, hasDatadog := headers["x-datadog-trace-id"]
+	priority, hasPriority := headers["x-datadog-sampling-priority"]
+	return decodeTraceInfo(tid, hasDatadog, headers["x-datadog-parent-id"], priority, hasPriority, headers["traceparent"])
+}
+
+// GetHTTPTraceInfo reuses net/http's already validated, canonical header map.
+// Avoid parsing and retaining a second copy of the raw request header.
+func GetHTTPTraceInfo(headers http.Header) (sampled bool, hexEnc bool, traceID spanid.ID128, parentID spanid.ID64) {
+	values, hasDatadog := headers["X-Datadog-Trace-Id"]
+	var tid string
+	if len(values) > 0 {
+		tid = values[0]
+	}
+	_, hasPriority := headers["X-Datadog-Sampling-Priority"]
+	return decodeTraceInfo(tid, hasDatadog, headers.Get("X-Datadog-Parent-Id"), headers.Get("X-Datadog-Sampling-Priority"), hasPriority, headers.Get("Traceparent"))
+}
+
+func decodeTraceInfo(tid string, hasDatadog bool, parent, priority string, hasPriority bool, traceparent string) (sampled bool, hexEnc bool, traceID spanid.ID128, parentID spanid.ID64) {
+	if hasDatadog {
 		traceID.Low = uint64(DecTraceOrSpanid2ID64(tid))
-		if psid, ok := headers["x-datadog-parent-id"]; ok {
-			parentID = DecTraceOrSpanid2ID64(psid)
+		parentID = DecTraceOrSpanid2ID64(parent)
+		if hasPriority {
+			sampled = SampledDataDog(priority)
 		}
-		if v, ok := headers["x-datadog-sampling-priority"]; ok {
-			sampled = SampledDataDog(v)
-		}
-		hexEnc = false
-	} else if v, ok := headers["traceparent"]; ok {
-		traceParent := strings.Split(v, "-")
+	} else {
+		traceParent := strings.Split(traceparent, "-")
 		if len(traceParent) == 4 {
 			sampled = SampledW3C(traceParent[3])
 			traceID = HexTraceid2ID128(traceParent[1])
@@ -138,7 +154,6 @@ func GetTraceInfo(headers map[string]string) (sampled bool, hexEnc bool,
 			hexEnc = true
 		}
 	}
-
 	return
 }
 

@@ -1,5 +1,36 @@
 # 更新日志
 
+## 2.15.0(2026/10/14) {#cl-2.15.0}
+
+本次发布属于迭代发布，主要有如下更新：
+
+### 新加功能 {#cl-2.15.0-new}
+
+- eBPF 支持原生 Linux i386/i686 内核，新增节点网络诊断指标和异常日志（#3222, #3264）
+- 选举白名单支持 Kubernetes Node Labels 筛选，标签或规则变更需重启生效（#3211）
+- Oracle 新增 Data Guard 同步延迟指标，默认关闭（#3240）
+- SNMP 新增设备可达性、可选 ICMP 时延和丢包率采集，以及 `datakit snmp walk` 命令；ICMP 默认关闭（#3245, #3248）
+- MongoDB 支持抽样采集脱敏执行计划，默认关闭（#3247）
+- DDTrace 支持自定义延迟桶、接口级 SLO 统计及 Span Kind 过滤（#3258）
+
+### 问题修复 {#cl-2.15.0-fix}
+
+- 修复 Windows 离线安装未先停服、失败误报成功及重装、卸载问题（#3254）
+- 修复 MySQL、PostgreSQL、Oracle、SQL Server、OceanBase 和 Doris 未当选 Leader 时仍初始化数据库的问题（#3211, #3263）
+- 修复非 HTTP Span 误入 DDTrace Apdex 等指标的问题，并减少标签处理的锁竞争（#3259）
+
+### 功能优化 {#cl-2.15.0-opt}
+
+- 增强 Kubernetes Event 采集恢复，启动及 Leader 切换时补采最近 10 秒内仍保留的事件，可能重复上报（#3256）
+- Pipeline JIT 更新至 v0.1.5，改进 Go 正则和输出兼容性（#3260）
+- 新增 Google Cloud 日志通过 Pub/Sub 接入的中英文指南（!4219）
+
+### 兼容调整 {#cl-2.15.0-brk}
+
+- `ebpf-net` 默认开启网络诊断，增加指标和日志上报；日志可能包含进程、端点及明文 DNS 查询名。可设置 `network_diagnostics = false` 关闭（#3264）
+
+---
+
 ## 2.14.3(2026/10/09) {#cl-2.14.3}
 
 ### 问题修复 {#cl-2.14.3-fix}

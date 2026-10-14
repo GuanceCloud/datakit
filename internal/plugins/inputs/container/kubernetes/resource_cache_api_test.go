@@ -74,6 +74,7 @@ func (c *cacheTestClientset) serveHTTP(w http.ResponseWriter, req *http.Request)
 		"pods": "Pod", "nodes": "Node", "deployments": "Deployment", "daemonsets": "DaemonSet", "replicasets": "ReplicaSet",
 		"statefulsets": "StatefulSet", "jobs": "Job", "cronjobs": "CronJob", "endpoints": "Endpoints", "services": "Service",
 		"persistentvolumes": "PersistentVolume", "persistentvolumeclaims": "PersistentVolumeClaim",
+		"events": "Event",
 	}[resourceName])
 	gvr := gv.WithResource(resourceName)
 	options := metav1.ListOptions{FieldSelector: req.URL.Query().Get("fieldSelector"), LabelSelector: req.URL.Query().Get("labelSelector"), ResourceVersion: req.URL.Query().Get("resourceVersion")}

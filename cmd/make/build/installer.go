@@ -41,7 +41,7 @@ func buildInstaller(outdir, goos, goarch string) error {
 	cmdArgs = append(cmdArgs, []string{
 		"-o", filepath.Join(outdir, installerExe),
 		"-ldflags", ldflags,
-		"cmd/installer/main.go",
+		"./cmd/installer",
 	}...)
 
 	var envs []string

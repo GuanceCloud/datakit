@@ -138,7 +138,7 @@ During a short Operator outage, the current Leader can continue collection withi
 
 The election whitelist has been supported since DataKit [1.35.0](changelog.md#cl-1.35.0) and **applies to both DataWay/Kodo and Operator**. It limits which DataKit instances can become candidates; it does not select the provider.
 
-- An empty list allows all nodes to participate.
+- An empty list imposes no node-name restriction. A configured label selector must still match.
 - A non-empty list allows only nodes whose names match. Other nodes report `banned`.
 - Matching nodes participate in the normal election. List order does not indicate priority. If only one node is listed and it becomes unavailable, nodes outside the list do not automatically take over.
 
@@ -171,6 +171,49 @@ Matching uses the hostname that identifies DataKit in the election. It is exact 
 
 DataKit checks the whitelist at startup. Apply the same list to all DataKit instances participating in the election and restart them for the change to take effect. Operator does not distribute whitelist changes.
 
+#### Kubernetes Node Label Selection {#election-node-label-selector}
+
+When node pools replace nodes and node names change, use Node Labels to select election candidates. Configure the DataKit container environment:
+
+```yaml
+- name: ENV_ENABLE_ELECTION
+  value: "on"
+- name: ENV_ELECTION_NODE_LABEL_SELECTOR
+  value: "example.com/node-pool in (pool-a,pool-b),example.com/db-access=true"
+```
+
+Alternatively, configure *datakit.conf* used inside Kubernetes:
+
+```toml
+[election]
+  enable = true
+  node_label_selector = "example.com/node-pool in (pool-a,pool-b),example.com/db-access=true"
+```
+
+For Helm deployments, set `ENV_ELECTION_NODE_LABEL_SELECTOR` through the existing `extraEnvs` in *values.yaml*, and keep `datakit.enabled_election: true`.
+
+The selector uses standard Kubernetes label selector syntax. Comma-separated requirements are ANDed; use `in` to allow several values for one label. Supported forms also include `=`, `==`, `!=`, `notin`, existence (`key`), and absence (`!key`). Both `!=` and `notin` can match nodes missing the label; prefer explicit positive conditions such as `example.com/db-access=true` for admission rules.
+
+The name whitelist and label selector can coexist. They use **AND (intersection)** semantics; neither overrides the other. With election enabled inside Kubernetes, candidates are selected as follows:
+
+| `node_whitelist` | `node_label_selector` | Eligible candidates |
+| --- | --- | --- |
+| Empty | Empty | All nodes |
+| Non-empty | Empty | Nodes matching the name whitelist |
+| Empty | Non-empty | Nodes matching the label selector |
+| Non-empty | Non-empty | Nodes matching both filters |
+
+For example, if the name whitelist allows A and B while the selector matches B and C, only B may participate. An empty intersection means no node can become Leader; restrictions are never relaxed automatically. To accommodate replacement nodes, leave the name whitelist empty and configure only the label selector.
+
+- **Kubernetes only**: DataKit detects Kubernetes through a non-empty `KUBERNETES_SERVICE_PORT` environment variable. Outside Kubernetes, the selector is ignored. The default empty selector imposes no label restriction and does not enable election.
+- **Actual Node labels**: DataKit locates the Node using `ENV_K8S_NODE_NAME`, with legacy `NODE_NAME` as a fallback. Hostname overrides through `ENV_HOSTNAME` or `ENV_K8S_CLUSTER_NODE_NAME` do not affect this lookup. APIServer access uses the in-cluster ServiceAccount and requires `nodes/get`, already included in standard deployment templates. The container input and host-tag mappings are not required.
+- **Fixed after the first successful read**: Only matching nodes may participate. A mismatch remains `banned` without further label reads for this process. Replacement instances evaluate their own Node labels; changes to labels or selector configuration require a DataKit restart.
+- **Failed reads keep inputs paused**: Missing Node names, credentials or permissions, absent Nodes, and timeouts never admit a candidate. Each Node request has a 5-second timeout. Retries use exponential backoff starting at 1 second and capped at 30 seconds; shutdown cancels requests and waits. The first successful read resolves admission. Non-election collection continues. Logs record the failure reason and retry interval, and the status remains `banned` while waiting. An invalid selector in an enabled Kubernetes election configuration is a configuration error, not an unrestricted selection.
+
+Label selection applies to both DataWay/Kodo and Operator and retains instance-wide election scope. Passing the selector grants candidacy; only winning the election resumes election inputs. MySQL and PostgreSQL database initialization also waits while paused. Inputs with their own `election` option disabled are unaffected.
+
+Configure the same selector on all instances participating in an election, and ensure all run a DataKit version supporting this feature; older versions do not enforce it. To remove the label restriction, clear the selector and restart the instances. Any configured name whitelist still applies.
+
 ### Viewing Election Status {#status}
 
 After the election is configured, you can check the current election status of DataKit by [viewing the monitor](datakit-monitor.md#view). In the `Basic Info` section, there will be a line like this:
@@ -198,7 +241,7 @@ Here's the breakdown:
 
     - **disabled**: The election feature is not enabled.
     - **success**: The election was successfully completed.
-    - **banned**: The election feature is enabled, but it is not on the whitelist allowed for election [:octicons-tag-24: Version-1.35.0](../datakit/changelog.md#cl-1.35.0)
+    - **banned**: Election is enabled, but the node fails the name whitelist or label selector, or is waiting for Node labels. Check election logs for the reason. Name whitelisting has been supported since [:octicons-tag-24: Version-1.35.0](../datakit/changelog.md#cl-1.35.0).
 
 - `host-abc` shows the hostname of the DataKit that was elected in the current namespace.
 

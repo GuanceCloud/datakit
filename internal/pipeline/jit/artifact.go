@@ -19,8 +19,8 @@ import (
 // ValidateReleaseFeatures binds the production package to the measured build.
 // New features require an explicit review here; diagnostic timers never ship.
 func ValidateReleaseFeatures(features []string, toolchain string) error {
-	if len(features) != 1 || features[0] != "scalar-slots" {
-		return fmt.Errorf("JIT release requires exactly features=[scalar-slots], got %v", features)
+	if len(features) != 2 || features[0] != "go-regexp" || features[1] != "scalar-slots" {
+		return fmt.Errorf("JIT release requires exactly features=[go-regexp scalar-slots], got %v", features)
 	}
 	if toolchain != "1.97.1" {
 		return fmt.Errorf("JIT release requires Rust toolchain 1.97.1, got %q", toolchain)

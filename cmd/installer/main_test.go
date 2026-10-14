@@ -6,6 +6,11 @@
 package main
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"errors"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -15,13 +20,196 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/kardianos/service"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/cmd/installer/installer"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/cmd/upgrader/upgrader"
 	apminjUtils "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/apminject/dkrunc/utils"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 )
+
+type offlineInstallService struct {
+	service.Service
+	status             service.Status
+	statusErr          error
+	statusErrAfterStop error
+	stopErr            error
+	stopCalls          int
+	remainRunning      bool
+	onStop             func() error
+}
+
+func (s *offlineInstallService) Status() (service.Status, error) {
+	if s.stopCalls > 0 && s.statusErrAfterStop != nil {
+		return s.status, s.statusErrAfterStop
+	}
+	return s.status, s.statusErr
+}
+
+func (s *offlineInstallService) Stop() error {
+	s.stopCalls++
+	if s.stopErr != nil {
+		return s.stopErr
+	}
+	if s.onStop != nil {
+		if err := s.onStop(); err != nil {
+			return err
+		}
+	}
+	if !s.remainRunning {
+		s.status = service.StatusStopped
+	}
+	return nil
+}
+
+func setupOfflineInstall(t *T.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	oldArgs, oldDatakitDir, oldUpgraderDir := args, datakit.InstallDir, upgrader.InstallDir
+	oldDir, oldWinDir, oldWin32Dir := oldInstallDir, oldInstallDirWin, oldInstallDirWin32
+	oldSystems := append([]service.System(nil), service.AvailableSystems()...)
+	service.ChooseSystem(&fixtureSystem{services: map[string]*fixtureService{}})
+	t.Cleanup(func() {
+		args, upgrader.InstallDir = oldArgs, oldUpgraderDir
+		datakit.SetupWorkDir(oldDatakitDir)
+		service.ChooseSystem(oldSystems...)
+		oldInstallDir, oldInstallDirWin, oldInstallDirWin32 = oldDir, oldWinDir, oldWin32Dir
+	})
+	args = installer.DefaultInstallArgs()
+	args.FlagOffline = true
+	args.FlagDKUpgrade = true
+	datakit.SetupWorkDir(filepath.Join(dir, "安装目录 with spaces", "datakit"))
+	upgrader.InstallDir = filepath.Join(dir, "dk_upgrader")
+	oldInstallDir = filepath.Join(dir, "legacy")
+	oldInstallDirWin, oldInstallDirWin32 = oldInstallDir, oldInstallDir
+	return dir
+}
+
+func writeOfflineArchive(t *T.T, path, name, content string) string {
+	t.Helper()
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gw)
+	require.NoError(t, tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(content))}))
+	_, err := tw.Write([]byte(content))
+	require.NoError(t, err)
+	require.NoError(t, tw.Close())
+	require.NoError(t, gw.Close())
+	require.NoError(t, os.WriteFile(path, buf.Bytes(), 0o644))
+	return path
+}
+
+func TestPrepareOfflineInstallStopsBeforeExtract(t *T.T) {
+	dir := setupOfflineInstall(t)
+	args.FlagUpgraderEnabled = 1
+	binary := filepath.Join(datakit.InstallDir, "datakit.exe")
+	require.NoError(t, os.MkdirAll(datakit.InstallDir, 0o755))
+	require.NoError(t, os.WriteFile(binary, []byte("old"), 0o644))
+	args.FlagSrc = strings.Join([]string{
+		writeOfflineArchive(t, filepath.Join(dir, "datakit-windows-amd64.tar.gz"), "datakit.exe", "new"),
+		writeOfflineArchive(t, filepath.Join(dir, "dk_upgrader-windows-amd64.tar.gz"), "dk_upgrader.exe", "upgrader"),
+		writeOfflineArchive(t, filepath.Join(dir, "data.tar.gz"), "data.txt", "resources"),
+	}, ",")
+	svc := &offlineInstallService{status: service.StatusRunning, onStop: func() error {
+		data, err := os.ReadFile(binary)
+		if err != nil {
+			return err
+		}
+		if string(data) != "old" {
+			return fmt.Errorf("running executable was replaced before stopping the service")
+		}
+		return nil
+	}}
+	require.NoError(t, prepareInstall(svc))
+	assert.Equal(t, 1, svc.stopCalls)
+	for path, want := range map[string]string{
+		binary: "new",
+		filepath.Join(upgrader.InstallDir, "dk_upgrader.exe"): "upgrader",
+		filepath.Join(datakit.InstallDir, "data.txt"):         "resources",
+	} {
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, want, string(data))
+	}
+}
+
+func TestPrepareOfflineInstallWithoutRunningService(t *T.T) {
+	for _, status := range []service.Status{service.StatusUnknown, service.StatusStopped} {
+		t.Run(fmt.Sprint(status), func(t *T.T) {
+			dir := setupOfflineInstall(t)
+			args.FlagSrc = writeOfflineArchive(t, filepath.Join(dir, "datakit.tar.gz"), "datakit.exe", "new")
+			svc := &offlineInstallService{status: status}
+			if status == service.StatusUnknown {
+				svc.statusErr = service.ErrNotInstalled
+			}
+			require.NoError(t, prepareInstall(svc))
+			assert.Equal(t, 0, svc.stopCalls)
+			data, err := os.ReadFile(filepath.Join(datakit.InstallDir, "datakit.exe"))
+			require.NoError(t, err)
+			assert.Equal(t, "new", string(data))
+		})
+	}
+}
+
+func TestPrepareOfflineInstallServiceFailure(t *T.T) {
+	failure := errors.New("access denied")
+	for _, tc := range []struct {
+		name string
+		svc  offlineInstallService
+	}{
+		{name: "status", svc: offlineInstallService{statusErr: failure}},
+		{name: "stop", svc: offlineInstallService{status: service.StatusRunning, stopErr: failure}},
+		{name: "after-stop", svc: offlineInstallService{status: service.StatusRunning, statusErrAfterStop: failure}},
+		{name: "still-running", svc: offlineInstallService{status: service.StatusRunning, remainRunning: true}},
+		{name: "unknown", svc: offlineInstallService{status: service.StatusUnknown}},
+	} {
+		t.Run(tc.name, func(t *T.T) {
+			dir := setupOfflineInstall(t)
+			args.FlagSrc = writeOfflineArchive(t, filepath.Join(dir, "datakit.tar.gz"), "datakit.exe", "new")
+			err := prepareInstall(&tc.svc)
+			require.Error(t, err)
+			if tc.name != "unknown" && tc.name != "still-running" {
+				assert.ErrorIs(t, err, failure)
+			}
+			_, err = os.Stat(filepath.Join(datakit.InstallDir, "datakit.exe"))
+			assert.True(t, os.IsNotExist(err), "service failure must prevent extraction")
+		})
+	}
+}
+
+func TestStopServiceOnlineFailure(t *T.T) {
+	setupOfflineInstall(t)
+	args.FlagOffline = false
+	failure := errors.New("access denied")
+	assert.ErrorIs(t, args.StopService(&offlineInstallService{statusErr: failure}), failure)
+	assert.ErrorIs(t, args.StopService(&offlineInstallService{status: service.StatusRunning, stopErr: failure}), failure)
+}
+
+func TestPrepareOfflineInstallPackageFailure(t *T.T) {
+	for _, name := range []string{"missing", "corrupt", "jar", "empty"} {
+		t.Run(name, func(t *T.T) {
+			dir := setupOfflineInstall(t)
+			bad := filepath.Join(dir, "bad.tar.gz")
+			switch name {
+			case "corrupt":
+				require.NoError(t, os.WriteFile(bad, []byte("invalid archive"), 0o644))
+			case "jar":
+				bad = filepath.Join(dir, "dd-java-agent.jar")
+			}
+			later := writeOfflineArchive(t, filepath.Join(dir, "data.tar.gz"), "data.txt", "resources")
+			args.FlagSrc = bad + "," + later
+			if name == "empty" {
+				args.FlagSrc = ""
+			}
+			err := prepareInstall(&offlineInstallService{status: service.StatusStopped})
+			require.Error(t, err)
+			_, err = os.Stat(filepath.Join(datakit.InstallDir, "data.txt"))
+			assert.True(t, os.IsNotExist(err), "package failure must prevent processing later packages")
+		})
+	}
+}
 
 func Test_trimFileName(t *T.T) {
 	t.Run(`basic`, func(t *T.T) {
@@ -104,7 +292,9 @@ func TestCopyFileAtomic(t *T.T) {
 
 	info, err := os.Stat(dst)
 	assert.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o755), info.Mode().Perm())
+	if runtime.GOOS != datakit.OSWindows {
+		assert.Equal(t, os.FileMode(0o755), info.Mode().Perm())
+	}
 }
 
 func TestInstallTemplateDoesNotInstallCompletion(t *T.T) {

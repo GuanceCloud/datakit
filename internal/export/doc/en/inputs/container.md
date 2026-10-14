@@ -218,6 +218,8 @@ For all of the following data collections, a global tag named `host` is appended
 
 ## Logs {#logging}
 
+Kubernetes Event collection automatically recovers from WATCH disconnects and expired resource versions. Startup and Leader changes replay retained events whose last occurrence was within the preceding 10 seconds, which may produce duplicates; live WATCH events are not time-filtered. Handoff gaps longer than 10 seconds, deleted events and overwritten intermediate versions may leave unrecoverable gaps. DataKit logs the replay window and event statistics.
+
 {{ range $i, $m := .Measurements }}
 
 {{if eq $m.Type "logging"}}

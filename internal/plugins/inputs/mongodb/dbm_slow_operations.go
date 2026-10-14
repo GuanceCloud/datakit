@@ -11,7 +11,6 @@ import (
 	"sort"
 	"time"
 
-	"github.com/DataDog/datadog-agent/pkg/obfuscate"
 	"github.com/GuanceCloud/cliutils/point"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 	dkio "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io"
@@ -19,6 +18,8 @@ import (
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/ntp"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo/options"
+
+	"github.com/DataDog/datadog-agent/pkg/obfuscate"
 )
 
 const (
@@ -140,8 +141,10 @@ func (ipt *Input) runSlowOperations(ctx context.Context) {
 		} else {
 			collectCtx, cancel := context.WithTimeout(ctx, duration)
 			start := time.Now()
-			points, cursors, err := ipt.collectMongoDBSlowOperations(collectCtx, commandObfuscator)
-			cancel()
+			points, cursors, querySamples, err := ipt.collectMongoDBSlowOperations(
+				collectCtx,
+				commandObfuscator,
+			)
 			if err != nil {
 				ipt.feeder.FeedLastError(err.Error(),
 					metrics.WithLastErrorInput(inputName),
@@ -164,6 +167,11 @@ func (ipt *Input) runSlowOperations(ctx context.Context) {
 			} else {
 				ipt.slowOperationsState.updateCursors(cursors)
 			}
+			// Plan failures must not prevent logs from being fed or advancing their cursor.
+			if err == nil {
+				ipt.collectMongoDBPlans(collectCtx, querySamples)
+			}
+			cancel()
 		}
 
 		select {
@@ -184,9 +192,9 @@ func (ipt *Input) runSlowOperations(ctx context.Context) {
 func (ipt *Input) collectMongoDBSlowOperations(
 	ctx context.Context,
 	commandObfuscator *obfuscate.Obfuscator,
-) ([]*point.Point, map[string]time.Time, error) {
+) ([]*point.Point, map[string]time.Time, []mongoDBQuerySample, error) {
 	if len(ipt.mgoSvrs) == 0 {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	if ipt.slowOperationsState == nil {
 		ipt.slowOperationsState = newSlowOperationsState()
@@ -194,18 +202,19 @@ func (ipt *Input) collectMongoDBSlowOperations(
 
 	svr := ipt.mgoSvrs[0]
 	if !svr.canCollectDBM(ctx) {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 
 	databases, err := ipt.slowOperationDatabases(ctx, svr)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	collectionTime := ntp.Now()
 	remaining := ipt.slowOperationsLimit()
 	points := make([]*point.Point, 0)
 	nextCursors := make(map[string]time.Time)
+	var querySamples []mongoDBQuerySample
 	for _, databaseName := range databases {
 		if remaining <= 0 {
 			break
@@ -219,7 +228,14 @@ func (ipt *Input) collectMongoDBSlowOperations(
 			nextCursors[databaseName] = collectionTime
 			continue
 		}
-		rows, err := loadMongoDBSlowOperations(ctx, svr, databaseName, from, collectionTime, remaining)
+		rows, err := loadMongoDBSlowOperations(
+			ctx,
+			svr,
+			databaseName,
+			from,
+			collectionTime,
+			remaining,
+		)
 		if err != nil {
 			log.Warnf("query MongoDB slow operations from database %s on %s failed: %s", databaseName, svr.host, err)
 			continue
@@ -236,11 +252,23 @@ func (ipt *Input) collectMongoDBSlowOperations(
 				continue
 			}
 			points = append(points, buildMongoDBSlowOperationPoint(svr, row))
+			querySample := mongoDBQuerySample{
+				databaseName:        row.databaseName,
+				collection:          row.collection,
+				operation:           row.operation,
+				command:             rawRow.Command,
+				querySignature:      row.querySignature,
+				normalizedQueryHash: row.normalizedQueryHash,
+				statement:           row.message,
+				timestamp:           row.timestamp,
+				source:              "slow_query",
+			}
+			querySamples = ipt.appendMongoDBQuerySample(querySamples, querySample)
 		}
 		remaining -= int64(len(rows))
 	}
 
-	return points, nextCursors, nil
+	return points, nextCursors, querySamples, nil
 }
 
 func (ipt *Input) slowOperationDatabases(ctx context.Context, svr *MongodbServer) ([]string, error) {
@@ -363,7 +391,13 @@ func loadMongoDBSlowOperations(
 	}}}
 	findOptions := options.Find().
 		SetSort(bson.D{{Key: "ts", Value: 1}}).
-		SetLimit(limit)
+		SetLimit(limit).
+		SetProjection(bson.D{
+			{
+				Key:   "execStats",
+				Value: 0,
+			},
+		})
 	if deadline, ok := ctx.Deadline(); ok {
 		if maxTime := time.Until(deadline); maxTime > 0 {
 			findOptions.SetMaxTime(maxTime)

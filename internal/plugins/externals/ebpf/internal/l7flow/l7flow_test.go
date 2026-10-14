@@ -55,15 +55,28 @@ func TestAPIFlowTracerStopCancelsInternalContext(t *testing.T) {
 
 	tracer.stop()
 	select {
-	case <-tracer.tracer.connWatcher.stopCh:
+	case <-tracer.ctx.Done():
 	case <-time.After(time.Second):
 		t.Fatal("internal tracer context was not canceled")
 	}
 }
 
+func TestAPIFlowTracerCanceledBeforeRunDoesNotStartCollectors(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	tracer := NewAPIFlowTracer(ctx)
+	cancel()
+	if err := tracer.Run(ctx, nil, nil, false, time.Second); err != context.Canceled {
+		t.Fatalf("expected cancellation before collector startup: %v", err)
+	}
+	if tracer.tracer != nil {
+		t.Fatal("canceled tracer started decoding workers")
+	}
+	tracer.Close()
+}
+
 func TestFilterUnavailableAPIFlowKernelProbesDropsMissingKernelProbe(t *testing.T) {
 	probes := []*bpfutil.HookSpec{
-		{ID: bpfutil.HookID{Program: apiflowSchedGetAffinityProgram, UID: apiflowSchedGetAffinityUID}},
+		{ID: bpfutil.HookID{Program: "kprobe__optional_function", UID: "optional_function_apiflow"}},
 		{ID: bpfutil.HookID{Program: "tracepoint__sys_enter_read"}},
 		{ID: bpfutil.HookID{Program: "kprobe__tcp_close", UID: "tcp_close_apiflow"}},
 	}
@@ -72,7 +85,7 @@ func TestFilterUnavailableAPIFlowKernelProbesDropsMissingKernelProbe(t *testing.
 		return symbol == "tcp_close", nil
 	})
 
-	if hasProbeProgram(got, apiflowSchedGetAffinityProgram) {
+	if hasProbeProgram(got, "kprobe__optional_function") {
 		t.Fatal("expected missing sched_getaffinity probe to be filtered out")
 	}
 	if !hasProbeProgram(got, "tracepoint__sys_enter_read") {
@@ -85,14 +98,14 @@ func TestFilterUnavailableAPIFlowKernelProbesDropsMissingKernelProbe(t *testing.
 
 func TestFilterUnavailableAPIFlowKernelProbesKeepsProbeOnLookupError(t *testing.T) {
 	probes := []*bpfutil.HookSpec{
-		{ID: bpfutil.HookID{Program: apiflowSchedGetAffinityProgram, UID: apiflowSchedGetAffinityUID}},
+		{ID: bpfutil.HookID{Program: "kprobe__optional_function", UID: "optional_function_apiflow"}},
 	}
 
 	got := filterUnavailableAPIFlowKernelProbesWithLookup(probes, func(string) (bool, error) {
 		return false, errors.New("kallsyms unavailable")
 	})
 
-	if !hasProbeProgram(got, apiflowSchedGetAffinityProgram) {
+	if !hasProbeProgram(got, "kprobe__optional_function") {
 		t.Fatal("expected probe to be kept when symbol detection is unavailable")
 	}
 }
@@ -184,7 +197,6 @@ func TestTracepointEventExistsInRoots(t *testing.T) {
 func TestHasAPIFlowSyscallTracepoint(t *testing.T) {
 	if hasAPIFlowSyscallTracepoint([]*bpfutil.HookSpec{
 		{ID: bpfutil.HookID{Program: "kprobe__tcp_close"}},
-		{ID: apiflowKpFlushHookID},
 	}) {
 		t.Fatal("did not expect kprobes alone to satisfy apiflow syscall capture")
 	}

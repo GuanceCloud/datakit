@@ -31,6 +31,7 @@ import (
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/ntp"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs/snmp/lldp"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs/snmp/pinger"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs/snmp/snmpmeasurement"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs/snmp/snmprefiles"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs/snmp/snmputil"
@@ -97,6 +98,7 @@ type Input struct {
 	DiscoveryIgnoredIPs []string          `toml:"discovery_ignored_ip"`
 	Tags                map[string]string `toml:"tags"`
 	Traps               TrapsConfig       `toml:"traps"`
+	PingConfig          PingConfig        `toml:"ping"`
 	Election            bool              `toml:"election"`
 	DeviceNamespace     string            `toml:"device_namespace"`
 	EnablePickingData   bool              `toml:"enable_picking_data"`
@@ -149,6 +151,7 @@ type Input struct {
 	trapMu               sync.Mutex
 	trapTerminated       bool
 	trapServer           *traps.TrapServer
+	devicePinger         pinger.Pinger
 
 	ptsTime time.Time
 
@@ -673,6 +676,9 @@ func (ipt *Input) doCollectObject(deviceIP string, device *deviceInfo) {
 func (ipt *Input) doCollectMetrics(deviceIP string, device *deviceInfo) {
 	collectStart := time.Now()
 	points := ipt.CollectingMeasurements(deviceIP, device, false)
+	if pingPoint := ipt.collectPing(deviceIP, device, ipt.ptsTime); pingPoint != nil {
+		points = append(points, pingPoint)
+	}
 	if len(points) == 0 {
 		return
 	}
@@ -745,6 +751,10 @@ func (ipt *Input) CollectingMeasurements(deviceIP string, device *deviceInfo, is
 				data.Tags = inputs.MergeTags(ipt.Tagger.HostTags(), data.Tags, "")
 			}
 
+			if ipt.devicePinger != nil && device.pingReachable != nil {
+				data.Fields[pingReachableMetric] = *device.pingReachable
+			}
+
 			sobj := &snmpmeasurement.SNMPObject{
 				Name:   snmpmeasurement.SNMPObjectName,
 				Tags:   data.Tags,
@@ -754,7 +764,7 @@ func (ipt *Input) CollectingMeasurements(deviceIP string, device *deviceInfo, is
 			pts = append(pts, sobj.Point())
 		}
 	} else {
-		ipt.doCollectCore(deviceIP, device, tn, &fts, false) // metric not collect meta
+		deviceReachable := ipt.doCollectCore(deviceIP, device, tn, &fts, false) // metric not collect meta
 
 		for _, data := range fts.Data {
 			if ipt.Election {
@@ -771,6 +781,7 @@ func (ipt *Input) CollectingMeasurements(deviceIP string, device *deviceInfo, is
 			}
 			pts = append(pts, smtc.Point())
 		}
+		pts = append(pts, ipt.submitDeviceReachableMetric(deviceIP, device, deviceReachable, ipt.ptsTime))
 	}
 
 	return pts
@@ -811,14 +822,14 @@ func (ipt *Input) doCollectCore(ip string,
 	tn time.Time,
 	fts *tagFields,
 	collectObject bool,
-) {
+) bool {
 	deviceReachable, tags, values, checkErr, isErrClosed := device.getValuesAndTags(collectObject && ipt.CollectTopology)
 	if checkErr != nil {
 		if isErrClosed && len(device.Subnet) > 0 {
 			// used for ignore closed devices failed report
 			if _, ok := ipt.mDynamicDevices.Load(ip); !ok {
 				// not found means already deleted it in autodiscovery mode.
-				return
+				return deviceReachable
 			}
 		}
 		l.Warnf("getValuesAndTags failed, ip=%s: %v", ip, checkErr)
@@ -858,6 +869,7 @@ func (ipt *Input) doCollectCore(ip string,
 	}
 
 	aggregateDeviceData(&metricData, fts, &metaData, tags, ipt)
+	return deviceReachable
 }
 
 type tagFields struct {
@@ -1309,6 +1321,9 @@ func (ipt *Input) assignFieldNameSpecified(arr []string) {
 }
 
 func (ipt *Input) ValidateConfig() error {
+	if err := ipt.configurePing(); err != nil {
+		return err
+	}
 	ipt.mAutoDiscovery = make(map[string]*discoveryInfo)
 	ipt.mSpecificDevices = make(map[string]*deviceInfo)
 	ipt.mDiscoveryIgnoredIPs = make(map[string]struct{})

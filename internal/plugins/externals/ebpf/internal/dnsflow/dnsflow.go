@@ -10,12 +10,15 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/GuanceCloud/cliutils/logger"
 	"github.com/GuanceCloud/cliutils/point"
 	"github.com/google/gopacket/afpacket"
+
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/networkdiag"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/pkg/cli"
 )
 
@@ -45,19 +48,26 @@ func SetK8sNetInfo(n *cli.K8sInfo) {
 
 func NewDNSFlowTracer() *DNSFlowTracer {
 	return &DNSFlowTracer{
-		statsMap:          map[DNSQAKey]DNSStats{},
 		pInfoCh:           make(chan *DNSPacketInfo, 1024),
 		pendingQueryLimit: dnsPendingQueryLimit(),
 	}
 }
 
 type DNSFlowTracer struct {
-	statsMap          map[DNSQAKey]DNSStats
+	diagnostics       *networkdiag.Monitor
+	statsMap          dnsPendingQueries
+	timeoutSink       func(DNSQAKey, DNSStats)
 	pInfoCh           chan *DNSPacketInfo
+	packetQueueBytes  atomic.Int64
 	pendingQueryLimit int
+	nextLimitSweep    time.Time
 
 	lastTPacketStats tpacketStatsSnapshot
+	lossEpoch        atomic.Uint64
+	appliedLossEpoch uint64
 }
+
+func (tracer *DNSFlowTracer) SetDiagnostics(m *networkdiag.Monitor) { tracer.diagnostics = m }
 
 func dnsPendingQueryLimit() int {
 	raw := strings.TrimSpace(os.Getenv(pendingQueryLimitEnv))
@@ -107,59 +117,93 @@ func (tracer *DNSFlowTracer) updateDNSStats(packetInfo *DNSPacketInfo, dnsRecord
 	if tracer == nil || packetInfo == nil {
 		return nil
 	}
-	if tracer.statsMap == nil {
-		tracer.statsMap = map[DNSQAKey]DNSStats{}
+
+	epoch := tracer.applyCaptureLoss()
+	if packetInfo.LossEpoch < epoch {
+		return nil
 	}
-
-	stats, ok := tracer.statsMap[packetInfo.Key]
-
-	if !ok {
-		if !packetInfo.QR { // query
-			if tracer.pendingQueryLimit <= 0 {
-				tracer.pendingQueryLimit = defaultPendingQueryLimit
-			}
-			if len(tracer.statsMap) >= tracer.pendingQueryLimit {
-				timeoutStats := tracer.checkTimeoutDNSQuery()
-				if len(timeoutStats) > 0 {
-					exporter.AddCacheEvictions("dnsflow", "pending_queries", "timeout_on_limit", len(timeoutStats))
+	if packetInfo.QR && packetInfo.Key.Question == "" && packetInfo.Key.QuestionType == "" {
+		// Some error responses omit the question. Match only one outstanding
+		// transaction in that transport tuple and namespace.
+		matched, unique := tracer.statsMap.Unique(packetInfo.Key)
+		if !unique {
+			exporter.IncBPFEventDrop("dnsflow", "response", "ambiguous_questionless")
+			return nil
+		}
+		packetInfo.Key = matched
+	}
+	if !packetInfo.QR {
+		if _, exists := tracer.statsMap.Get(packetInfo.Key); exists {
+			return nil
+		}
+		if tracer.pendingQueryLimit <= 0 {
+			tracer.pendingQueryLimit = defaultPendingQueryLimit
+		}
+		if tracer.statsMap.Len() >= tracer.pendingQueryLimit && time.Now().After(tracer.nextLimitSweep) {
+			// Outages must not make every rejected query scan the full table.
+			tracer.nextLimitSweep = time.Now().Add(time.Second)
+			timeoutStats := tracer.checkTimeoutDNSQuery()
+			if tracer.timeoutSink != nil {
+				for key, stats := range timeoutStats {
+					tracer.timeoutSink(key, stats)
 				}
 			}
-			if len(tracer.statsMap) >= tracer.pendingQueryLimit {
-				exporter.IncBPFEventDrop("dnsflow", "query", "pending_query_limit")
-				return nil
+			if len(timeoutStats) > 0 {
+				exporter.AddCacheEvictions("dnsflow", "pending_queries", "timeout_on_limit", len(timeoutStats))
 			}
-			tracer.statsMap[packetInfo.Key] = DNSStats{
-				TS:          packetInfo.TS,
-				Timeout:     false,
-				Responded:   false,
-				RCODE:       -1,
-				QueryDomain: packetInfo.QueryDomain,
-				QueryType:   packetInfo.QueryType,
+		}
+		// Expiration may have applied a newer loss epoch while the packet was waiting.
+		if packetInfo.LossEpoch < tracer.applyCaptureLoss() {
+			return nil
+		}
+		if tracer.statsMap.Len() >= tracer.pendingQueryLimit {
+			exporter.IncBPFEventDrop("dnsflow", "query", "pending_query_limit")
+			if tracer.diagnostics != nil {
+				tracer.diagnostics.Count("dns_query_unknown", 1)
 			}
 			return nil
 		}
-	} else {
-		if packetInfo.QR { // answer
-			if stats.QueryDomain == "" {
-				stats.QueryDomain = packetInfo.QueryDomain
-			}
-			if stats.QueryType == "" {
-				stats.QueryType = packetInfo.QueryType
-			}
-			stats.RespTime = packetInfo.TS.Sub(stats.TS)
-			stats.RCODE = int(packetInfo.RCODE)
-			stats.Timeout = false
-			delete(tracer.statsMap, packetInfo.Key)
-			if !stats.Responded {
-				stats.Responded = true
-				if dnsRecord != nil {
-					dnsRecord.addRecord(packetInfo)
-				}
-				return &stats
-			}
+		tracer.statsMap.Set(packetInfo.Key, DNSStats{TS: packetInfo.TS, RCODE: -1,
+			QueryDomain: packetInfo.QueryDomain, QueryType: packetInfo.QueryType})
+		return nil
+	}
+	stats, exists := tracer.statsMap.Get(packetInfo.Key)
+	if !exists || packetInfo.TS.Before(stats.TS) {
+		return nil
+	}
+	if stats.QueryDomain == "" {
+		stats.QueryDomain = packetInfo.QueryDomain
+	}
+	if stats.QueryType == "" {
+		stats.QueryType = packetInfo.QueryType
+	}
+	stats.RespTime, stats.RCODE = packetInfo.TS.Sub(stats.TS), int(packetInfo.RCODE)
+	stats.Timeout = false
+	tracer.statsMap.Delete(packetInfo.Key)
+	if !stats.Responded {
+		stats.Responded = true
+		if dnsRecord != nil && packetInfo.RCODE == 0 {
+			dnsRecord.addRecord(packetInfo)
 		}
+		tracer.observeDNS(packetInfo.Key, stats)
+		return &stats
 	}
 	return nil
+}
+
+func (tracer *DNSFlowTracer) applyCaptureLoss() uint64 {
+	epoch := tracer.lossEpoch.Load()
+	if epoch != tracer.appliedLossEpoch {
+		exporter.AddCacheEvictions("dnsflow", "pending_queries", "capture_loss", tracer.statsMap.Len())
+		if tracer.diagnostics != nil {
+			tracer.diagnostics.Health(map[string]int64{"dns_capture_loss_epoch_total": int64(epoch)}, nil)
+			tracer.diagnostics.Observe(networkdiag.Observation{Entity: networkdiag.Entity{Scope: "collector", Service: "dns_capture"}, Type: "capture_loss", Level: "warn", Count: epoch - tracer.appliedLossEpoch, Partial: true,
+				Sample: networkdiag.Sample{AtNS: time.Now().UnixNano(), Stage: "dns_capture", Detail: "capture loss invalidated pending DNS queries; missing responses are not reported as timeouts"}})
+		}
+		tracer.statsMap.Reset()
+		tracer.appliedLossEpoch = epoch
+	}
+	return epoch
 }
 
 func (tracer *DNSFlowTracer) checkTimeoutDNSQuery() map[DNSQAKey]DNSStats {
@@ -167,15 +211,32 @@ func (tracer *DNSFlowTracer) checkTimeoutDNSQuery() map[DNSQAKey]DNSStats {
 	if tracer == nil {
 		return qaStats
 	}
-	for k, v := range tracer.statsMap {
-		if !v.Responded && time.Since(v.TS) > DNSTIMEOUT {
-			v.Responded = true
-			v.Timeout = true
+	epoch := tracer.applyCaptureLoss()
+	now := time.Now()
+	tracer.statsMap.Range(func(k DNSQAKey, v DNSStats) {
+		if !v.Responded && now.Sub(v.TS) > DNSTIMEOUT {
+			v.Responded, v.Timeout = true, true
 			qaStats[k] = v
-			delete(tracer.statsMap, k)
 		}
+	})
+	if !tracer.commitTimeoutDNSStats(epoch, qaStats) {
+		return map[DNSQAKey]DNSStats{}
 	}
 	return qaStats
+}
+
+// Validate the loss boundary after collecting candidates, before publishing a
+// missing response. Later loss belongs to a later observation boundary.
+func (tracer *DNSFlowTracer) commitTimeoutDNSStats(epoch uint64, stats map[DNSQAKey]DNSStats) bool {
+	if tracer.lossEpoch.Load() != epoch {
+		tracer.applyCaptureLoss()
+		return false
+	}
+	for key, stat := range stats {
+		tracer.statsMap.Delete(key)
+		tracer.observeDNS(key, stat)
+	}
+	return true
 }
 
 func (tracer *DNSFlowTracer) appendTimeoutDNSStats(agg *FlowAgg) {
@@ -191,6 +252,12 @@ func (tracer *DNSFlowTracer) appendTimeoutDNSStats(agg *FlowAgg) {
 	}
 }
 
+func (tracer *DNSFlowTracer) newPacketReader() *dnsPacketReader {
+	r := newDNSPacketReader()
+	r.onLoss = func() { tracer.lossEpoch.Add(1) }
+	return r
+}
+
 func (tracer *DNSFlowTracer) readPacket(ctx context.Context, tp *afpacket.TPacket) {
 	if tracer == nil || tp == nil {
 		return
@@ -202,42 +269,57 @@ func (tracer *DNSFlowTracer) readPacket(ctx context.Context, tp *afpacket.TPacke
 		tracer.pInfoCh = make(chan *DNSPacketInfo, 1024)
 	}
 
-	dnsParser := NewDNSParse()
+	reader := tracer.newPacketReader()
+	defer tp.Close()
+	defer tracer.finalDNSPacketStats(tp)
+	defer func() { tracer.drainDNSPackets(tp, reader) }()
+	lastStats := time.Now()
 	for {
-		dnsParser.layers = dnsParser.layers[:0]
-
+		if ctx.Err() != nil {
+			return
+		}
 		d, ci, err := tp.ZeroCopyReadPacketData()
 		ts := ci.Timestamp
+		if time.Since(lastStats) >= time.Second {
+			lastStats = time.Now()
+			if _, s3, statErr := tp.SocketStats(); statErr == nil {
+				drops := uint64(s3.Drops())
+				if drops > tracer.lastTPacketStats.drops {
+					tracer.lossEpoch.Add(1)
+					reader = tracer.newPacketReader()
+				}
+				tracer.lastTPacketStats.observe("dnsflow", uint64(s3.Packets()), drops, uint64(s3.QueueFreezes()))
+			} else {
+				exporter.IncBPFMapObserveError("dnsflow", "packet_socket", "stats")
+			}
+		}
 		if err != nil {
 			select {
 			case <-ctx.Done():
-				tp.Close()
 				return
 			default:
 			}
 			if errors.Is(err, afpacket.ErrTimeout) {
 				continue
 			}
+			tracer.lossEpoch.Add(1)
+			reader = tracer.newPacketReader()
+			exporter.IncBPFEventDrop("dnsflow", "packet", "read_error")
 			continue
 		}
 
-		if err := dnsParser.DecodeLayers(d, &dnsParser.layers); err != nil {
+		epoch := tracer.lossEpoch.Load()
+		infos := reader.Decode(d, ts)
+		if tracer.lossEpoch.Load() != epoch {
+			reader = tracer.newPacketReader()
 			continue
 		}
-
-		pinfo, err := ReadPacketInfoFromDNSParser(ts, &dnsParser)
-		if err != nil {
-			continue
-		}
-
-		select {
-		case <-ctx.Done():
-			tp.Close()
-			return
-		case tracer.pInfoCh <- pinfo:
-		default:
-			l.Debug("pinfoCh full")
-			exporter.IncBPFEventDrop("dnsflow", "packet", "queue_full")
+		for _, pinfo := range infos {
+			pinfo.LossEpoch = epoch
+			if !tracer.enqueueDNSPacket(ctx, pinfo) {
+				reader = tracer.newPacketReader()
+				break
+			}
 		}
 	}
 }
@@ -254,29 +336,27 @@ func (tracer *DNSFlowTracer) Run(ctx context.Context, tp *afpacket.TPacket,
 	if tracer.pInfoCh == nil {
 		tracer.pInfoCh = make(chan *DNSPacketInfo, 1024)
 	}
-	if tracer.statsMap == nil {
-		tracer.statsMap = map[DNSQAKey]DNSStats{}
-	}
 
-	mCh := make(chan []*point.Point, 256)
+	if tracer.diagnostics != nil {
+		tracer.diagnostics.Health(nil, map[string]bool{"dns_capture": true})
+	}
 	agg := FlowAgg{}
-	go func() {
-		ticker := time.NewTicker(time.Minute * 5)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ticker.C:
-				if _, s3, err := tp.SocketStats(); err == nil {
-					tracer.lastTPacketStats.observe("dnsflow",
-						uint64(s3.Packets()), uint64(s3.Drops()), uint64(s3.QueueFreezes()))
-				}
-			case <-ctx.Done():
-				return
-			}
+	tracer.timeoutSink = func(key DNSQAKey, stats DNSStats) {
+		if err := agg.Append(key, stats); err != nil {
+			l.Debug(err)
 		}
-	}()
-	go tracer.readPacket(ctx, tp)
-	go func() {
+	}
+	defer func() { tracer.timeoutSink = nil }()
+	readerDone := make(chan struct{})
+	go func() { defer close(readerDone); tracer.readPacket(ctx, tp) }()
+	flush := func() {
+		pts := agg.ToPoint(gTag, k8sNetInfo)
+		agg.Clean()
+		if err := exporter.FeedPoint(inputName, point.Network, pts); err != nil {
+			l.Error(err)
+		}
+	}
+	func() {
 		flushTicker := time.NewTicker(time.Second * 30)
 		timeoutTicker := time.NewTicker(DNSTIMEOUT)
 		defer flushTicker.Stop()
@@ -287,8 +367,9 @@ func (tracer *DNSFlowTracer) Run(ctx context.Context, tp *afpacket.TPacket,
 				tracer.appendTimeoutDNSStats(&agg)
 				exporter.ObserveAggEntries("dnsflow", agg.Len())
 			case <-flushTicker.C:
-				exporter.ObserveCacheEntries("dnsflow", "pending_queries", len(tracer.statsMap))
+				exporter.ObserveCacheEntries("dnsflow", "pending_queries", tracer.statsMap.Len())
 				exporter.ObserveCacheEntries("dnsflow", "packet_queue", len(tracer.pInfoCh))
+				exporter.ObserveCacheBytes("dnsflow", "packet_queue", tracer.packetQueueBytes.Load())
 				tracer.appendTimeoutDNSStats(&agg)
 
 				exporter.ObserveAggEntries("dnsflow", agg.Len())
@@ -296,40 +377,30 @@ func (tracer *DNSFlowTracer) Run(ctx context.Context, tp *afpacket.TPacket,
 				pts := agg.ToPoint(gTag, k8sNetInfo)
 				agg.Clean()
 				exporter.ObserveAggEntries("dnsflow", 0)
-				select {
-				case mCh <- pts:
-					exporter.ObserveAggFlush("dnsflow", len(pts), time.Since(flushStart), "ok")
-				default:
-					l.Warn("mCh full, drop data")
-					exporter.ObserveAggFlush("dnsflow", len(pts), time.Since(flushStart), "drop_channel")
+				if err := exporter.FeedPoint(inputName, point.Network, pts); err != nil {
+					exporter.ObserveAggFlush("dnsflow", len(pts), time.Since(flushStart), "error")
+					l.Error(err)
+				} else {
+					exporter.ObserveAggFlush("dnsflow", len(pts), time.Since(flushStart), "queued")
 				}
+
 			case pinfo := <-tracer.pInfoCh:
-				if pinfo == nil {
-					exporter.IncBPFEventDrop("dnsflow", "packet", "nil_info")
-					continue
-				}
-				if stats := tracer.updateDNSStats(pinfo, dnsRecord); stats != nil {
-					err := agg.Append(pinfo.Key, *stats)
-					if err != nil {
-						l.Debug(err)
+				tracer.consumeDNSPacket(pinfo, &agg, dnsRecord)
+			case <-ctx.Done():
+				<-readerDone
+				for {
+					select {
+					case pinfo := <-tracer.pInfoCh:
+						tracer.consumeDNSPacket(pinfo, &agg, dnsRecord)
+					default:
+						exporter.AddBPFEventDrop("dnsflow", "query", "shutdown_incomplete", uint64(tracer.statsMap.Len()))
+						tracer.statsMap.Reset()
+						exporter.ObserveCacheBytes("dnsflow", "packet_queue", tracer.packetQueueBytes.Load())
+						flush()
+						return
 					}
 				}
-			case <-ctx.Done():
-				return
 			}
 		}
 	}()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case m := <-mCh:
-			exporter.ObserveCacheEntries("dnsflow", "flush_queue", len(mCh))
-			if len(m) == 0 {
-				l.Debug("dnsflow: no data")
-			} else if err := exporter.FeedPoint(inputName, point.Network, m); err != nil {
-				l.Error(err)
-			}
-		}
-	}
 }

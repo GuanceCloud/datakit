@@ -23,7 +23,7 @@ func TestJITUpstreamMatchOracle(t *testing.T) {
 	})
 }
 
-func TestJITMatchDynamicPatternExtension(t *testing.T) {
+func TestJITMatchRejectsDynamicPatternInPipelineGoProfile(t *testing.T) {
 	const source = `abc = "sss"; add_key(abc, match(abc, abc))`
 	if _, err := NewPlScriptSimple(point.Logging, "match.p", source); err == nil {
 		t.Fatal("expected Go checking rejection")
@@ -38,7 +38,7 @@ func TestJITMatchDynamicPatternExtension(t *testing.T) {
 	}
 	defer runner.Close()
 	check := runner.Check(source)
-	if check.Route != pljit.RouteJITNative || check.Capabilities.Backend != pljit.ExecutionBackendMachineCode {
-		t.Fatalf("dynamic match extension rejected: %+v", check)
+	if check.Route != pljit.RoutePipelineGo || check.Reason != pljit.CheckReasonCompileError {
+		t.Fatalf("dynamic match pattern must be rejected in PipelineGo profile: %+v", check)
 	}
 }

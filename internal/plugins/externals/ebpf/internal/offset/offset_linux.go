@@ -20,8 +20,9 @@ import (
 	"unsafe"
 
 	"github.com/cilium/ebpf"
-	bpfutil "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
 	"golang.org/x/sys/unix"
+
+	bpfutil "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
 )
 
 const (
@@ -29,13 +30,12 @@ const (
 	ConnL3IPv4 = 0x00 // 0x00
 	ConnL3IPv6 = 0x01 // 0x01
 
-	ConnL4Mask                     = 0xFF00 // 0xFF00
-	ConnL4TCP                      = 0x0000 // 0x00 << 8
-	ConnL4UDP                      = 0x0100 // 0x01 << 8
-	MAXOFFSET                      = 2048
-	MINSUCCESS                     = 5
-	maxKernelGuessRounds           = 128
-	kernelGuessOptionalSlackRounds = 24
+	ConnL4Mask           = 0xFF00 // 0xFF00
+	ConnL4TCP            = 0x0000 // 0x00 << 8
+	ConnL4UDP            = 0x0100 // 0x01 << 8
+	MAXOFFSET            = 2048
+	MINSUCCESS           = 5
+	maxKernelGuessRounds = 128
 )
 
 var (
@@ -54,8 +54,10 @@ type Conninfo struct {
 
 	NetNS uint32
 
-	Rtt    uint32
-	RttVar uint32
+	Rtt     uint32
+	RttVar  uint32
+	SegsIn  uint32
+	SegsOut uint32
 }
 
 const minKernelVersionB16 = 0x0004000400000000
@@ -202,6 +204,9 @@ func NewConstEditor(offsetGuess *OffsetGuessC) []bpfutil.ConstantPatch {
 		kernelVersion = minKernelVersionB16
 	}
 	return []bpfutil.ConstantPatch{
+		{Name: "offset_tcp_segs_in", Value: offsetGuess.offset_tcp_segs_in},
+		{Name: "offset_tcp_segs_out", Value: offsetGuess.offset_tcp_segs_out},
+		{Name: "offset_inet_cork_fl", Value: offsetGuess.offset_inet_cork_fl},
 		{
 			Name:  "kernel_version",
 			Value: kernelVersion,
@@ -322,7 +327,8 @@ func kernelGuessNeedsTCP4(offset *OffsetGuessC) bool {
 	if offset == nil {
 		return true
 	}
-	return offset.offset_inet_sport == 0 ||
+	return offset.offset_tcp_segs_in == 0 || offset.offset_tcp_segs_out == 0 ||
+		offset.offset_inet_sport == 0 ||
 		offset.offset_sk_dport == 0 ||
 		offset.offset_tcp_sk_srtt_us == 0 ||
 		offset.offset_tcp_sk_mdev_us == 0 ||
@@ -384,9 +390,9 @@ func GuessOffset(rt *bpfutil.Runtime, guessed *OffsetGuessC, ipv6Disabled bool) 
 	}
 	status.pid_tgid = uint64(unix.Getpid())<<32 | uint64(unix.Gettid())
 
-	needTCP4 := kernelGuessNeedsTCP4(&status) || kernelGuessNeedsSocket(&status)
-	needUDP4 := kernelGuessNeedsUDP4(&status)
-	needTCP6 := !ipv6Disabled && kernelGuessNeedsTCP6(&status)
+	needTCP4 := true
+	needUDP4 := true
+	needTCP6 := !ipv6Disabled
 
 	var (
 		serverAddr    string
@@ -440,7 +446,6 @@ func GuessOffset(rt *bpfutil.Runtime, guessed *OffsetGuessC, ipv6Disabled bool) 
 	}
 
 	offsetCheck := OffsetCheck{}
-	requiredReadyRound := -1
 	for round := 0; round < maxKernelGuessRounds; round++ {
 		if needTCP4 {
 			err := guessTCP4(serverAddr, conninfo, ebpfMapGuess, &offsetCheck, &status)
@@ -463,30 +468,11 @@ func GuessOffset(rt *bpfutil.Runtime, guessed *OffsetGuessC, ipv6Disabled bool) 
 			}
 		}
 
-		if kernelGuessRequiredReady(&offsetCheck, needTCP4, needUDP4, needTCP6) {
-			if requiredReadyRound < 0 {
-				requiredReadyRound = round
-			}
-
-			if kernelGuessOptionalReady(&offsetCheck, needTCP4, needTCP6) ||
-				round-requiredReadyRound >= kernelGuessOptionalSlackRounds {
-				newStatus := finalizeKernelGuess(&status)
-				if !kernelGuessOptionalReady(&offsetCheck, needTCP4, needTCP6) {
-					l.Warnf(
-						"kernel offset guess returning with unresolved optional fields "+
-							"after %d rounds: progress[%s] "+
-							"status[inet_sport=%d tcp_srtt=%d tcp_mdev=%d socket_sk=%d sk_v6_daddr=%d]",
-						round+1,
-						kernelGuessProgress(&offsetCheck),
-						newStatus.offset_inet_sport,
-						newStatus.offset_tcp_sk_srtt_us,
-						newStatus.offset_tcp_sk_mdev_us,
-						newStatus.offset_socket_sk,
-						newStatus.offset_sk_v6_daddr,
-					)
-				}
-				return newStatus, nil
-			}
+		if kernelGuessRequiredReady(&offsetCheck, needTCP4, needUDP4, needTCP6) &&
+			kernelGuessOptionalReady(&offsetCheck, needTCP4, needTCP6) {
+			newStatus := finalizeKernelGuess(&status)
+			clearUnconfirmedKernelOffsets(newStatus, &offsetCheck, needTCP4)
+			return newStatus, nil
 		}
 	}
 
@@ -520,109 +506,99 @@ func GuessOffset(rt *bpfutil.Runtime, guessed *OffsetGuessC, ipv6Disabled bool) 
 func guessTCP4(serverAddr string, conninfo Conninfo, ebpfMapGuess *ebpf.Map,
 	offsetCheck *OffsetCheck, status *OffsetGuessC,
 ) error {
-	if offsetCheck.tcpSkSrttUsOk > MINSUCCESS &&
-		offsetCheck.tcpSkMdevUsOk > MINSUCCESS &&
-		offsetCheck.inetSportOk > MINSUCCESS &&
-		offsetCheck.skDportOk > MINSUCCESS &&
-		offsetCheck.skDaddrOk > MINSUCCESS &&
-		offsetCheck.skFamilyOk > MINSUCCESS &&
-		offsetCheck.netnsInumOk > MINSUCCESS &&
-		offsetCheck.sknetOk > MINSUCCESS &&
-		offsetCheck.socketSkOK > MINSUCCESS {
+	if kernelGuessOptionalReady(offsetCheck, true, false) && offsetCheck.skDportOk > MINSUCCESS &&
+		offsetCheck.skDaddrOk > MINSUCCESS && offsetCheck.skFamilyOk > MINSUCCESS {
 		return nil
 	}
-
-	status.conn_type = ConnL3IPv4 | ConnL4TCP
-	if err := updateMapGuessStatus(ebpfMapGuess, status); err != nil {
-		return err
-	}
-	time.Sleep(time.Millisecond * 15)
 	conn, err := net.Dial("tcp4", serverAddr)
 	if err != nil {
 		return err
 	}
+	defer conn.Close() //nolint:errcheck
 	tcpConn, ok := conn.(*net.TCPConn)
 	if !ok {
-		return fmt.Errorf("conv conn to tcp conn")
+		return fmt.Errorf("convert connection to TCP")
 	}
-
-	sport, err := strconv.Atoi(strings.Split(tcpConn.LocalAddr().String(), ":")[1])
+	conninfo.Sport, err = portFromAddr(tcpConn.LocalAddr())
 	if err != nil {
 		return err
 	}
-	conninfo.Sport = uint16(sport)
+	// Different payload counts distinguish packet counters from unrelated
+	// small integer fields in tcp_sock during runtime offset discovery.
+	for i := 0; i < int(offsetCheck.tcpSegsOutOK%4)+1; i++ {
+		if _, err := tcpConn.Write([]byte("offset")); err != nil {
+			return err
+		}
+	}
 	connFile, err := tcpConn.File()
 	if err != nil {
 		return err
 	}
+	defer connFile.Close() //nolint:errcheck
 
-	tcpInfo, err := unix.GetsockoptTCPInfo(int(connFile.Fd()), syscall.SOL_TCP, syscall.TCP_INFO)
-	if err != nil {
-		return err
+	// Several candidates can be inspected synchronously on the same socket. A
+	// match is counted at most once per socket, so confirmation still requires
+	// independent connections with different ports and RTT values.
+	// Scan enough candidates on every native ABI. Ending early on 64-bit
+	// kernels used to publish zero namespace/RTT offsets and header guesses.
+	attempts := 64
+	matched := map[int]bool{}
+	fields := []struct {
+		which     int
+		confirmed *uint64
+	}{
+		{GUESS_INET_SPORT, &offsetCheck.inetSportOk},
+		{GUESS_SK_DPORT, &offsetCheck.skDportOk},
+		{GUESS_TCP_SK_SRTT_US, &offsetCheck.tcpSkSrttUsOk},
+		{GUESS_TCP_SK_MDEV_US, &offsetCheck.tcpSkMdevUsOk},
+		{GUESS_SK_DADDR, &offsetCheck.skDaddrOk},
+		{GUESS_NS_COMMON_INUM, &offsetCheck.netnsInumOk},
+		{GUESS_SK_FAMILY, &offsetCheck.skFamilyOk},
+		{GUESS_SOCKET_SK, &offsetCheck.socketSkOK},
+		{GUESS_TCP_SEGS_IN, &offsetCheck.tcpSegsInOK},
+		{GUESS_TCP_SEGS_OUT, &offsetCheck.tcpSegsOutOK},
 	}
-	conninfo.Rtt = tcpInfo.Rtt
-	conninfo.RttVar = tcpInfo.Rttvar
-
-	if err = connFile.Close(); err != nil {
-		return err
+	for attempt := 0; attempt < attempts; attempt++ {
+		status.conn_type = ConnL3IPv4 | ConnL4TCP
+		if err := updateMapGuessStatus(ebpfMapGuess, status); err != nil {
+			return err
+		}
+		tcpInfo, err := unix.GetsockoptTCPInfo(int(connFile.Fd()), syscall.SOL_TCP, syscall.TCP_INFO)
+		if err != nil {
+			return err
+		}
+		conninfo.Rtt, conninfo.RttVar = tcpInfo.Rtt, tcpInfo.Rttvar
+		conninfo.SegsIn, conninfo.SegsOut = tcpInfo.Segs_in, tcpInfo.Segs_out
+		actual, err := readMapGuessStatus(ebpfMapGuess)
+		if err != nil {
+			return err
+		}
+		if actual.state == 0 {
+			return fmt.Errorf("TCP offset probe missed event: pid_tgid=%d process=%q", actual.pid_tgid, guessProcessName(actual))
+		}
+		pending := false
+		for _, field := range fields {
+			if *field.confirmed > MINSUCCESS || matched[field.which] {
+				continue
+			}
+			if tryGuess(actual, offsetCheck, &conninfo, field.which) {
+				matched[field.which] = true
+			} else {
+				pending = true
+			}
+		}
+		copyOffset(actual, status)
+		if status.offset_sk_dport > MAXOFFSET || status.offset_sk_daddr > MAXOFFSET ||
+			status.offset_sk_family > MAXOFFSET || status.offset_socket_sk > MAXOFFSET ||
+			status.offset_inet_sport > MAXOFFSET || status.offset_tcp_sk_srtt_us > MAXOFFSET ||
+			status.offset_tcp_sk_mdev_us > MAXOFFSET || status.offset_sk_net > MAXOFFSET ||
+			status.offset_tcp_segs_in > MAXOFFSET || status.offset_tcp_segs_out > MAXOFFSET {
+			return fmt.Errorf("TCP offset discovery exceeded %d bytes", MAXOFFSET)
+		}
+		if !pending {
+			break
+		}
 	}
-	if err = conn.Close(); err != nil {
-		return err
-	}
-
-	statusAct, err := readMapGuessStatus(ebpfMapGuess)
-	if err != nil {
-		return err
-	}
-	if statusAct.state == 0 { // lost
-		l.Warnf(
-			"kernel offset guess tcp4 probe missed event: pid_tgid=%d proc=%q conn=%s "+
-				"err=%s(%d) offsets[inet_sport=%d sk_dport=%d sk_daddr=%d "+
-				"sk_family=%d sk_net=%d ns_inum=%d socket_sk=%d]",
-			statusAct.pid_tgid,
-			guessProcessName(statusAct),
-			serverAddr,
-			guessErrorString(statusAct.err),
-			statusAct.err,
-			status.offset_inet_sport,
-			status.offset_sk_dport,
-			status.offset_sk_daddr,
-			status.offset_sk_family,
-			status.offset_sk_net,
-			status.offset_ns_common_inum,
-			status.offset_socket_sk,
-		)
-		time.Sleep(time.Millisecond * 20)
-		return nil
-	}
-
-	tryGuess(statusAct, offsetCheck, &conninfo, GUESS_INET_SPORT)
-	tryGuess(statusAct, offsetCheck, &conninfo, GUESS_SK_DPORT)
-	tryGuess(statusAct, offsetCheck, &conninfo, GUESS_TCP_SK_SRTT_US)
-	tryGuess(statusAct, offsetCheck, &conninfo, GUESS_TCP_SK_MDEV_US)
-	tryGuess(statusAct, offsetCheck, &conninfo, GUESS_SK_DADDR)
-	tryGuess(statusAct, offsetCheck, &conninfo, GUESS_NS_COMMON_INUM)
-	tryGuess(statusAct, offsetCheck, &conninfo, GUESS_SK_FAMILY)
-	tryGuess(statusAct, offsetCheck, &conninfo, GUESS_SOCKET_SK)
-
-	copyOffset(statusAct, status)
-	if status.offset_tcp_sk_srtt_us > MAXOFFSET ||
-		status.offset_tcp_sk_mdev_us > MAXOFFSET ||
-		status.offset_inet_sport > MAXOFFSET ||
-		status.offset_sk_dport > MAXOFFSET ||
-		status.offset_socket_sk > MAXOFFSET ||
-		status.offset_sk_daddr > MAXOFFSET ||
-		status.offset_sk_net > MAXOFFSET ||
-		status.offset_ns_common_inum > MAXOFFSET ||
-		status.offset_sk_family > MAXOFFSET {
-		l.Error(status)
-		return fmt.Errorf("guess tcp4: offset > MAXOFFSET")
-	}
-
-	if err = updateMapGuessStatus(ebpfMapGuess, status); err != nil {
-		return err
-	}
-
 	return nil
 }
 
@@ -816,7 +792,7 @@ func runUDPServer(ctx context.Context, network, addr string) (uint16, error) {
 		return 0, fmt.Errorf("nil context")
 	}
 
-	netListen, err := net.ListenPacket(network, addr+":0")
+	netListen, err := net.ListenPacket(network, net.JoinHostPort(addr, "0"))
 	if err != nil {
 		return 0, err
 	}
@@ -833,14 +809,11 @@ func runUDPServer(ctx context.Context, network, addr string) (uint16, error) {
 	}()
 
 	go func() {
+		p := make([]byte, 2048)
 		for {
-			p := []byte{}
-			err := netListen.SetReadDeadline(time.Now().Add(time.Microsecond * 20))
-			if err != nil {
-				l.Error(err)
-			}
-			_, _, err = netListen.ReadFrom(p)
-			if err != nil && !os.IsTimeout(err) {
+			// Closing the socket on cancellation wakes this blocking read.
+			// Short polling deadlines kept a CPU busy during offset discovery.
+			if _, _, err := netListen.ReadFrom(p); err != nil {
 				return
 			}
 		}
@@ -877,7 +850,7 @@ func DumpOffset(dir string, offset *OffsetGuessC) error {
 		return err
 	}
 
-	if existing, err := os.ReadFile(offsetPath); err == nil && string(existing) == offsetStr { //nolint:gosec
+	if existing, err := bpfutil.ReadFileLimit(offsetPath, 64<<10); err == nil && string(existing) == offsetStr { //nolint:gosec
 		return nil
 	}
 
@@ -910,7 +883,7 @@ func DumpOffset(dir string, offset *OffsetGuessC) error {
 func LoadOffset(dir string) (*OffsetGuessC, error) {
 	dirpath := filepath.Join(dir, "externals")
 	offsetPath := filepath.Join(dirpath, "datakit-ebpf.offset")
-	offsetByte, err := os.ReadFile(offsetPath) //nolint:gosec
+	offsetByte, err := bpfutil.ReadFileLimit(offsetPath, 64<<10) //nolint:gosec
 	if err != nil {
 		return nil, err
 	}

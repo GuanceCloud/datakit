@@ -5,15 +5,39 @@
 
 package l7flow
 
+import "unsafe"
+
 type CNetEventComm struct {
 	rec  cEventRec
 	meta cNetdataMeta
 }
 
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [208 - unsafe.Sizeof(CNetEventComm{})]byte
+	_ [unsafe.Sizeof(CNetEventComm{}) - 208]byte
+	_ [0 - unsafe.Offsetof(CNetEventComm{}.rec)]byte
+	_ [unsafe.Offsetof(CNetEventComm{}.rec) - 0]byte
+	_ [8 - unsafe.Offsetof(CNetEventComm{}.meta)]byte
+	_ [unsafe.Offsetof(CNetEventComm{}.meta) - 8]byte
+)
+
 type CNetEvents struct {
 	rec     cEventRec
 	payload [8184]uint8
 }
+
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [8192 - unsafe.Sizeof(CNetEvents{})]byte
+	_ [unsafe.Sizeof(CNetEvents{}) - 8192]byte
+	_ [0 - unsafe.Offsetof(CNetEvents{}.rec)]byte
+	_ [unsafe.Offsetof(CNetEvents{}.rec) - 0]byte
+	_ [8 - unsafe.Offsetof(CNetEvents{}.payload)]byte
+	_ [unsafe.Offsetof(CNetEvents{}.payload) - 8]byte
+)
 
 type CUniID struct {
 	init   uint8
@@ -22,6 +46,23 @@ type CUniID struct {
 	id     uint32
 	ktime  uint64
 }
+
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [16 - unsafe.Sizeof(CUniID{})]byte
+	_ [unsafe.Sizeof(CUniID{}) - 16]byte
+	_ [0 - unsafe.Offsetof(CUniID{}.init)]byte
+	_ [unsafe.Offsetof(CUniID{}.init) - 0]byte
+	_ [1 - unsafe.Offsetof(CUniID{}._pad)]byte
+	_ [unsafe.Offsetof(CUniID{}._pad) - 1]byte
+	_ [2 - unsafe.Offsetof(CUniID{}.cpu_id)]byte
+	_ [unsafe.Offsetof(CUniID{}.cpu_id) - 2]byte
+	_ [4 - unsafe.Offsetof(CUniID{}.id)]byte
+	_ [unsafe.Offsetof(CUniID{}.id) - 4]byte
+	_ [8 - unsafe.Offsetof(CUniID{}.ktime)]byte
+	_ [unsafe.Offsetof(CUniID{}.ktime) - 8]byte
+)
 
 type ConnectionInfoC struct {
 	saddr [4]uint32
@@ -33,27 +74,129 @@ type ConnectionInfoC struct {
 	meta  uint32
 }
 
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [48 - unsafe.Sizeof(ConnectionInfoC{})]byte
+	_ [unsafe.Sizeof(ConnectionInfoC{}) - 48]byte
+	_ [0 - unsafe.Offsetof(ConnectionInfoC{}.saddr)]byte
+	_ [unsafe.Offsetof(ConnectionInfoC{}.saddr) - 0]byte
+	_ [16 - unsafe.Offsetof(ConnectionInfoC{}.daddr)]byte
+	_ [unsafe.Offsetof(ConnectionInfoC{}.daddr) - 16]byte
+	_ [32 - unsafe.Offsetof(ConnectionInfoC{}.sport)]byte
+	_ [unsafe.Offsetof(ConnectionInfoC{}.sport) - 32]byte
+	_ [34 - unsafe.Offsetof(ConnectionInfoC{}.dport)]byte
+	_ [unsafe.Offsetof(ConnectionInfoC{}.dport) - 34]byte
+	_ [36 - unsafe.Offsetof(ConnectionInfoC{}.pid)]byte
+	_ [unsafe.Offsetof(ConnectionInfoC{}.pid) - 36]byte
+	_ [40 - unsafe.Offsetof(ConnectionInfoC{}.netns)]byte
+	_ [unsafe.Offsetof(ConnectionInfoC{}.netns) - 40]byte
+	_ [44 - unsafe.Offsetof(ConnectionInfoC{}.meta)]byte
+	_ [unsafe.Offsetof(ConnectionInfoC{}.meta) - 44]byte
+)
+
 type cEventRec struct {
 	num   uint32
 	bytes uint32
 }
 
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [8 - unsafe.Sizeof(cEventRec{})]byte
+	_ [unsafe.Sizeof(cEventRec{}) - 8]byte
+	_ [0 - unsafe.Offsetof(cEventRec{}.num)]byte
+	_ [unsafe.Offsetof(cEventRec{}.num) - 0]byte
+	_ [4 - unsafe.Offsetof(cEventRec{}.bytes)]byte
+	_ [unsafe.Offsetof(cEventRec{}.bytes) - 4]byte
+)
+
 type cNetdataMeta struct {
 	ts            uint64
 	ts_tail       uint64
-	tid_utid      uint64
+	goid          uint64
+	tid           uint32
+	_pad0         [4]byte
+	source_seq    uint64
+	loss_epoch    uint64
 	comm          [16]uint8
 	sk_inf        cSkInf
 	tcp_seq       uint32
-	_c_pad0       uint16
+	flags         uint16
 	func_id       uint16
 	original_size int32
 	capture_size  int32
 }
 
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [200 - unsafe.Sizeof(cNetdataMeta{})]byte
+	_ [unsafe.Sizeof(cNetdataMeta{}) - 200]byte
+	_ [0 - unsafe.Offsetof(cNetdataMeta{}.ts)]byte
+	_ [unsafe.Offsetof(cNetdataMeta{}.ts) - 0]byte
+	_ [8 - unsafe.Offsetof(cNetdataMeta{}.ts_tail)]byte
+	_ [unsafe.Offsetof(cNetdataMeta{}.ts_tail) - 8]byte
+	_ [16 - unsafe.Offsetof(cNetdataMeta{}.goid)]byte
+	_ [unsafe.Offsetof(cNetdataMeta{}.goid) - 16]byte
+	_ [24 - unsafe.Offsetof(cNetdataMeta{}.tid)]byte
+	_ [unsafe.Offsetof(cNetdataMeta{}.tid) - 24]byte
+	_ [32 - unsafe.Offsetof(cNetdataMeta{}.source_seq)]byte
+	_ [unsafe.Offsetof(cNetdataMeta{}.source_seq) - 32]byte
+	_ [40 - unsafe.Offsetof(cNetdataMeta{}.loss_epoch)]byte
+	_ [unsafe.Offsetof(cNetdataMeta{}.loss_epoch) - 40]byte
+	_ [48 - unsafe.Offsetof(cNetdataMeta{}.comm)]byte
+	_ [unsafe.Offsetof(cNetdataMeta{}.comm) - 48]byte
+	_ [64 - unsafe.Offsetof(cNetdataMeta{}.sk_inf)]byte
+	_ [unsafe.Offsetof(cNetdataMeta{}.sk_inf) - 64]byte
+	_ [184 - unsafe.Offsetof(cNetdataMeta{}.tcp_seq)]byte
+	_ [unsafe.Offsetof(cNetdataMeta{}.tcp_seq) - 184]byte
+	_ [188 - unsafe.Offsetof(cNetdataMeta{}.flags)]byte
+	_ [unsafe.Offsetof(cNetdataMeta{}.flags) - 188]byte
+	_ [190 - unsafe.Offsetof(cNetdataMeta{}.func_id)]byte
+	_ [unsafe.Offsetof(cNetdataMeta{}.func_id) - 190]byte
+	_ [192 - unsafe.Offsetof(cNetdataMeta{}.original_size)]byte
+	_ [unsafe.Offsetof(cNetdataMeta{}.original_size) - 192]byte
+	_ [196 - unsafe.Offsetof(cNetdataMeta{}.capture_size)]byte
+	_ [unsafe.Offsetof(cNetdataMeta{}.capture_size) - 196]byte
+)
+
 type cSkInf struct {
-	uni_id CUniID
-	index  uint64
-	skptr  uint64
-	conn   ConnectionInfoC
+	uni_id      CUniID
+	index       uint64
+	skptr       uint64
+	conn        ConnectionInfoC
+	readers     uint64
+	writers     uint64
+	read_base   uint32
+	write_base  uint32
+	read_bytes  uint64
+	write_bytes uint64
 }
+
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [120 - unsafe.Sizeof(cSkInf{})]byte
+	_ [unsafe.Sizeof(cSkInf{}) - 120]byte
+	_ [0 - unsafe.Offsetof(cSkInf{}.uni_id)]byte
+	_ [unsafe.Offsetof(cSkInf{}.uni_id) - 0]byte
+	_ [16 - unsafe.Offsetof(cSkInf{}.index)]byte
+	_ [unsafe.Offsetof(cSkInf{}.index) - 16]byte
+	_ [24 - unsafe.Offsetof(cSkInf{}.skptr)]byte
+	_ [unsafe.Offsetof(cSkInf{}.skptr) - 24]byte
+	_ [32 - unsafe.Offsetof(cSkInf{}.conn)]byte
+	_ [unsafe.Offsetof(cSkInf{}.conn) - 32]byte
+	_ [80 - unsafe.Offsetof(cSkInf{}.readers)]byte
+	_ [unsafe.Offsetof(cSkInf{}.readers) - 80]byte
+	_ [88 - unsafe.Offsetof(cSkInf{}.writers)]byte
+	_ [unsafe.Offsetof(cSkInf{}.writers) - 88]byte
+	_ [96 - unsafe.Offsetof(cSkInf{}.read_base)]byte
+	_ [unsafe.Offsetof(cSkInf{}.read_base) - 96]byte
+	_ [100 - unsafe.Offsetof(cSkInf{}.write_base)]byte
+	_ [unsafe.Offsetof(cSkInf{}.write_base) - 100]byte
+	_ [104 - unsafe.Offsetof(cSkInf{}.read_bytes)]byte
+	_ [unsafe.Offsetof(cSkInf{}.read_bytes) - 104]byte
+	_ [112 - unsafe.Offsetof(cSkInf{}.write_bytes)]byte
+	_ [unsafe.Offsetof(cSkInf{}.write_bytes) - 112]byte
+)

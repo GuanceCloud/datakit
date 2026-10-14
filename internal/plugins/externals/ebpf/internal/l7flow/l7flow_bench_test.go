@@ -53,7 +53,7 @@ func BenchmarkGenPts(b *testing.B) {
 		Meta: protodec.ProtoMeta{
 			ReqTCPSeq:  1,
 			RespTCPSeq: 2,
-			Threads:    [2][2]int32{{11, 22}, {33, 0}},
+			Threads:    [2][2]uint64{{11, 22}, {33, 0}},
 		},
 	}
 

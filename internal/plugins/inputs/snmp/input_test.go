@@ -81,8 +81,10 @@ func TestCustomTagsCannotOverrideDeviceNamespace(t *testing.T) {
 	device := NewDeviceInfo(ipt, "192.0.2.12", "prod", "", session)
 
 	points := ipt.CollectingMeasurements("192.0.2.12", device, false)
-	require.Len(t, points, 1)
-	assert.Equal(t, "prod", points[0].GetTag(deviceNamespaceTagKey))
+	require.Len(t, points, 2)
+	for _, pt := range points {
+		assert.Equal(t, "prod", pt.GetTag(deviceNamespaceTagKey))
+	}
 }
 
 func TestObjectCollectionReportsTopologyLinks(t *testing.T) {

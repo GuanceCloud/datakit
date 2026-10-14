@@ -10,12 +10,14 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/GuanceCloud/cliutils"
 	"github.com/GuanceCloud/cliutils/logger"
 	"github.com/GuanceCloud/cliutils/point"
+	lru "github.com/hashicorp/golang-lru/v2"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/config"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/goroutine"
@@ -119,6 +121,15 @@ var (
     interval = "10s"
     max_operations = 1000
 
+  ## Sample execution plans from enabled Activity and Slow Operations collectors using queryPlanner.
+  [inputs.mongodb.dbm.execution_plans]
+    enabled = false
+    explain_timeout = "1s"
+    ## Maximum samples per collection interval, separately for each source.
+    max_plans = 20
+    explain_cache_ttl = "5m"
+    plan_cache_ttl = "1h"
+
   ## collect mongodb object
   [inputs.mongodb.object]
     ## Set true to enable mongodb object collection
@@ -206,6 +217,9 @@ type Input struct {
 
 	queryMetricsState   *queryMetricsState
 	slowOperationsState *slowOperationsState
+	dbmExplainMu        sync.Mutex
+	dbmExplainCache     *lru.Cache[string, time.Time]
+	dbmPlanCache        *lru.Cache[string, time.Time]
 
 	UpState int
 }
@@ -228,6 +242,7 @@ func (*Input) SampleMeasurement() []inputs.Measurement {
 		&customerObjectMeasurement{},
 		&mongodbObjectMeasurement{},
 		&mongodbDBMQueryObjectMeasurement{},
+		&mongodbDBMPlanMeasurement{},
 		&inputs.UpMeasurement{},
 	}
 }
@@ -534,6 +549,12 @@ func defaultInput() *Input {
 				Enabled:       false,
 				Interval:      datakit.Duration{Duration: defaultSlowOperationsInterval},
 				MaxOperations: defaultSlowOperationsLimit,
+			},
+			ExecutionPlans: &executionPlansConfig{
+				ExplainTimeout:  datakit.Duration{Duration: time.Second},
+				MaxPlans:        20,
+				ExplainCacheTTL: datakit.Duration{Duration: 5 * time.Minute},
+				PlanCacheTTL:    datakit.Duration{Duration: time.Hour},
 			},
 		},
 		Object: mongodbObject{

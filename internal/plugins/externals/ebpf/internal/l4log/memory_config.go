@@ -29,7 +29,7 @@ var (
 
 func loadNetlogMemoryConfig() {
 	netlogMemoryCfg = netlogMemoryConfig{
-		baseKVsCache:     parseBoolEnv(envNetlogBaseKVsCache, true),
+		baseKVsCache:     parseBoolEnv(envNetlogBaseKVsCache, false),
 		maxChunksPerConn: defaultNetlogMaxChunksPerConn,
 	}
 

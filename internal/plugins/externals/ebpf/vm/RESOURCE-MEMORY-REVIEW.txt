@@ -1,0 +1,56 @@
+eBPF 内存布局与 perf/map 存取复查（2026-10-13）
+基线：a1e806814ebf54f278141580527ff7759b047510；分支：3222-feat-ebpf-i686。
+
+本次已经实现
+1. perf 每 CPU 数据页的预算先向下取整到 2 的幂，再限制请求页数。底层 perfBufferSize 会向上取整，原来仅按整数商限制会在 48/80/96/192 等 CPU 数上超出标称预算。预算指数据页；每 CPU 另有一个 metadata 页。拓扑大到连一数据页都不能容纳时，现有最小一页语义保留，不能将本函数当作进程 RSS 硬上限。
+2. HTTP 分片头只保存 32 B 的 message-start 数据（时间、线程、TCP seq、PID），移除两份完整 NetwrkData。保留值拷贝，生产者归还/清零对象后仍能完成配对和计时。平台字段、标签、单位及 C/Go 事件 ABI 不变。
+
+同机布局与堆保留实验
+amd64 HTTP httpDecPipe：864 B -> 272 B；httpStream：392 B -> 96 B。
+i386 HTTP httpDecPipe 当前 184 B；httpStream 当前 72 B。
+65,536 个空 HTTP 解码器：GC 后 HeapAlloc 增量 59,216,768 B -> 19,364,648 B（约 56.5 -> 18.5 MiB）。结构体原始容量减少 37 MiB，实际这轮堆保留实验减少约 38 MiB；不代表客户 RSS 的直接降幅。
+
+调用当前 vendor 的 perfBufferSize 计算所有 CPU 在线时的映射容量（含 metadata 页）：
+apiflow 48 CPU：201,523,200 B -> 100,859,904 B（约 192.19 -> 96.19 MiB）。
+apiflow 96 CPU：201,719,808 B -> 101,056,512 B（约 192.38 -> 96.38 MiB）。
+small perf 192 CPU：25,952,256 B -> 13,369,344 B（约 24.75 -> 12.75 MiB）。
+这是实际 reader 的容量计算函数验证，没有在 48/96/192 CPU 物理机上重新创建 perf 设备；映射容量不能当作 RSS。缩回预算也减少了超额突发缓冲容量，生产需继续观察 perf loss，不宜再盲目缩小 ring。
+
+当前主要 Go 结构（amd64，原始 Sizeof，不含外部字符串/切片/map）：
+flowLedger 568 B；flowContribution 352 B；flowFrame 512 B；diagnosticEntry 576 B；flowObservation 576 B。
+comm.ConnectionInfo 144 B；NetwrkData 328 B；FlowPipe 520 B；dataQueue 176 B；HTTP aggKey 232 B。
+flowLedger 本身 padding 26 B，NetwrkData 15 B，dataQueue 33 B。Go 分配尺寸类别和含指针对象的头部会影响实际收益，不能只按 padding 推断 RSS。
+
+独立装入 65,536 项后、GC 后的堆保留实验（每项实验独立，不能直接相加称为实际采集器 RSS）：
+连接 ledger map，无 contribution：49,272,048 B，约 47.0 MiB。
+连接 ledger map，含 TCP contribution：72,354,392 B，约 69.0 MiB。
+frame map：46,140,056 B，约 44.0 MiB。
+diagnostic Rows map：53,480,024 B，约 51.0 MiB。
+diagnostic tuple -> []flowKey 索引：15,731,272 B，约 15.0 MiB。
+scanRows []flowObservation：37,746,096 B，约 36.0 MiB。
+实际进程的聚合桶数、活跃连接数与历史行数不同；字符串 backing、其他插件、kernel map 与 mmap 另计。
+
+下一轮优化顺序（以下尚未实现）
+1. 共享抓包与统一预算。L7 payload_capture 是每 namespace 8 MiB ring，32 个 namespace 合计 256 MiB 数据容量；L4 还有独立资源。复用同一来源 packet ingress，分别保留 L4/L7/DNS 消费者丢失状态；loopback、无可验证 host peer 的 CNI 维持 fallback。单纯缩小所有 ring 会增加漏采。
+2. 精简诊断存储与索引。活跃连接以 compact snapshot 提供查询；历史只存排查所需的证据。tuple 索引优先单 ID，遇到真实冲突再分配列表。禁止将 collector 可变 ledger 指针直接共享给并发查询，也不能省掉 conn side/NAT 的同窗口纠正。
+3. 连接账本与临时状态减少重复。考虑 map[key]index + 分页连续存储、代际安全的空槽回收。scanRows 只留提交需要的差量，并在长期低占用后释放突发时的大容量；保留完整扫描成功才推进水位和删除最终记录的交接规则。
+4. HTTP 聚合 key 232 B，含九个 string 字段；部分分类标签可从地址/方向派生，端口可以在验证后按 uint16 保存。保留未知方法/版本及原有分组语义，避免用 PID 替换 process_name 导致分组变化。当前 Go map ABI 对超过 128 B 的 key/value 使用间接存储；需比较整个窗口的对象数/GC/CPU，而非只比较 Sizeof。
+5. 各 decoder BufferedBytes 当前仍逐项遍历请求、statement、portal 等容器。应在 insert/replace/remove 时增量记账；需要准确处理共享引用和 slice capacity，避免漏记或重复计费。FlowPipe 基础收费 512 B 与 amd64 当前结构 520 B 不完全对应，统一预算时应明确原始结构、分配器与容器开销的边界。
+6. 未启用 TLS 时按功能配置 map 容量或裁剪对象。默认 HASH map 预分配容量，即使为空也有成本。保留权威连接计数，不用 LRU 自动淘汰；NO_PREALLOC 会将分配压力挪到插入路径，需要压测 map 更新失败和旧核兼容性。
+
+perf 与普通 BPF map 数据路径
+perf-event-array 中存的是每 CPU perf event FD，事件内容通过 mmap ring 读取；不能把它当普通 hash map 做 Lookup/BatchLookup。当前通用路径是内核 scratch -> perf ring -> ReadInto 的复用 RawSample -> 拥有 payload 的异步 NetwrkData。RawSample 这次复查没有发现逐事件必然重新分配；第二次 payload 复制仍存在。跨 ring 边界、CPU hotplug、i386 head wrap 和关闭时排空的语义不能因省一次复制而丢失。
+如果增加 borrowed callback 或现代 ringbuf，解析/复制必须在归还读位置前完成；异步消费者仍须有独立拥有的 bytes。需对比批量读取、尾部发布和慢消费者场景，保持旧核 perf fallback。ringbuf 跨 CPU 共享资源有优势，但不能声称所有负载都更快。
+L7 当前 get_net_data_percpu 和 read_netwrk_data/read_network_data_from_vec 均清零整个 prefix，现代对象通常每事件清两次 2 KiB，即使只上传 64 B。读取 scratch 的重复 map lookup、上传的整份 sk_inf 中未消费字段也有 CPU/带宽优化空间；只有在 output length、读取失败 capture_size=0 和所有旧 verifier 验证后才可去掉清零或改变 wire layout，本次未修改 C。
+普通 bpfmap_flows 每秒完整扫描：常见稳定 TCP 行为 NextKey + Lookup + faults Lookup + version 校验 Lookup，约四次 syscall/行。65,536 行约 262,144 次/轮（不含重试和其他扫描）。现代内核可研究 batch lookup 减少遍历调用；batch 不是跨 map 原子快照，fault/版本一致性校验仍须保留，旧核维持迭代 fallback。perf 通道损失与权威计数恢复继续分离。
+
+验证
+amd64/i386 eBPF 全量 Go 测试通过；i386 带符号表选项用于现有 procwatch 测试；修改包 race 和 lint 通过；arm64 Go 构建通过；git diff --check 通过。本次没有 C/BPF ABI 改动，也没有重新宣称完整原生 VM 验收。
+全 eBPF 目录的 lint 扫描发现既存 vm/i386-fixture/main.go run 函数 funlen（252 > 230），该文件本次未改动；修改包 lint 为 0 issues。
+
+证据与参考
+布局、保留实验及构建日志的独立备份：D:/codex-backups/datakit-issue-3262/memory-review-20261013/。
+Go GC 官方说明：https://go.dev/doc/gc-guide
+perf ReadInto：https://pkg.go.dev/github.com/cilium/ebpf/perf#Reader.ReadInto
+BPF hash map 预分配、LRU 与遍历：https://docs.kernel.org/bpf/map_hash.html
+BPF ringbuf 设计：https://docs.kernel.org/bpf/ringbuf.html

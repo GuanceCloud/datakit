@@ -8,9 +8,24 @@ package ebpf
 import (
 	"testing"
 
+	"github.com/BurntSushi/toml"
 	"github.com/stretchr/testify/assert"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs/external"
 )
+
+func TestEBPFUDPConfiguration(t *testing.T) {
+	ipt := &Input{}
+	if _, err := toml.Decode("enable_udp = true", ipt); err != nil {
+		t.Fatal(err)
+	}
+	assert.True(t, ipt.EnableUDP)
+	ipt.ReadEnv(map[string]string{"ENV_INPUT_EBPF_ENABLE_UDP": "false"})
+	assert.False(t, ipt.EnableUDP)
+	ipt.ReadEnv(map[string]string{"ENV_INPUT_EBPF_ENABLE_UDP": "true"})
+	assert.True(t, ipt.EnableUDP)
+	ipt.ReadEnv(map[string]string{"ENV_INPUT_EBPF_ENABLE_UDP": "invalid"})
+	assert.True(t, ipt.EnableUDP, "invalid input must retain the valid setting")
+}
 
 func TestEBPFInputInheritsExternal(t *testing.T) {
 	// Test that ebpf.Input embeds external.Input
@@ -158,4 +173,47 @@ func TestReadEnvNetworkPathConfig(t *testing.T) {
 	assert.Equal(t, 20, ipt.NetworkPathBatchSize)
 	assert.Equal(t, "2s", ipt.NetworkPathHTTPTimeout)
 	assert.Equal(t, 200, ipt.NetworkPathQueueSize)
+}
+
+func TestNetworkDiagnosticDefaultsAndEnvironment(t *testing.T) {
+	ipt := &Input{}
+	assert.Equal(t, []string{"run"}, appendNetworkDiagnosticArgs([]string{"run"}, ipt), "missing setting uses enabled defaults")
+	_, err := toml.Decode("network_diagnostics = false\nnetwork_diagnostics_max_groups = 64\nnetwork_diagnostics_log_bytes_per_minute = 4096", ipt)
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"run", "--network-diagnostics-disabled", "--network-diagnostics-max-groups", "64", "--network-diagnostics-log-bytes-per-minute", "4096"}, appendNetworkDiagnosticArgs([]string{"run"}, ipt))
+	ipt.ReadEnv(map[string]string{"ENV_INPUT_EBPF_NETWORK_DIAGNOSTICS": "true", "ENV_INPUT_EBPF_NETWORK_DIAGNOSTICS_MAX_GROUPS": "128", "ENV_INPUT_EBPF_NETWORK_DIAGNOSTICS_LOG_BYTES_PER_MINUTE": "8192"})
+	assert.True(t, *ipt.NetworkDiagnostics)
+	assert.Equal(t, 128, ipt.NetworkDiagnosticsMaxGroups)
+	assert.Equal(t, 8192, ipt.NetworkDiagnosticsLogBytesPerMinute)
+	ipt.ReadEnv(map[string]string{"ENV_INPUT_EBPF_NETWORK_DIAGNOSTICS": "invalid", "ENV_INPUT_EBPF_NETWORK_DIAGNOSTICS_MAX_GROUPS": "-1", "ENV_INPUT_EBPF_NETWORK_DIAGNOSTICS_LOG_BYTES_PER_MINUTE": "bad"})
+	assert.True(t, *ipt.NetworkDiagnostics)
+	assert.Equal(t, 128, ipt.NetworkDiagnosticsMaxGroups)
+	assert.Equal(t, 8192, ipt.NetworkDiagnosticsLogBytesPerMinute)
+}
+
+func TestNetworkDiagnosticFullMetricsOptIn(t *testing.T) {
+	ipt := &Input{}
+	requireArgs := []string{"run", "--network-diagnostics-full-metrics"}
+	_, err := toml.Decode("network_diagnostics_full_metrics = true", ipt)
+	assert.NoError(t, err)
+	assert.Equal(t, requireArgs, appendNetworkDiagnosticArgs([]string{"run"}, ipt))
+	ipt.ReadEnv(map[string]string{"ENV_INPUT_EBPF_NETWORK_DIAGNOSTICS_FULL_METRICS": "false"})
+	assert.Equal(t, []string{"run"}, appendNetworkDiagnosticArgs([]string{"run"}, ipt))
+	ipt.ReadEnv(map[string]string{"ENV_INPUT_EBPF_NETWORK_DIAGNOSTICS_FULL_METRICS": "true"})
+	assert.Equal(t, requireArgs, appendNetworkDiagnosticArgs([]string{"run"}, ipt))
+	ipt.ReadEnv(map[string]string{"ENV_INPUT_EBPF_NETWORK_DIAGNOSTICS_FULL_METRICS": "invalid"})
+	assert.Equal(t, requireArgs, appendNetworkDiagnosticArgs([]string{"run"}, ipt))
+}
+
+func TestNetworkDiagnosticLogRecordBudget(t *testing.T) {
+	ipt := &Input{}
+	_, err := toml.Decode("network_diagnostics_log_points_per_minute = 240", ipt)
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"run", "--network-diagnostics-log-points-per-minute", "240"}, appendNetworkDiagnosticArgs([]string{"run"}, ipt))
+	ipt.ReadEnv(map[string]string{"ENV_INPUT_EBPF_NETWORK_DIAGNOSTICS_LOG_POINTS_PER_MINUTE": "120"})
+	assert.Equal(t, 120, ipt.NetworkDiagnosticsLogPointsPerMinute)
+	for _, invalid := range []string{"0", "-1", "invalid"} {
+		ipt.ReadEnv(map[string]string{"ENV_INPUT_EBPF_NETWORK_DIAGNOSTICS_LOG_POINTS_PER_MINUTE": invalid})
+		assert.Equal(t, 120, ipt.NetworkDiagnosticsLogPointsPerMinute)
+	}
 }

@@ -1,0 +1,51 @@
+eBPF CPU 热路径复查与实现（2026-10-13）
+基线：0d023374b0e720fa56d43927f0ebd9578ab48dd9；分支：3222-feat-ebpf-i686。
+
+已经实现
+1. HTTP header 改为有界块扫描。完整头在当前 Decode 调用内借用事件字节，分片头拥有自己的副本，只检查新字节与前三字节边界。header limit 与 body 长度分开，支持分片 delimiter、pipeline、chunked、HEAD/CONNECT/upgrade 等既有规则。
+2. HTTP 请求头只做一次 tracing header 提取；bufio.Reader 与 bytes.Reader 组合复用，每次归还都清掉 source 引用。沿用原 Host/trace 字段处理规则，不改平台字段、类型、单位或聚合语义。
+3. 连接诊断在完整扫描提交后仅发布 dirty/retired ID。活跃且不变的 ledger 不再每秒全量复制；只遍历退休历史清理两分钟 TTL。新 collector 首次恢复与周期输出仍有完整同步。活跃连接共用当前 monotonic/wall offset，历史冻结最后活跃 offset，保持时间范围 join；tuple 改变时更新旧索引，重新激活不会重复历史记录。
+4. 支持 batch 的内核按 256 行读取 bpfmap_flows，使用复用的原生布局 buffer 与 BPF syscall 属性，避开旧 SDK 的逐次临时对象与反射。普通 Lookup、版本/fault 校验以及旧核 GetNextKey fallback 同样复用属性和 buffer。
+5. 保留零 writer + 64 位 Version 前后校验与八次重试；busy row 显式延后。key/value/fault 的布局先校验，syscall 属性有 amd64/i386 固定尺寸与偏移约束；buffer 属于 collector 堆对象并保持到 syscall 结束。
+6. 不支持 batch、受限权限或 bucket capacity 导致的 ENOSPC 会一次性选择 iterator。第一调用未访问记录时可原地 fallback；已有部分记录时整轮返回失败，保持水位与最终记录，下一轮才回退。零进展及过长遍历均有界。最终记录仍只在累计数据成功交接后删除。
+
+同机基准
+CPU：AMD Ryzen 7 9700X；Go 1.26.2；WSL x86_64 kernel 6.18.40.1-microsoft-standard-WSL2。各组无其他压测同时运行。所有数值是特定路径，不是整机 CPU 百分比。
+
+HTTP 一个完整事务（请求 body 的实际计数不变）：
+小头：5.28–5.81 us -> 2.62–2.65 us；约 13.8 KB/70 allocations -> 3.8 KB/43 allocations。
+4 KiB header：31.84–32.06 us -> 9.13–9.47 us；约 60.4 KB/80 allocations -> 28.1 KB/46 allocations。
+8 字节分片：5.25–5.34 us -> 3.06–3.12 us；约 13.4 KB/68 allocations -> 4.0 KB/47 allocations。
+
+65,536 行不变连接的 Go 恢复基准（fake store，不能算实际 kernel syscall 成本）：
+按修改前 HEAD 精确回放：149.53–152.07 ms/轮；当前：106.68–110.37 ms/轮。
+固定工作分配保持约 664 B/14 allocations。
+诊断全量同步基准原为 42.58–44.59 ms；新增量发布的空变化集为约 238 ns、0 B、0 allocations。两者输入契约不同；实际恢复路径的上述前后对比是同一负载。
+
+真实临时 kernel hash map，65,536 行，包含 fault Lookup 与版本校验：
+原始 HEAD 用 overlay 精确复测：183.14–185.15 ms/轮；38,815,059–38,815,694 B/轮（约 37 MiB），458,786–458,788 allocations。
+最终原生 batch：91.27–92.41 ms/轮，0 B，0 allocations。
+最终原生 iterator fallback（复用构造好的 buffer）：151.22–153.57 ms/轮，0 allocations；一次观测有 2 B/轮计数噪声。
+TCP 常见 syscall 数量约由四次/行变为两次/行加一次/256 行，65k 约 26.2 万 -> 13.1 万；fault/version 校验没有删掉。
+
+中间版本辨别：最初 refactor 的 SDK row visitor 测到约 68 MiB/轮，单独加 batch 仍约 60 MiB/轮。这包含函数边界变化后的临时对象，不是原始 HEAD 的数字。最终收益采用上述精确 HEAD 回放的 37 MiB 与 183–185 ms 基线。
+
+验证与边界
+amd64/i386 eBPF 全量 Go 测试、修改范围 race/lint、arm64 Go 构建通过。
+有权限的 amd64 和 i386 用户态进程在同一 WSL x86_64 内核上创建临时 hash map，无挂载客户探针：验证 513 行的最后部分 batch、SDK 参考读取一致、EINVAL/ENOSYS/EOPNOTSUPP/EPERM/ENOSPC 一次性 fallback、中途失败不提交、fault/version 更新重试、busy writers 延后、零进展停止。没有把这说成新的 i386 4.15 原生 guest 验收。
+HTTP 每个 delimiter 切分点、归还/修改输入缓冲后字段仍有效、32 KiB header 边界与额外 body、既有协议用例均通过。
+C/BPF 程序、perf wire ABI 和 DataKit 上报 schema 未改。本轮没有缩小 ring 或移除一致性检查来换取 CPU 降低。
+没有同业务集群、全部插件、24h 的整机 CPU 对比；不能将局部约一半耗时直接说成整个采集器 CPU 降低一半。
+
+下一轮空间（尚未实现）
+L4/L7/DNS 共享抓包及 namespace catalog，避免重复解码、扫描 /proc 与维护多个 ring。
+各 decoder 的 BufferedBytes 容器遍历改为增量收费；必须覆盖替换、释放、共享引用与容量。
+C 端重复清零 prefix、重复 scratch lookup 和事件中未消费字段。只有在旧 verifier、所有路径的输出长度与读取失败规则重新验证后才能修改，本轮保留。
+如果进一步减少 perf 复制，借用数据必须在归还 ring 位置前解析或拥有，慢消费者不得保持 kernel ring 借用跨异步队列。
+
+证据与参考
+独立备份：D:/codex-backups/datakit-issue-3262/cpu-review-20261013/，包含基准、精确基线 overlay、CPU profile、测试日志和源码/提交备份。
+Kernel hash/batch 文档：https://docs.kernel.org/bpf/map_hash.html
+Go CPU profiling：https://go.dev/blog/pprof
+
+后续实施进度（2026-10-13）：本轮列出的 decoder 遍历、进程目录/namespace 发现、packet decode 分配，以及 C 重复清零/查询已继续优化；完整数字和原生复验见 RESOURCE-STATE-REVIEW.txt。共享物理抓包与全局预算仍为独立后续阶段。

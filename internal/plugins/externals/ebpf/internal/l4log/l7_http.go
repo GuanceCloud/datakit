@@ -566,18 +566,28 @@ func (a *httpHeaderAssembler) Feed(delivery streamDelivery) []httpParsedEvent {
 		a.active = true
 		a.pendingSeq = delivery.Seq
 		a.pendingTS = delivery.TS
-		a.pending = append(a.pending[:0], delivery.Payload...)
-	} else {
-		a.pending = append(a.pending, delivery.Payload...)
 	}
 
-	if a.maxPending > 0 && len(a.pending) > a.maxPending {
+	// A capture may contain a small header followed by a large body. Parse
+	// contiguous headers without copying the body into per-connection state.
+	block, complete := httpHeaderBlock(delivery.Payload)
+	if len(a.pending) != 0 || !complete {
+		limit := a.maxPending
+		if limit <= 0 {
+			limit = 16 << 10
+		}
+		n := min(len(delivery.Payload), max(0, limit-len(a.pending)))
+		a.pending = append(a.pending, delivery.Payload[:n]...)
+		block, complete = httpHeaderBlock(a.pending)
+		if !complete {
+			if len(a.pending) == limit {
+				a.reset()
+			}
+			return nil
+		}
+	}
+	if a.maxPending > 0 && len(block) > a.maxPending {
 		a.reset()
-		return nil
-	}
-
-	block, ok := httpHeaderBlock(a.pending)
-	if !ok {
 		return nil
 	}
 
@@ -620,7 +630,7 @@ func (a *httpHeaderAssembler) Feed(delivery streamDelivery) []httpParsedEvent {
 }
 
 func (a *httpHeaderAssembler) reset() {
-	a.pending = a.pending[:0]
+	a.pending = nil
 	a.pendingSeq = 0
 	a.pendingTS = 0
 	a.active = false

@@ -35,6 +35,9 @@ int tracepoint__sched_process_exec(struct tp_sched_process_exec_args *ctx)
     __u32 pid = pid_tgid >> 32;
     rec_process_sched_status_t rec = {0};
 
+    __u64 epoch = bpf_ktime_get_ns();
+    if (bpf_map_update_elem(&bmap_exec_epoch, &pid, &epoch, BPF_ANY) != 0)
+        bpf_map_delete_elem(&bmap_exec_epoch, &pid);
     bpf_map_delete_elem(&bmap_tid2goid, &pid_tgid);
     bpf_map_delete_elem(&bmap_procinject, &pid);
     bpf_map_delete_elem(&bmap_proc_filter, &pid);
@@ -43,6 +46,7 @@ int tracepoint__sched_process_exec(struct tp_sched_process_exec_args *ctx)
     rec.prv_pid = pid;
     rec.nxt_pid = pid;
     rec.status = REC_SCHED_EXEC;
+    rec.timestamp = epoch;
     bpf_get_current_comm(&rec.comm, KERNEL_TASK_COMM_LEN);
 
     __u64 cpu = bpf_get_smp_processor_id();
@@ -61,15 +65,15 @@ int tracepoint__sched_process_exit(struct tp_sched_process_exit_args *ctx)
 
     int pid = pid_tgid >> 32;
     int tid = (u32)pid_tgid;
-    if (pid == tid) // process(all threads) exit
+    // Leader exit is also emitted by exec's de_thread(), and a leader may
+    // exit while other threads continue. User space confirms group lifetime.
+    if (pid == tid || bpf_map_lookup_elem(&bmap_procinject, &pid) != NULL)
     {
         rec_process_sched_status_t rec = {0};
         rec.status = REC_SCHED_EXIT;
+        rec.timestamp = bpf_ktime_get_ns();
         rec.prv_pid = pid;
-        rec.nxt_pid = tid;
-
-        bpf_map_delete_elem(&bmap_procinject, &pid);
-        bpf_map_delete_elem(&bmap_proc_filter, &pid);
+        rec.nxt_pid = pid;
 
         __u64 cpu = bpf_get_smp_processor_id();
         bpf_perf_event_output(ctx, &process_sched_event, cpu,
@@ -87,7 +91,7 @@ int uprobe__go_runtime_execute(struct pt_regs *ctx)
 
     __u32 pid = pid_tgid >> 32;
     proc_inject_t *pr = bpf_map_lookup_elem(&bmap_procinject, &pid);
-    if (pr == NULL)
+    if (!current_go_binding(pid, pr))
     {
         return 0;
     }
@@ -102,7 +106,7 @@ int uprobe__go_runtime_execute(struct pt_regs *ctx)
     }
     else
     {
-        bpf_probe_read(&g, sizeof(g), (void *)(PT_REGS_SP(ctx) + 8));
+        DK_READ_KERNEL_PTR(&g, (void *)(PT_REGS_SP(ctx) + DK_KPTR_SIZE));
     }
     if (g == NULL)
     {

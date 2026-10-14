@@ -19,10 +19,12 @@ import (
 
 	"github.com/kardianos/service"
 	"github.com/spf13/pflag"
+
 	cp "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/colorprint"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/git"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/goroutine"
+	dkservice "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/service"
 )
 
 const (
@@ -186,15 +188,12 @@ func stopDKUpgrader() error {
 		return err
 	}
 
-	// BUG: current service package can't Control service under windows, we use powershell's command instead
-	if runtime.GOOS == datakit.OSWindows {
-		cmd := exec.Command("powershell", []string{"Stop-Service", ServiceName}...)
-		return cmd.Run()
-	}
-
 	svc, err := NewDefaultService("", nil)
 	if err != nil {
 		return err
+	}
+	if runtime.GOOS == datakit.OSWindows {
+		return dkservice.DefaultLifecycle().Stop(svc)
 	}
 
 	status, err := svc.Status()
@@ -227,11 +226,6 @@ func stopDKUpgrader() error {
 }
 
 func startDKUpgrader() error {
-	if runtime.GOOS == datakit.OSWindows {
-		cmd := exec.Command("powershell", []string{"Start-Service", ServiceName}...)
-		return cmd.Run()
-	}
-
 	svc, err := NewDefaultService("", nil)
 	if err != nil {
 		return err
@@ -242,24 +236,15 @@ func startDKUpgrader() error {
 		return err
 	}
 
-	if status == service.StatusRunning {
+	if status == service.StatusRunning && runtime.GOOS != datakit.OSWindows {
 		l.Info("dk_upgrader service is already running")
 		return nil
 	}
 
-	if err := service.Control(svc, "start"); err != nil {
-		return err
-	}
-
-	return nil
+	return svc.Start()
 }
 
 func restartDKUpgrader() error {
-	if runtime.GOOS == datakit.OSWindows {
-		cmd := exec.Command("powershell", []string{"Restart-Service", ServiceName}...)
-		return cmd.Run()
-	}
-
 	if err := stopDKUpgrader(); err != nil {
 		return err
 	}
@@ -277,12 +262,8 @@ func uninstallDKUpgrader() error {
 		return err
 	}
 
-	if err := service.Control(svc, "stop"); err != nil {
-		l.Warnf("unable to stop service: %s", err)
-	}
-
 	l.Info("uninstall dk_upgrader...")
-	return service.Control(svc, "uninstall")
+	return dkservice.DefaultLifecycle().Uninstall(svc)
 }
 
 func reinstallDKUpgrader() error {
@@ -292,11 +273,11 @@ func reinstallDKUpgrader() error {
 	}
 
 	l.Info("re-install dk_upgrader...")
-	if err := service.Control(svc, "install"); err != nil {
+	if err := dkservice.DefaultLifecycle().Replace(svc); err != nil {
 		return err
 	}
 
-	return service.Control(svc, "start")
+	return svc.Start()
 }
 
 func dKUpgraderStatus() (string, error) {

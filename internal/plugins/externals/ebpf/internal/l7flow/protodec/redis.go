@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/GuanceCloud/cliutils/point"
+
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/l7flow/comm"
 )
 
@@ -36,8 +37,8 @@ type redisInfo struct {
 	cmd     string
 	length  int
 
-	reqBytes  int
-	respBytes int
+	reqBytes  int64
+	respBytes int64
 
 	ktime [4]uint64
 	ts    int64
@@ -45,121 +46,12 @@ type redisInfo struct {
 }
 
 type redisDecPipe struct {
-	direction    comm.Direcion
-	fisrtDstPort uint32
-	connClosed   bool
-	reqResp      int // 0, 1, 2
-	infCache     []*redisInfo
-	inf          *redisInfo
-}
-
-func (dec *redisDecPipe) Decode(txRx comm.NICDirection, data *comm.NetwrkData,
-	ts int64, thrTr threadTrace,
-) {
-	if len(data.Payload) == 0 {
-		return
-	}
-
-	if dec.fisrtDstPort == 0 {
-		switch txRx { //nolint:exhaustive
-		case comm.NICDIngress:
-			dec.fisrtDstPort = data.Conn.Sport
-		case comm.NICDEgress:
-			dec.fisrtDstPort = data.Conn.Dport
-		}
-	}
-	if dec.inf == nil {
-		dec.inf = &redisInfo{}
-		dec.reqResp = 0
-	}
-
-	direction := directionUnknown
-	switch txRx { //nolint:exhaustive
-	case comm.NICDIngress:
-		direction = dec.determineDirection(data.Conn.Sport, dec.inf)
-	case comm.NICDEgress:
-		direction = dec.determineDirection(data.Conn.Dport, dec.inf)
-	}
-
-	inf := dec.inf
-	err := inf.parse(data.Payload, direction)
-	if err != nil {
-		log.Debugf("error occur when decode redis: %v", err)
-		return
-	}
-	switch direction { //nolint:exhaustive
-	case clientToServer:
-		dec.reqResp = 1
-		resource := inf.stringify()
-		inf.resource = string(resource)
-		inf.resourceType = inf.cmd
-
-		inf.meta.Threads[0] = data.Thread
-		inf.ts = ts
-
-		if dec.direction == comm.DUnknown {
-			switch txRx { //nolint:exhaustive
-			case comm.NICDIngress:
-				dec.direction = comm.DIn
-			case comm.NICDEgress:
-				dec.direction = comm.DOut
-			}
-		}
-
-		if dec.direction == comm.DIn {
-			inf.meta.InnerID = thrTr.Insert(dec.direction, int32(data.Conn.Pid),
-				data.Thread, data.TSTail)
-		}
-
-		inf.meta.ReqTCPSeq = data.TCPSeq
-		inf.dur[0] = data.TS
-		inf.ktime[0] = data.TSTail
-
-	case serverToClient:
-		dec.reqResp = 2
-
-		inf.statusCode = statusOK
-		inf.meta.RespTCPSeq = data.TCPSeq
-		inf.meta.Threads[1] = data.Thread
-
-		if len(inf.payload) != 0 {
-			switch inf.payload[0] {
-			case '+':
-				inf.statusMsg = string(inf.payload)
-			case '-', '|':
-				inf.errMsg = string(inf.payload)
-				inf.statusCode = statusError
-			default:
-			}
-		}
-
-		inf.dur[1] = data.TS
-		inf.ktime[2] = data.TSTail
-	}
-
-	switch dec.direction { //nolint:exhaustive
-	case comm.DIn:
-		switch txRx { //nolint:exhaustive
-		case comm.NICDIngress:
-			inf.reqBytes += data.CaptureSize
-		case comm.NICDEgress:
-			inf.respBytes += data.CaptureSize
-		}
-	case comm.DOut:
-		switch txRx { //nolint:exhaustive
-		case comm.NICDIngress:
-			inf.respBytes += data.CaptureSize
-		case comm.NICDEgress:
-			inf.reqBytes += data.CaptureSize
-		}
-	}
-
-	switch dec.reqResp {
-	case 1:
-		inf.ktime[1] = data.TSTail
-	case 2:
-		inf.ktime[3] = data.TSTail
-	}
+	memory      decoderMemory
+	direction   comm.Direcion
+	infCache    []*redisInfo
+	pending     []*redisInfo
+	streams     [2]redisStream
+	unsupported bool
 }
 
 func (dec *redisDecPipe) Proto() L7Protocol {
@@ -168,8 +60,9 @@ func (dec *redisDecPipe) Proto() L7Protocol {
 
 func (dec *redisDecPipe) Export(force bool) []*ProtoData {
 	if force {
-		dec.infCache = append(dec.infCache, dec.inf)
-		dec.inf = nil
+		dec.pending = nil
+		dec.memory.pending = 0
+		dec.streams = [2]redisStream{}
 	}
 	var result []*ProtoData
 
@@ -181,11 +74,11 @@ func (dec *redisDecPipe) Export(force bool) []*ProtoData {
 
 		switch dec.direction { //nolint:exhaustive
 		case comm.DIn:
-			kvs = kvs.Set(comm.FieldBytesRead, int64(inf.reqBytes))
-			kvs = kvs.Set(comm.FieldBytesWritten, int64(inf.respBytes))
+			kvs = kvs.Set(comm.FieldBytesRead, inf.reqBytes)
+			kvs = kvs.Set(comm.FieldBytesWritten, inf.respBytes)
 		default:
-			kvs = kvs.Set(comm.FieldBytesRead, int64(inf.respBytes))
-			kvs = kvs.Set(comm.FieldBytesWritten, int64(inf.reqBytes))
+			kvs = kvs.Set(comm.FieldBytesRead, inf.respBytes)
+			kvs = kvs.Set(comm.FieldBytesWritten, inf.reqBytes)
 		}
 		kvs = kvs.Set(comm.FieldResource, inf.resource)
 		kvs = kvs.Set(comm.FieldResourceType, inf.resourceType)
@@ -214,30 +107,18 @@ func (dec *redisDecPipe) Export(force bool) []*ProtoData {
 		dec.infCache[i] = nil
 	}
 	dec.infCache = dec.infCache[:0]
+	dec.memory.completed = 0
 	return result
 }
 
 func (dec *redisDecPipe) ConnClose() {
-	dec.connClosed = true
+	dec.pending = nil
+	dec.memory.pending = 0
+	dec.streams = [2]redisStream{}
 }
 
 func newRedisDecPipe(L7Protocol) ProtoDecPipe {
 	return &redisDecPipe{}
-}
-
-func (r *redisInfo) parse(payload []byte, direction Direction) error {
-	if len(payload) == 0 {
-		return errors.New("payload empty")
-	}
-
-	switch direction { //nolint:exhaustive
-	case clientToServer:
-		return r.parseRequest(payload)
-	case serverToClient:
-		return r.parseResponse(payload)
-	default:
-		return errors.New("unknown protocol direction")
-	}
 }
 
 func (r *redisInfo) parseResponse(payload []byte) error {
@@ -268,6 +149,9 @@ func (r *redisInfo) parseRequest(payload []byte) error {
 	if err != nil {
 		return err
 	}
+	if length < 1 || length > 4096 {
+		return errors.New("invalid command array length")
+	}
 	payloadIter, command, err := r.decodeBulkString(payload)
 	if err != nil {
 		return err
@@ -278,6 +162,9 @@ func (r *redisInfo) parseRequest(payload []byte) error {
 		cmd = strings.ToUpper(string(command))
 	}
 
+	if cmd == "" {
+		return errors.New("invalid command")
+	}
 	for i := 1; i < length; i++ {
 		payloadIter, _, err = r.decodeBulkString(payloadIter)
 		if err != nil {
@@ -391,7 +278,7 @@ func (r *redisInfo) decodeSimpleString(output *[]byte, payload []byte) ([]byte, 
 		*output = append(*output, payload[0])
 	}
 	return r.decodeSimpleType(output, payload, func(_ int, b byte) bool {
-		return b >= 32 || b <= 126
+		return b != '\n'
 	}, 32)
 }
 
@@ -403,7 +290,7 @@ func (r *redisInfo) decodeSimpleError(output *[]byte, payload []byte) ([]byte, e
 		*output = append(*output, payload[0])
 	}
 	return r.decodeSimpleType(output, payload, func(_ int, b byte) bool {
-		return b >= 32 || b <= 126
+		return b != '\n'
 	}, 256)
 }
 
@@ -848,20 +735,6 @@ func isASCII(data []byte) bool {
 		}
 	}
 	return true
-}
-
-func (dec *redisDecPipe) determineDirection(port uint32, inf *redisInfo) (direction Direction) {
-	if port == dec.fisrtDstPort {
-		direction = clientToServer
-		if dec.reqResp == 2 {
-			dec.infCache = append(dec.infCache, inf)
-			inf = &redisInfo{}
-			dec.inf = inf
-		}
-	} else {
-		direction = serverToClient
-	}
-	return direction
 }
 
 func min(a, b int) int {

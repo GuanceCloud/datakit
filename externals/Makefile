@@ -79,7 +79,9 @@ build_external_local:
 		ebpf) \
 			kernel_src="$(DK_BPF_KERNEL_SRC_PATH)"; \
 			if [ -z "$$kernel_src" ]; then \
-				kernel_src="/usr/src/linux-headers-$(EXTERNAL_ARCH)"; \
+				header_arch="$(EXTERNAL_ARCH)"; \
+				if [ "$$header_arch" = "386" ]; then header_arch=amd64; fi; \
+				kernel_src="/usr/src/linux-headers-$$header_arch"; \
 			fi; \
 			$(MAKE) --no-print-directory -C "$(ROOT_DIR)/internal/plugins/externals/ebpf" \
 				SRCPATH=. \

@@ -49,6 +49,9 @@ struct offset_guess
     __u64 offset_sk_dport;
     __u64 offset_tcp_sk_srtt_us;
     __u64 offset_tcp_sk_mdev_us;
+    __u64 offset_tcp_segs_in;
+    __u64 offset_tcp_segs_out;
+    __u64 offset_inet_cork_fl;
     __u64 offset_flowi4_saddr;
     __u64 offset_flowi4_daddr;
     __u64 offset_flowi4_sport;
@@ -101,6 +104,8 @@ struct offset_guess
     __u32 meta;
     __u32 rtt;
     __u32 rtt_var;
+    __u32 segs_in;
+    __u32 segs_out;
 
     __u32 _pad;
 };

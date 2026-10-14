@@ -564,7 +564,7 @@ func (ipt *Input) ddtraceToDkTrace(trace DDTrace, values []string, remoteIP stri
 	}
 	if ipt.TracingMetricEnable {
 		// 统计指标。
-		traceMetric(trace, labels, values)
+		ipt.traceMetricWithRules(trace, labels, values)
 	}
 	if priority, service, action, ok := ipt.samplingPriorityDecision(trace); ok {
 		priorityLabel := strconv.Itoa(priority)

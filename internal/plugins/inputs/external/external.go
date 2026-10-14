@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/gob"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -82,7 +83,10 @@ type Input struct {
 	Tagger         datakit.GlobalTagger
 	procExitReply  chan struct{}
 
-	daemonStarted bool
+	daemonStarted   bool
+	daemonNextStart time.Time
+	daemonStartTime time.Time
+	daemonBackoff   time.Duration
 
 	pauseCh chan bool
 	pause   bool
@@ -135,6 +139,9 @@ func (ipt *Input) precheck() error {
 			return err
 		}
 
+		if du <= 0 {
+			return fmt.Errorf("external interval must be positive")
+		}
 		ipt.duration = du
 	}
 
@@ -144,8 +151,6 @@ func (ipt *Input) precheck() error {
 }
 
 func (ipt *Input) start() error {
-	ipt.getCustomQuery()
-
 	log.Infof("starting %s cmd %s %s, envs: %+#v",
 		ipt.Name, ipt.Cmd, strings.Join(redactArgs(ipt.Args), " "), redactEnvs(ipt.Envs))
 	ipt.cmd = exec.Command(ipt.Cmd, ipt.Args...) //nolint:gosec
@@ -234,6 +239,7 @@ func (ipt *Input) Run() {
 	})
 
 	log.Infof("starting external input %s...", ipt.Name)
+	ipt.getCustomQuery()
 
 	tagsStr := ""
 	arr := []string{}
@@ -252,23 +258,26 @@ func (ipt *Input) Run() {
 		ipt.Args = append(ipt.Args, "--election")
 	}
 
-	for {
-		if err := ipt.precheck(); err != nil {
-			time.Sleep(time.Second)
-			continue
-		}
-		break
+	if err := ipt.precheck(); err != nil {
+		log.Errorf("external input %s precheck failed: %v", ipt.Name, err)
+		return
 	}
-
-	tick := time.NewTicker(ipt.duration)
+	period := ipt.duration
+	if ipt.Daemon {
+		period = time.Second
+	}
+	tick := time.NewTicker(period)
 	defer tick.Stop()
+	defer ipt.stopDaemon()
 
 	for {
 		if ipt.pause {
 			log.Debugf("%s not leader, skipped", ipt.Name)
 		} else {
 			if ipt.Daemon {
-				ipt.daemonRun()
+				if !time.Now().Before(ipt.daemonNextStart) {
+					ipt.daemonRun()
+				}
 			} else {
 				// run as new process
 				log.Debug("non-daemon starting")
@@ -281,25 +290,26 @@ func (ipt *Input) Run() {
 		select {
 		case <-datakit.Exit.Wait():
 			log.Infof("external input %s exiting", ipt.Name)
-			ipt.semStopProcess.Close()
 			return
 
 		case <-ipt.semStop.Wait():
 			log.Infof("external input %s stopped", ipt.Name)
-			ipt.semStopProcess.Close()
 			return
 
 		case ipt.pause = <-ipt.pauseCh:
 			if ipt.pause {
 				log.Infof("%s paused", ipt.Name)
-				if ipt.Daemon && ipt.daemonStarted { // stop the daemon running process
-					ipt.semStopProcess.Close() // trigger the daemon process exit
-					<-ipt.procExitReply        // sync with goroutine monitoring external input process
-					ipt.daemonStarted = false
-					ipt.semStopProcess = cliutils.NewSem() // reopen the sem
-				}
+				ipt.stopDaemon()
 			}
 
+		case <-ipt.procExitReply:
+			ipt.procExitReply = nil
+			ipt.daemonStarted = false
+			ipt.semStopProcess = cliutils.NewSem()
+			if time.Since(ipt.daemonStartTime) >= 30*time.Second {
+				ipt.daemonBackoff = 0
+			}
+			ipt.scheduleDaemonRetry()
 		case <-tick.C:
 		}
 	}
@@ -327,6 +337,12 @@ func (ipt *Input) getCustomQuery() {
 		return
 	}
 
+	defer func() {
+		if err := tmpFile.Close(); err != nil {
+			log.Warnf("close custom query file: %v", err)
+		}
+	}()
+
 	bys := ipt.queryToBytes()
 	if len(bys) == 0 {
 		log.Debug("bytes empty")
@@ -343,52 +359,67 @@ func (ipt *Input) getCustomQuery() {
 	ipt.Args = append(ipt.Args, "--custom-query", tmpFile.Name())
 }
 
+func (ipt *Input) scheduleDaemonRetry() {
+	if ipt.daemonBackoff == 0 {
+		ipt.daemonBackoff = time.Second
+	} else {
+		ipt.daemonBackoff = min(2*ipt.daemonBackoff, 30*time.Second)
+	}
+	ipt.daemonNextStart = time.Now().Add(ipt.daemonBackoff)
+}
+
+func (ipt *Input) stopDaemon() {
+	if !ipt.daemonStarted {
+		return
+	}
+	ipt.semStopProcess.Close()
+	<-ipt.procExitReply
+	ipt.procExitReply = nil
+	ipt.daemonStarted = false
+	ipt.semStopProcess = cliutils.NewSem()
+}
+
 func (ipt *Input) daemonRun() {
 	if ipt.daemonStarted {
 		return
 	}
-
-	// start failed, retry
-	for {
-		log.Debug("daemon starting")
-		if err := ipt.start(); err != nil {
-			time.Sleep(time.Second)
-			continue
-		}
-		ipt.daemonStarted = true
-		break
+	if err := ipt.start(); err != nil {
+		ipt.scheduleDaemonRetry()
+		return
 	}
-	g := goroutine.NewGroup(goroutine.Option{Name: "inputs_external"})
-
+	ipt.daemonStarted = true
+	ipt.daemonStartTime = time.Now()
 	ipt.procExitReply = make(chan struct{})
-
-	// Register the process for monitoring
-	if ipt.cmd != nil && ipt.cmd.Process != nil {
-		monitor := GetProcessMonitor()
-		monitor.RegisterProcess(ipt.Name, ipt.cmd.Process)
-		log.Infof("Registered external process %s (PID: %d) for monitoring", ipt.Name, ipt.cmd.Process.Pid)
-	}
-
-	func(process *os.Process, name string, semStopProcess *cliutils.Sem, procExitReply chan struct{}) {
-		g.Go(func(ctx context.Context) error {
-			defer func() {
-				// Unregister the process when it exits
-				monitor := GetProcessMonitor()
-				monitor.UnregisterProcess(name)
-				log.Infof("Unregistered external process %s from monitoring", name)
-			}()
-
-			if err := datakit.MonitProc(process, name, semStopProcess); err != nil { // blocking here...
-				log.Errorf("datakit.MonitProc: %s", err.Error())
+	cmd, stop, reply := ipt.cmd, ipt.semStopProcess, ipt.procExitReply
+	monitor := GetProcessMonitor()
+	monitor.RegisterProcess(ipt.Name, cmd.Process)
+	g := goroutine.NewGroup(goroutine.Option{Name: "inputs_external"})
+	g.Go(func(context.Context) error {
+		defer close(reply)
+		defer monitor.UnregisterProcess(ipt.Name)
+		// Cmd.Wait reaps natural exits, SIGKILL and OOM exits, and also releases
+		// any exec-owned pipes. Signal(0) cannot distinguish a zombie.
+		waited := make(chan error, 1)
+		go func() { waited <- cmd.Wait() }()
+		var err error
+		select {
+		case err = <-waited:
+		case <-stop.Wait():
+			if killErr := cmd.Process.Kill(); killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
+				log.Warnf("kill external process %s: %v", ipt.Name, killErr)
 			}
-			close(procExitReply)
-			return nil
-		})
-	}(ipt.cmd.Process, ipt.Name, ipt.semStopProcess, ipt.procExitReply)
-
-	// We must not modify ex.cmd.Process.Pid beyong this point,
-	// because pid is needed by MonitProc to kill the process when signaled.
-	// TODO: refactor to make cmd private to the goroutine above.
+			err = <-waited
+		case <-datakit.Exit.Wait():
+			if killErr := cmd.Process.Kill(); killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
+				log.Warnf("kill external process %s: %v", ipt.Name, killErr)
+			}
+			err = <-waited
+		}
+		if err != nil {
+			log.Warnf("external process %s exited: %v", ipt.Name, err)
+		}
+		return nil
+	})
 }
 
 func (ipt *Input) Pause() error {

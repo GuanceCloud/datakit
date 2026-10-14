@@ -26,6 +26,12 @@ nav:
       - '无数据排查': why-no-data.md
       - 'Bug Report 分析': bug-report-how-to.md
       - 'Datakit Metrics': datakit-metrics.md
+      - 'eBPF 网络排障实践':
+        - '场景与查询入口': ebpf-network-troubleshooting.md
+        - '连接失败与监听压力': ebpf-network-connect-listen.md
+        - 'TCP 传输与连接清理': ebpf-network-tcp-transfer.md
+        - 'DNS 与 UDP 异常': ebpf-network-dns-udp.md
+        - '采集可信度与资源控制': ebpf-network-collection-quality.md
     - '虚拟互联网接入':
       - '阿里云接入': aliyun-access.md
       - '华为云接入': huaweicloud-access.md

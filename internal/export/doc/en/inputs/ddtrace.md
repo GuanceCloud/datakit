@@ -150,6 +150,30 @@ With `tracing_metric_enable` enabled, `tracing_metrics.latency_sum` and the `le`
 
 Earlier DDTrace versions wrote raw nanosecond durations into these microsecond metrics. After upgrading, remove any division by 1000 previously added to queries or Pipelines for `latency_sum` or `le`. Historical data and new data have different unit conventions.
 
+### Custom Latency Buckets and Interface SLO {#tracing-metric-buckets}
+
+The following options apply when `tracing_metric_enable=true`. Bucket boundaries are cumulative `le` values in **microseconds**. An empty bucket list retains the existing defaults. Rules match `service` and `resource` exactly; the first duplicate rule wins. A rule without `buckets` inherits `tracing_metric_latency_buckets` (or the built-in defaults). Unmatched spans use the global buckets and existing tag blacklist. `resource` remains blacklisted by default for unmatched spans.
+
+```toml
+[[inputs.ddtrace]]
+tracing_metric_enable = true
+tracing_metric_latency_buckets = [100000, 500000, 1000000, 1200000, 1800000, 3000000, 5000000]
+tracing_metric_latency_span_kinds = ["server"]
+
+[[inputs.ddtrace.tracing_metric_latency_bucket_rules]]
+service = "checkout"
+resource = "GET /pay"
+buckets = [100000, 1200000, 1800000, 3000000, 5000000]
+```
+
+Set these options inside the existing `[[inputs.ddtrace]]` table. The equivalent environment variables are `ENV_INPUT_DDTRACE_TRACING_METRIC_LATENCY_BUCKETS` (JSON number array), `ENV_INPUT_DDTRACE_TRACING_METRIC_LATENCY_BUCKET_RULES` (JSON array of `{ "service", "resource", "buckets" }` objects), and `ENV_INPUT_DDTRACE_TRACING_METRIC_LATENCY_SPAN_KINDS` (JSON string array). For example, the rules value can be `'[{"service":"checkout","resource":"GET /pay","buckets":[100000,1200000]}]'`.
+
+Matched spans are reported once, in dedicated `hits`, `errors`, and `latency` series with `service`, `resource`, `status` (`ok` or `error`), `env`, `version`, and `source=ddtrace`. Their `latency_count`, `latency_bucket`, `hits`, and `errors` have the same span scope and interface dimensions. For a threshold of 1.2 seconds, sum `latency_bucket` where `le="1200000"` and `status="ok"` to get **good**; sum `latency_count` or `hits` across both status values to get **total**. `status` follows the DDTrace span error flag. Every histogram series includes `le="+Inf"` equal to its `latency_count`. Rule series do not emit Apdex or HTTP-status-specific counters.
+
+`tracing_metric_latency_span_kinds` optionally filters spans that match an interface rule by their `span.kind` (or `span_kind`) metadata. With `["server"]`, non-server spans do not enter the target interface SLO; unmatched spans keep their existing metrics. This filter does not use `span_type=entry`. An empty list preserves the previous behavior, and the option has no effect without rules. These metrics are generated before DataKit's sampling decision, but cannot count spans the upstream agent never sends; the existing per-trace span cap still applies before metric generation.
+
+Boundaries must be positive, finite, strictly increasing, and no more than 50 per list. At most 32 exact-match rules are used. Invalid global buckets fall back to the built-in defaults; invalid rules are ignored and logged. Limit rules to stable route names: each rule can add roughly `(bucket count + 1) × status × env × version` time series, in addition to counter series. Do not use per-user or raw URL resources for SLO rules.
+
 ### HTTP QPS {#qps}
 
 Enable the following options in the existing `[[inputs.ddtrace]]` configuration to report the `qps` field in the `tracing_metrics` measurement with `source=ddtrace`. This feature is disabled by default and is independent of `tracing_metric_enable`:

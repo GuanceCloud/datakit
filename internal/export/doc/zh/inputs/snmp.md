@@ -45,6 +45,16 @@ DataKit 支持以上所有版本。
 
 如果选择 v3 版本，需要提供 `v3_user/v3_auth_protocol/v3_auth_key/v3_priv_protocol/v3_priv_key` 等，各个设备要求不同，根据设备侧的配置进行填写。
 
+### 本地 Walk 诊断 {#local-walk-diagnostics}
+
+DataKit 内置 `snmp walk` 命令，可直接查询设备 OID 树并在终端打印 OID、类型和值：
+
+```sh
+datakit snmp walk 192.168.1.1 1.3.6.1.2.1.1 -v 2c -C public
+```
+
+OID 可省略（默认 `1.3.6.1`），也可使用 `--oid` 指定；地址支持 `IP:port`。使用 `datakit snmp walk --help` 查看 SNMP v3 认证、超时和重试参数。连接参数由命令行提供，不自动读取 `snmp.conf`。该命令仅用于本地诊断，不会按 Profile 采集或上报数据。
+
 ## 配置 {#config}
 
 ### 采集器配置 {#input-config}
@@ -920,6 +930,37 @@ snmpwalk -v3 -u [USERNAME] -l authPriv \
   -x AES -X [PRIV_PASSWORD] \
   [DEVICE_IP] 1.0.8802.1.1.2.1.4.1
 ```
+
+## ICMP Ping 探测 {#ping}
+
+Ping 默认关闭。开启后，每个 `metric_interval` 对手工指定或自动发现的设备执行一轮 ICMP 探测，结果随 SNMP 指标一起上报。内置 Profile 使用 `snmp_metric`；用户 Profile 使用 `snmp_<class>`，未指定 `class` 时为 `snmp_unknown`。SNMP 请求失败不影响 Ping。
+
+在 SNMP 采集器配置中添加：
+
+```toml
+[inputs.snmp.ping]
+  enabled = true
+  count = 2         # 每轮发包数
+  interval = "10ms" # 发包间隔，不是采集周期
+  timeout = "3s"    # 本轮探测超时
+
+  [inputs.snmp.ping.linux]
+    use_raw_socket = false
+```
+
+除 `enabled` 外，以上均为默认值。
+
+| 字段 | 含义 |
+| --- | --- |
+| `ping_reachable` | 收到至少一个响应为 1，否则为 0 |
+| `ping_avg_rtt` | 平均往返时延，单位毫秒；全部丢包时不提供 |
+| `ping_packet_loss` | 丢包百分比，范围 0–100 |
+
+探测执行出错时，仅上报 `ping_reachable=0`。这些指标反映 ICMP 可达性，不代表 SNMP 服务或业务可用性。
+
+对象同时上报最近一次探测的 `ping_reachable`，不额外执行 Ping；未开启或尚未完成首次探测时不提供该字段。
+
+Linux 默认使用非 raw socket，运行用户的组需被 `net.ipv4.ping_group_range` 允许；设置 `use_raw_socket=true` 需要 root 或 `CAP_NET_RAW`，容器也需相应权限。Windows 和 macOS 自动选择 socket 模式，无需此配置。
 
 ## 指标 {#metric}
 

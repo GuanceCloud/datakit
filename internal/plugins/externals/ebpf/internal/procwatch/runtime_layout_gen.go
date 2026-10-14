@@ -5,6 +5,8 @@
 
 package procwatch
 
+import "unsafe"
+
 type procFilterInfo struct {
 	disable uint8
 	pad0    uint8
@@ -12,15 +14,70 @@ type procFilterInfo struct {
 	pad2    uint32
 }
 
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [8 - unsafe.Sizeof(procFilterInfo{})]byte
+	_ [unsafe.Sizeof(procFilterInfo{}) - 8]byte
+	_ [0 - unsafe.Offsetof(procFilterInfo{}.disable)]byte
+	_ [unsafe.Offsetof(procFilterInfo{}.disable) - 0]byte
+	_ [1 - unsafe.Offsetof(procFilterInfo{}.pad0)]byte
+	_ [unsafe.Offsetof(procFilterInfo{}.pad0) - 1]byte
+	_ [2 - unsafe.Offsetof(procFilterInfo{}.pad1)]byte
+	_ [unsafe.Offsetof(procFilterInfo{}.pad1) - 2]byte
+	_ [4 - unsafe.Offsetof(procFilterInfo{}.pad2)]byte
+	_ [unsafe.Offsetof(procFilterInfo{}.pad2) - 4]byte
+)
+
 type procInjectInfo struct {
 	offset_go_runtime_g_goid uint64
 	go_use_register          uint64
+	exec_epoch               uint64
+	offset_go_runtime_g_m    uint64
+	offset_go_runtime_m_curg uint64
 }
 
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [40 - unsafe.Sizeof(procInjectInfo{})]byte
+	_ [unsafe.Sizeof(procInjectInfo{}) - 40]byte
+	_ [0 - unsafe.Offsetof(procInjectInfo{}.offset_go_runtime_g_goid)]byte
+	_ [unsafe.Offsetof(procInjectInfo{}.offset_go_runtime_g_goid) - 0]byte
+	_ [8 - unsafe.Offsetof(procInjectInfo{}.go_use_register)]byte
+	_ [unsafe.Offsetof(procInjectInfo{}.go_use_register) - 8]byte
+	_ [16 - unsafe.Offsetof(procInjectInfo{}.exec_epoch)]byte
+	_ [unsafe.Offsetof(procInjectInfo{}.exec_epoch) - 16]byte
+	_ [24 - unsafe.Offsetof(procInjectInfo{}.offset_go_runtime_g_m)]byte
+	_ [unsafe.Offsetof(procInjectInfo{}.offset_go_runtime_g_m) - 24]byte
+	_ [32 - unsafe.Offsetof(procInjectInfo{}.offset_go_runtime_m_curg)]byte
+	_ [unsafe.Offsetof(procInjectInfo{}.offset_go_runtime_m_curg) - 32]byte
+)
+
 type schedEvent struct {
-	status  int32
-	prv_pid int32
-	nxt_pid int32
-	__pad   int32
-	comm    [16]uint8
+	status    int32
+	prv_pid   int32
+	nxt_pid   int32
+	__pad     int32
+	comm      [16]uint8
+	timestamp uint64
 }
+
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [40 - unsafe.Sizeof(schedEvent{})]byte
+	_ [unsafe.Sizeof(schedEvent{}) - 40]byte
+	_ [0 - unsafe.Offsetof(schedEvent{}.status)]byte
+	_ [unsafe.Offsetof(schedEvent{}.status) - 0]byte
+	_ [4 - unsafe.Offsetof(schedEvent{}.prv_pid)]byte
+	_ [unsafe.Offsetof(schedEvent{}.prv_pid) - 4]byte
+	_ [8 - unsafe.Offsetof(schedEvent{}.nxt_pid)]byte
+	_ [unsafe.Offsetof(schedEvent{}.nxt_pid) - 8]byte
+	_ [12 - unsafe.Offsetof(schedEvent{}.__pad)]byte
+	_ [unsafe.Offsetof(schedEvent{}.__pad) - 12]byte
+	_ [16 - unsafe.Offsetof(schedEvent{}.comm)]byte
+	_ [unsafe.Offsetof(schedEvent{}.comm) - 16]byte
+	_ [32 - unsafe.Offsetof(schedEvent{}.timestamp)]byte
+	_ [unsafe.Offsetof(schedEvent{}.timestamp) - 32]byte
+)

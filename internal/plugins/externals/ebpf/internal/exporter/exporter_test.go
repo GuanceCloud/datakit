@@ -4,7 +4,10 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,14 +29,14 @@ func TestSampling(t *testing.T) {
 		pts = append(pts, pt)
 	}
 
-	newpts := s.sampling(point.Network.String(), pts)
-	assert.Equal(t, 20, len(newpts))
+	newpts := s.sampling(point.Logging.String(), pts)
+	assert.Equal(t, 19, len(newpts))
 }
 
 func TestSamplingPtsLess1(t *testing.T) {
 	Init(context.Background())
 
-	ePtsVec.WithLabelValues("x", point.Network.String()).Add(1000)
+	ePtsVec.WithLabelValues("x", point.Logging.String()).Add(1000)
 	r, rmp := parseRate(
 		"0.01", 1000)
 	t.Logf("set samping rate %.2f pts/min", r)
@@ -43,7 +46,7 @@ func TestSamplingPtsLess1(t *testing.T) {
 	}
 	lastStats, _ := getTotalPtsMetric()
 
-	ePtsVec.WithLabelValues("y", point.Network.String()).Add(2000)
+	ePtsVec.WithLabelValues("y", point.Logging.String()).Add(2000)
 
 	_ = s.changeRate(lastStats)
 
@@ -53,8 +56,8 @@ func TestSamplingPtsLess1(t *testing.T) {
 		pts = append(pts, pt)
 	}
 
-	newpts := s.sampling(point.Network.String(), pts)
-	assert.Equal(t, 1, len(newpts))
+	newpts := s.sampling(point.Logging.String(), pts)
+	assert.Empty(t, newpts)
 }
 
 func TestSenderFeedBatchesLargePayload(t *testing.T) {
@@ -74,7 +77,8 @@ func TestSenderFeedBatchesLargePayload(t *testing.T) {
 	for _, size := range expectedSizes {
 		task := <-sender.ch
 		require.NotNil(t, task)
-		assert.Len(t, task.data, size)
+		assert.Equal(t, size, task.points)
+		assert.NotEmpty(t, task.payload)
 		assert.Equal(t,
 			"http://127.0.0.1:9529/v1/write/network?input="+url.QueryEscape("bpf-netlog/netflow"),
 			task.targetURL,
@@ -91,7 +95,7 @@ func TestSenderFeedDropsWhenQueueFull(t *testing.T) {
 	}
 	sender.ch <- &task{
 		targetURL: "http://127.0.0.1:9529/v1/write/network?input=existing",
-		data:      makeTestPoints(1),
+		points:    1, payload: []byte("existing"),
 	}
 
 	pts := makeTestPoints(1)
@@ -111,7 +115,7 @@ func TestSenderFeedClearsRemainingPointsWhenQueueFull(t *testing.T) {
 	}
 	sender.ch <- &task{
 		targetURL: "http://127.0.0.1:9529/v1/write/network?input=existing",
-		data:      makeTestPoints(1),
+		points:    1, payload: []byte("existing"),
 	}
 
 	pts := makeTestPoints(maxPtSendCount + 1)
@@ -122,158 +126,76 @@ func TestSenderFeedClearsRemainingPointsWhenQueueFull(t *testing.T) {
 	}
 }
 
-func TestSenderRequestPostsPayload(t *testing.T) {
-	var (
-		gotMethod string
-		gotURL    string
-		gotType   string
-		gotBytes  int
-	)
-
-	sender := &Sender{
-		httpCli: &http.Client{
-			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-				body, err := io.ReadAll(req.Body)
-				require.NoError(t, err)
-				_ = req.Body.Close()
-
-				gotMethod = req.Method
-				gotURL = req.URL.String()
-				gotType = req.Header.Get("Content-Type")
-				gotBytes = len(body)
-
-				return &http.Response{
-					StatusCode: http.StatusOK,
-					Body:       http.NoBody,
-				}, nil
-			}),
-		},
+func TestSenderRetriesIdenticalPayload(t *testing.T) {
+	var bodies [][]byte
+	sender := &Sender{retryMin: time.Millisecond, retryMax: time.Millisecond, ch: make(chan *task, 1)}
+	sender.httpCli = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(req.Body)
+		require.NoError(t, err)
+		require.NoError(t, req.Body.Close())
+		assert.Equal(t, point.Protobuf.HTTPContentType(), req.Header.Get("Content-Type"))
+		bodies = append(bodies, body)
+		status := http.StatusServiceUnavailable
+		if len(bodies) == 3 {
+			status = http.StatusOK
+		}
+		return &http.Response{StatusCode: status, Body: http.NoBody}, nil
+	})}
+	sender.target = buildTarget("http://127.0.0.1:9529", "http://127.0.0.1:9529")
+	pts := makeTestPoints(3)
+	require.NoError(t, sender.feed("bpf-netlog/netflow", point.Network, pts))
+	// Caller slices can be reused immediately; all attempts retain the encoding.
+	for _, p := range pts {
+		assert.Nil(t, p)
 	}
+	batch := <-sender.ch
+	require.Greater(t, sender.queueBytes, 0)
+	sender.deliver(context.Background(), batch)
+	require.Len(t, bodies, 3)
+	assert.Equal(t, bodies[0], bodies[1])
+	assert.Equal(t, bodies[0], bodies[2])
+	assert.Zero(t, sender.queueBytes)
+}
 
-	targetURL := "http://127.0.0.1:9529/v1/write/network?input=bench"
-	err := sender.request(context.Background(), &marshaler{}, &task{
-		targetURL: targetURL,
-		data:      makeTestPoints(3),
-	})
+func TestSenderMemoryBudgetIncludesInflight(t *testing.T) {
+	sender := &Sender{ctx: context.Background(), ch: make(chan *task, 2), maxQueueBytes: 4}
+	first := &task{payload: []byte("four"), points: 1}
+	_, err := sender.enqueueTask(first)
 	require.NoError(t, err)
-
-	assert.Equal(t, http.MethodPost, gotMethod)
-	assert.Equal(t, targetURL, gotURL)
-	assert.Equal(t, point.Protobuf.HTTPContentType(), gotType)
-	assert.Greater(t, gotBytes, 0)
+	<-sender.ch
+	reason, err := sender.enqueueTask(&task{payload: []byte("x"), points: 1})
+	require.Error(t, err)
+	assert.Equal(t, "byte_limit", reason)
+	sender.releaseTask(first)
+	assert.Zero(t, sender.queueBytes)
 }
 
-func TestSenderCollectTaskMergesSameTarget(t *testing.T) {
-	sender := &Sender{
-		ch: make(chan *task, 4),
+func TestSenderShutdownReleasesRetryAndQueue(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	sender := &Sender{ctx: ctx, ch: make(chan *task, 2), retryMin: time.Hour}
+	sender.httpCli = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		cancel()
+		return &http.Response{StatusCode: 503, Body: http.NoBody}, nil
+	})}
+	for i := 0; i < 2; i++ {
+		_, err := sender.enqueueTask(&task{targetURL: "http://127.0.0.1/x", payload: []byte("x"), points: 1})
+		require.NoError(t, err)
 	}
-
-	current := &task{
-		targetURL: "http://127.0.0.1:9529/v1/write/network?input=bench",
-		data:      makeTestPoints(maxPtSendCount - 10),
-	}
-	sender.ch <- &task{
-		targetURL: current.targetURL,
-		data:      makeTestPoints(20),
-	}
-	sender.ch <- &task{
-		targetURL: current.targetURL,
-		data:      makeTestPoints(8),
-	}
-
-	merged, pending := sender.collectTask(current, nil)
-	require.NotNil(t, merged)
-	require.NotNil(t, pending)
-	assert.Len(t, merged.data, maxPtSendCount)
-	assert.Len(t, pending.data, 10)
-	assert.Equal(t, current.targetURL, pending.targetURL)
+	sender.runner(ctx)
+	assert.Zero(t, sender.queueBytes)
+	assert.Empty(t, sender.ch)
+	_, err := sender.enqueueTask(&task{payload: []byte("x"), points: 1})
+	require.Error(t, err)
 }
 
-func TestSenderCollectTaskStopsOnDifferentTarget(t *testing.T) {
-	sender := &Sender{
-		ch: make(chan *task, 2),
-	}
-
-	current := &task{
-		targetURL: "http://127.0.0.1:9529/v1/write/network?input=bench",
-		data:      makeTestPoints(10),
-	}
-	next := &task{
-		targetURL: "http://127.0.0.1:9529/v1/write/logging?input=bench",
-		data:      makeTestPoints(12),
-	}
-	sender.ch <- next
-
-	merged, pending := sender.collectTask(current, nil)
-	require.NotNil(t, merged)
-	require.NotNil(t, pending)
-	assert.Len(t, merged.data, 10)
-	assert.Same(t, next, pending)
-}
-
-func BenchmarkSenderRequest(b *testing.B) {
-	sender := &Sender{
-		httpCli: &http.Client{
-			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-				_, _ = io.Copy(io.Discard, req.Body)
-				_ = req.Body.Close()
-
-				return &http.Response{
-					StatusCode: http.StatusOK,
-					Body:       http.NoBody,
-				}, nil
-			}),
-		},
-	}
-
-	task := &task{
-		targetURL: "http://127.0.0.1:9529/v1/write/network?input=bench",
-		data:      makeTestPoints(maxPtSendCount),
-	}
-	m := &marshaler{}
-
-	b.ReportAllocs()
-	b.ResetTimer()
-
-	for i := 0; i < b.N; i++ {
-		if err := sender.request(context.Background(), m, cloneTask(task)); err != nil {
-			b.Fatal(err)
-		}
-	}
-}
-
-func BenchmarkSenderCollectTask(b *testing.B) {
-	current := &task{
-		targetURL: "http://127.0.0.1:9529/v1/write/network?input=bench",
-		data:      makeTestPoints(64),
-	}
-	next1 := &task{
-		targetURL: current.targetURL,
-		data:      makeTestPoints(64),
-	}
-	next2 := &task{
-		targetURL: current.targetURL,
-		data:      makeTestPoints(64),
-	}
-	next3 := &task{
-		targetURL: current.targetURL,
-		data:      makeTestPoints(64),
-	}
-
-	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
-		sender := &Sender{
-			ch: make(chan *task, 3),
-		}
-		sender.ch <- cloneTask(next1)
-		sender.ch <- cloneTask(next2)
-		sender.ch <- cloneTask(next3)
-
-		merged, pending := sender.collectTask(cloneTask(current), nil)
-		if merged == nil || pending != nil || len(merged.data) != maxPtSendCount {
-			b.Fatal("unexpected merge result")
-		}
-	}
+func TestSenderPermanentBadPayloadDoesNotRetry(t *testing.T) {
+	calls := 0
+	sender := &Sender{httpCli: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{StatusCode: 413, Body: http.NoBody}, nil
+	})}}
+	sender.deliver(context.Background(), &task{targetURL: "http://127.0.0.1/x", payload: []byte("x"), points: 1})
+	assert.Equal(t, 1, calls)
 }
 
 type roundTripFunc func(req *http.Request) (*http.Response, error)
@@ -293,15 +215,57 @@ func makeTestPoints(n int) []*point.Point {
 	return pts
 }
 
-func cloneTask(src *task) *task {
-	if src == nil {
-		return nil
-	}
+func TestSenderCloseDrainsAcceptedRetry(t *testing.T) {
+	var calls atomic.Int32
+	var mu sync.Mutex
+	var bodies [][]byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		mu.Lock()
+		bodies = append(bodies, body)
+		mu.Unlock()
+		if calls.Add(1) == 1 {
+			w.WriteHeader(503)
+			return
+		}
+		w.WriteHeader(200)
+	}))
+	defer srv.Close()
+	sender := NewSender(context.Background(), buildTarget(srv.URL, srv.URL), nil)
+	sender.retryMin = time.Millisecond
+	require.NoError(t, sender.feed("ebpf-net/httpflow", point.Network, makeTestPoints(2)))
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	sender.Close(ctx)
+	require.NoError(t, ctx.Err())
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, bodies, 2)
+	assert.Equal(t, bodies[0], bodies[1])
+	assert.Zero(t, sender.queueBytes)
+}
 
-	dup := &task{
-		targetURL: src.targetURL,
-		data:      make([]*point.Point, len(src.data)),
+func TestSamplingPreservesAggregatesAndBatchIndependentRates(t *testing.T) {
+	for _, rate := range []string{"0.1", "0.3", "0.6"} {
+		s := newSampling(context.Background(), &cfg{samplingRate: rate})
+		for _, cat := range []point.Category{point.Network, point.Metric} {
+			require.Len(t, s.sampling(cat.String(), makeTestPoints(100)), 100)
+		}
+		kept := 0
+		for i := 0; i < 100; i++ {
+			kept += len(s.sampling(point.Logging.String(), makeTestPoints(1)))
+		}
+		r, _ := parseRate(rate, 1)
+		require.Equal(t, int(r*100), kept)
 	}
-	copy(dup.data, src.data)
-	return dup
+}
+
+func TestMinuteSamplingBudgetCanUseSubPercentRate(t *testing.T) {
+	cat := point.Logging.String()
+	rates := calRate(map[string]float64{cat: 0}, map[string]float64{cat: 1_000_000}, map[string]float64{cat: 100})
+	require.Equal(t, 0.0001, rates[cat])
 }

@@ -1,0 +1,54 @@
+DNS资源和配对准确性复查（2026-10-14）
+分支3222-feat-ebpf-i686；measurement/category/既有field/tag类型与单位不变。
+
+问题和修复
+1. 不带question的响应曾遍历全部pending请求。现在以namespace/传输/地址端口/ID定位
+   transaction桶；常见单question内联存储，只有ID碰撞才创建question map。
+   request总数仍受原有pending limit约束，多question或class时不猜测归属；剩余
+   单请求重新成为可匹配状态。QuestionClass加入内部身份，不新增平台字段。
+2. 根域的空名称带明确question type，不再被当成没有question。
+   非IN类地址和错误响应不进入IP->domain缓存，错误本身照常统计。
+3. DNS异步队列除1024条外，新增16MiB的保留字节预算，包含正在处理的item；
+   答案slice按保留capacity、字符串按引用保守收费，取消/失败/处理/退出均归还。
+   满额是capture gap，清除跨gap的pending，避免误报DNS timeout。
+   预算不包含packet ring、parser重组、pending/answer缓存、Go allocator或总RSS。
+4. 容量触发的超时清理结果现在交给FlowAgg，以前只有诊断观测但聚合遗漏。
+   先暂存超时，核对loss epoch后才发布；清理应用新epoch后，旧packet不能重新入表。
+5. 退出时先停止新socket准入，排空已捕获frame，再归还queue及上报最后socket loss。
+   排空循环检查200ms；最后一次读取还可能等待socket poll timeout（默认1秒）。
+   最后元数据仍有容量限制，满额公开gap；不无限等待消费者。
+
+实测（同机baseline overlay，Go1.26.2；不是整机CPU/RSS改善比例）
+65536个pending下，不匹配的questionless错误响应：约979–1006us ->147–171ns/次。
+两侧96B/2alloc不变（counter标签路径）。
+65536个普通query填表：旧19.8–21.4ms，新20.6–23.4ms；普通路径耗时相近、
+部分样本较慢，不宣称正常查询CPU下降。
+累计分配51.4MB ->50.35MB，66071–66072 ->535–537alloc，主要去掉query分支
+没有返回stats也进行的堆分配。常见bucket amd64为128B，未超过Go map内联value上限。
+初版未去掉query逃逸时普通填表27–35ms且53.5MB，已继续优化；没有使用中间数字。
+误将fill benchmark设为1000x的运行已主动中断，未用作最终比较；正确fill为3x三轮。
+
+验证
+final9：amd64/386 internal+pkg全量单元，DNS/netflow race，DNS lint0issues，
+amd64/386/arm64主程序构建通过。
+Flat map oracle随机5000次更新/删除/匹配、碰撞->singleton、过期Range删除、
+class/root区分、大答案queue字节/失败/恢复、丢失不变timeout、聚合不漏/不重、
+退出tail等边界测试通过。
+真实amd64 Linux6.1/i386 Linux4.15，各三轮完整DNS包测试通过；包括实际UDP53
+抓包ring在关闭时的响应交接（队列计费归零、恰好一次匹配）。
+第1次guest未启用lo而不可达，lab修复；第2次断言期待loopback聚合点，但既有
+FlowAgg策略过滤loopback，修正为核对真实response交接，保留失败日志。
+Loopback诊断仍通过observeDNS产生；这轮没有改变既有loopback聚合输出策略。
+final8主程序 Linux6.1/noBTF/fullfault/NATidentity+followup/L7，32并发DNAT120秒、
+总运行300秒通过：3648连接，每方向23177856B，实际故障观测与精确数量通过。
+该binary早于final9的最后epoch重验；最后修改另有上述原生DNS包与回归证明。
+此前final6一小时核心稳定性测试仍运行，不将其写成final9的新DNS版本长测。
+
+证据
+/home/vico/labs/dk-ebpf-acceptance-20261013/logs/dns-transaction-final-*.txt
+logs/dns-final9-native-*-r3.txt；logs/collector-final9-*；
+guests/collector-final8-dns-fullfault-amd64-r1/result.json
+
+协议依据
+https://www.rfc-editor.org/rfc/rfc1035.html#section-4.1.2
+Question的QNAME/QTYPE/QCLASS是查询身份；transaction ID本身不够区分同时待响应的请求。

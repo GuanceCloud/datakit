@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/bits"
 	"os"
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
@@ -37,6 +39,7 @@ type HookID = ProbeID
 type ProbeSpec struct {
 	ID              ProbeID
 	KProbeMaxActive int
+	TraceFSPrefix   string
 	KernelSymbol    string
 	UprobeOffset    uint64
 	BinaryPath      string
@@ -52,13 +55,14 @@ type PerfLostHandler func(cpu int, count uint64, reader *PerfStream, runtime *Ru
 type PerfErrorHandler func(err error, reader *PerfStream, runtime *Runtime)
 
 type PerfReaderSpec struct {
-	MapName      string
-	BufferSize   int
-	Watermark    int
-	DataHandler  PerfHandler
-	LostHandler  PerfLostHandler
-	ErrorHandler PerfErrorHandler
-	PerfErrChan  chan error
+	MapName          string
+	BufferSize       int
+	Watermark        int
+	DataHandler      PerfHandler
+	LostHandler      PerfLostHandler
+	ErrorHandler     PerfErrorHandler
+	CPUChangeHandler func()
+	PerfErrChan      chan error
 }
 
 type PerfStreamSpec = PerfReaderSpec
@@ -76,6 +80,11 @@ type LoadOptions struct {
 type LoadSpec = LoadOptions
 
 type attachedProbe struct {
+	mu             sync.Mutex
+	detached       bool
+	socketOwned    bool
+	socketAttached bool
+	socketFD       int
 	ProbeSpec
 	program     *ebpf.Program
 	sectionName string
@@ -98,6 +107,7 @@ type PerfStreamOptions struct {
 	DataHandler        PerfHandler
 	LostHandler        PerfLostHandler
 	ErrorHandler       PerfErrorHandler
+	CPUChangeHandler   func()
 }
 
 const (
@@ -108,7 +118,11 @@ const (
 
 func PerfRingBufferSize(defaultPages, maxBytes, minPages int) int {
 	pageSize := os.Getpagesize()
-	pages := perfRingBufferPages(defaultPages, maxBytes, minPages, pageSize, runtime.NumCPU())
+	numCPU, err := PossibleCPUCount()
+	if err != nil {
+		numCPU = runtime.NumCPU()
+	}
+	pages := perfRingBufferPages(defaultPages, maxBytes, minPages, pageSize, numCPU)
 	return pages * pageSize
 }
 
@@ -122,10 +136,7 @@ func perfRingBufferPages(defaultPages, maxBytes, minPages, pageSize, numCPU int)
 
 	pages := defaultPages
 	if maxBytes > 0 && pageSize > 0 && numCPU > 0 {
-		maxPages := maxBytes / pageSize / numCPU
-		if maxPages < 1 {
-			maxPages = 1
-		}
+		maxPages := PerfRingBufferPageLimit(maxBytes, pageSize, numCPU)
 		if pages > maxPages {
 			pages = maxPages
 		}
@@ -140,16 +151,29 @@ func perfRingBufferPages(defaultPages, maxBytes, minPages, pageSize, numCPU int)
 	return pages
 }
 
+// PerfRingBufferPageLimit accounts for the reader rounding data pages up to a
+// power of two. Metadata pages are separate. At least one data page is required
+// per CPU, even when the topology cannot fit in the requested data budget.
+func PerfRingBufferPageLimit(maxBytes, pageSize, numCPU int) int {
+	if maxBytes <= 0 || pageSize <= 0 || numCPU <= 0 {
+		return 1
+	}
+	pages := maxBytes / pageSize / numCPU
+	if pages < 1 {
+		return 1
+	}
+	return 1 << (bits.Len(uint(pages)) - 1)
+}
+
 func SmallPerfRingBufferSize() int {
 	return PerfRingBufferSize(smallPerfDefaultPages, smallPerfDefaultMaxBytes, smallPerfMinPages)
 }
 
 func PerfWatermark(bufferSize int) int {
-	pageSize := os.Getpagesize()
-	if bufferSize <= pageSize || pageSize <= 0 {
-		return 0
-	}
-	return pageSize
+	// This version of the perf reader only drains rings notified by epoll.
+	// A byte watermark can strand the last few short connections indefinitely
+	// on an otherwise idle CPU. Event notification still drains a batch at once.
+	return 0
 }
 
 type Runtime struct {
@@ -161,8 +185,14 @@ type Runtime struct {
 	dynamicProbes map[string]*attachedProbe
 	perfReaders   []*PerfStream
 
-	started bool
-	mu      sync.RWMutex
+	closeMu       sync.Mutex
+	started       bool
+	starting      bool
+	closed        bool
+	probesStopped bool
+	hookEpoch     uint64
+	pendingHooks  map[string]*hookOperation
+	mu            sync.RWMutex
 
 	Probes  []*HookSpec
 	Streams []*PerfStream
@@ -182,6 +212,20 @@ func LoadRuntimeFromReader(reader io.ReaderAt, opts LoadOptions, probes []ProbeS
 	spec, err := ebpf.LoadCollectionSpecFromReader(reader)
 	if err != nil {
 		return nil, fmt.Errorf("load collection spec: %w", err)
+	}
+
+	if runtime.GOARCH == "386" {
+		version, err := CurrentKernelVersion()
+		if err != nil {
+			return nil, fmt.Errorf("detect i386 kernel stack ABI: %w", err)
+		}
+		legacyFrame := uint64(0)
+		if version < 0x0005000300000000 {
+			legacyFrame = 1
+		}
+		if err := rewriteLegacyConstants(spec, []Constant{{Name: "dk_kernel_stack_legacy", Value: legacyFrame}}); err != nil {
+			return nil, fmt.Errorf("patch i386 kernel stack ABI: %w", err)
+		}
 	}
 
 	constants := opts.Constants
@@ -277,13 +321,14 @@ func (r *Runtime) LoadCollection(reader io.ReaderAt, opts LoadOptions) error {
 			continue
 		}
 		perfSpecs = append(perfSpecs, PerfReaderSpec{
-			MapName:      stream.Map.Name,
-			BufferSize:   stream.PerfStreamOptions.PerfRingBufferSize,
-			Watermark:    stream.PerfStreamOptions.Watermark,
-			PerfErrChan:  stream.PerfStreamOptions.PerfErrChan,
-			DataHandler:  stream.PerfStreamOptions.DataHandler,
-			LostHandler:  stream.PerfStreamOptions.LostHandler,
-			ErrorHandler: stream.PerfStreamOptions.ErrorHandler,
+			MapName:          stream.Map.Name,
+			BufferSize:       stream.PerfStreamOptions.PerfRingBufferSize,
+			Watermark:        stream.PerfStreamOptions.Watermark,
+			PerfErrChan:      stream.PerfStreamOptions.PerfErrChan,
+			DataHandler:      stream.PerfStreamOptions.DataHandler,
+			LostHandler:      stream.PerfStreamOptions.LostHandler,
+			ErrorHandler:     stream.PerfStreamOptions.ErrorHandler,
+			CPUChangeHandler: stream.PerfStreamOptions.CPUChangeHandler,
 		})
 	}
 
@@ -292,13 +337,23 @@ func (r *Runtime) LoadCollection(reader io.ReaderAt, opts LoadOptions) error {
 		return err
 	}
 
+	r.closeMu.Lock()
+	defer r.closeMu.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.collection != nil || r.starting || len(r.pendingHooks) != 0 {
+		loaded.collection.Close()
+		return errors.New("runtime collection already loaded or hook attachment pending")
+	}
 	r.collection = loaded.collection
 	r.spec = loaded.spec
 	r.maps = loaded.maps
 	r.staticProbes = loaded.staticProbes
 	r.dynamicProbes = loaded.dynamicProbes
 	r.perfReaders = loaded.perfReaders
-	r.started = loaded.started
+	r.started = false
+	r.closed = false
+	r.probesStopped = false
 	return nil
 }
 
@@ -345,20 +400,24 @@ func probeKey(id ProbeID) string {
 
 func (r *Runtime) Start() error {
 	r.mu.Lock()
+	if r.closed || r.probesStopped {
+		r.mu.Unlock()
+		return errHookCanceled
+	}
 	if r.started {
 		r.mu.Unlock()
 		return nil
 	}
+	if r.starting {
+		r.mu.Unlock()
+		return errHookBusy
+	}
+	r.starting = true
+	defer func() { r.mu.Lock(); r.starting = false; r.mu.Unlock() }()
+	epoch := r.hookEpoch
 	staticProbes := append([]*attachedProbe(nil), r.staticProbes...)
 	perfReaders := append([]*PerfStream(nil), r.perfReaders...)
 	r.mu.Unlock()
-
-	for _, probe := range staticProbes {
-		if err := attachProbe(probe); err != nil {
-			_ = r.Close()
-			return fmt.Errorf("attach probe %q (%s): %w", probe.ID.Program, probe.sectionName, err)
-		}
-	}
 
 	for _, reader := range perfReaders {
 		if err := reader.start(r); err != nil {
@@ -367,9 +426,21 @@ func (r *Runtime) Start() error {
 		}
 	}
 
+	for _, probe := range staticProbes {
+		if err := attachProbe(probe); err != nil {
+			_ = r.Close()
+			return fmt.Errorf("attach probe %q (%s): %w", probe.ID.Program, probe.sectionName, err)
+		}
+	}
+
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	if r.closed || r.probesStopped || r.hookEpoch != epoch {
+		r.mu.Unlock()
+		_ = r.DetachProbes()
+		return errHookCanceled
+	}
 	r.started = true
+	r.mu.Unlock()
 	return nil
 }
 
@@ -377,37 +448,85 @@ func (r *Runtime) StartRuntime() error {
 	return r.Start()
 }
 
-func (r *Runtime) Close() error {
+// DetachProbes stops producers while retaining maps for a final collector scan.
+func (r *Runtime) DetachProbes() error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-
+	r.hookEpoch++
+	r.probesStopped = true
+	for _, operation := range r.pendingHooks {
+		operation.canceled = true
+	}
+	probes := make([]*attachedProbe, 0, len(r.dynamicProbes)+len(r.staticProbes))
+	for _, probe := range r.dynamicProbes {
+		probes = append(probes, probe)
+	}
+	r.dynamicProbes = make(map[string]*attachedProbe)
+	probes = append(probes, r.staticProbes...)
+	r.started = false
+	r.mu.Unlock()
 	var firstErr error
+	for _, probe := range probes {
+		if err := detachProbe(probe); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
 
-	for _, reader := range r.perfReaders {
+func (r *Runtime) Close() error {
+	r.closeMu.Lock()
+	defer r.closeMu.Unlock()
+	r.mu.Lock()
+	r.closed = true
+	r.mu.Unlock()
+	firstErr := r.DetachProbes()
+	r.mu.RLock()
+	readers := append([]*PerfStream(nil), r.perfReaders...)
+	r.mu.RUnlock()
+	// Callbacks may look up maps. Waiting for them while holding mu deadlocks.
+	for _, reader := range readers {
 		if err := reader.close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
-
-	for _, probe := range r.dynamicProbes {
-		if err := detachProbe(probe); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-
-	for _, probe := range r.staticProbes {
-		if err := detachProbe(probe); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.collection != nil {
 		r.collection.Close()
 		r.collection = nil
 	}
-
-	r.started = false
 	return firstErr
+}
+
+// RestartPerfStream replaces only the reader/rings. Programs and shared maps
+// retain their identity. It is called by an owning supervisor, never a callback.
+func (r *Runtime) RestartPerfStream(name string) error {
+	if r == nil {
+		return errors.New("nil runtime")
+	}
+	r.closeMu.Lock()
+	defer r.closeMu.Unlock()
+	r.mu.RLock()
+	if r.collection == nil || !r.started {
+		r.mu.RUnlock()
+		return errors.New("runtime is not running")
+	}
+	var stream *PerfStream
+	for _, candidate := range r.perfReaders {
+		if candidate.spec.MapName == name {
+			stream = candidate
+			break
+		}
+	}
+	r.mu.RUnlock()
+	if stream == nil {
+		return fmt.Errorf("perf stream %q not found", name)
+	}
+	// The final old callbacks may look up shared maps: do not hold mu here.
+	if err := stream.close(); err != nil && !errors.Is(err, perf.ErrClosed) {
+		return err
+	}
+	return stream.start(r)
 }
 
 func (r *Runtime) Shutdown() error {
@@ -423,6 +542,20 @@ func (r *Runtime) LookupMap(name string) (*ebpf.Map, error) {
 		return nil, fmt.Errorf("map %q not found", name)
 	}
 	return mp, nil
+}
+
+// LookupProgram returns a borrowed program owned by the runtime.
+func (r *Runtime) LookupProgram(name string) (*ebpf.Program, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.collection == nil {
+		return nil, fmt.Errorf("runtime collection unavailable")
+	}
+	program, ok := r.collection.Programs[name]
+	if !ok {
+		return nil, fmt.Errorf("program %s unavailable", name)
+	}
+	return program, nil
 }
 
 func (r *Runtime) LookupHook(id HookID) (*HookSpec, bool) {
@@ -443,28 +576,33 @@ func (r *Runtime) LookupHook(id HookID) (*HookSpec, bool) {
 }
 
 func (r *Runtime) AttachHook(spec HookSpec) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	return r.attachHook(spec, r.prepareDynamicProbe, attachProbe, detachProbe)
+}
 
-	ap, err := r.prepareProbe(spec)
+// Called with the runtime lock held: only duplicate kernel FDs here. ELF and
+// tracefs work happens after unlocking, and the duplicate survives Close.
+func (r *Runtime) prepareDynamicProbe(spec HookSpec) (*attachedProbe, func(), error) {
+	if r.collection == nil {
+		return nil, nil, errors.New("runtime collection unavailable")
+	}
+	probe, err := r.prepareProbe(spec)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	key := probeKey(ap.ID)
-	if existing, ok := r.dynamicProbes[key]; ok {
-		if sameProbeSpec(existing.ProbeSpec, ap.ProbeSpec) {
-			return nil
-		}
-		if err := detachProbe(existing); err != nil {
-			return err
-		}
-		delete(r.dynamicProbes, key)
+	program, err := probe.program.Clone()
+	if err != nil {
+		return nil, nil, err
 	}
-	if err := attachProbe(ap); err != nil {
-		return err
+	probe.program = program
+	if probe.SocketFD > 0 {
+		fd, err := unix.FcntlInt(uintptr(probe.SocketFD), unix.F_DUPFD_CLOEXEC, 0)
+		if err != nil {
+			program.Close()
+			return nil, nil, err
+		} //nolint:errcheck
+		probe.socketFD, probe.socketOwned = fd, true
 	}
-	r.dynamicProbes[key] = ap
-	return nil
+	return probe, func() { program.Close() }, nil //nolint:errcheck
 }
 
 func sameProbeSpec(a, b ProbeSpec) bool {
@@ -472,6 +610,7 @@ func sameProbeSpec(a, b ProbeSpec) bool {
 	b = normalizeProbeSpec(b)
 	return probeKey(a.ID) == probeKey(b.ID) &&
 		a.KProbeMaxActive == b.KProbeMaxActive &&
+		a.TraceFSPrefix == b.TraceFSPrefix &&
 		a.KernelSymbol == b.KernelSymbol &&
 		a.UprobeOffset == b.UprobeOffset &&
 		a.BinaryPath == b.BinaryPath &&
@@ -480,17 +619,30 @@ func sameProbeSpec(a, b ProbeSpec) bool {
 
 func (r *Runtime) DetachHookSpec(id HookID) error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	ap, ok := r.dynamicProbes[probeKey(id)]
-	if !ok {
+	key := probeKey(id)
+	operation := r.pendingHooks[key]
+	if operation != nil {
+		operation.canceled = true
+		r.mu.Unlock()
+		return nil
+	}
+	probe := r.dynamicProbes[key]
+	if probe == nil {
+		r.mu.Unlock()
 		return fmt.Errorf("probe not found: %+v", id)
 	}
-	if err := detachProbe(ap); err != nil {
-		return err
+	delete(r.dynamicProbes, key)
+	if r.pendingHooks == nil {
+		r.pendingHooks = make(map[string]*hookOperation)
 	}
-	delete(r.dynamicProbes, probeKey(id))
-	return nil
+	// Keep this key reserved until the old link/socket has actually detached.
+	r.pendingHooks[key] = &hookOperation{epoch: r.hookEpoch, canceled: true}
+	r.mu.Unlock()
+	err := detachProbe(probe)
+	r.mu.Lock()
+	delete(r.pendingHooks, key)
+	r.mu.Unlock()
+	return err
 }
 
 func (p *ProbeSpec) Program() *ebpf.Program {
@@ -498,6 +650,9 @@ func (p *ProbeSpec) Program() *ebpf.Program {
 }
 
 func attachProbe(probe *attachedProbe) error {
+	probe.mu.Lock()
+	defer probe.mu.Unlock()
+	probe.detached = false
 	if probe.link != nil {
 		return nil
 	}
@@ -509,7 +664,7 @@ func attachProbe(probe *attachedProbe) error {
 		if probe.KernelSymbol != "" {
 			symbol = probe.KernelSymbol
 		}
-		lnk, err := link.Kprobe(symbol, probe.program, nil)
+		lnk, err := link.Kprobe(symbol, probe.program, &link.KprobeOptions{TraceFSPrefix: probe.TraceFSPrefix})
 		if err != nil {
 			return err
 		}
@@ -520,11 +675,11 @@ func attachProbe(probe *attachedProbe) error {
 		if probe.KernelSymbol != "" {
 			symbol = probe.KernelSymbol
 		}
-		var opts *link.KprobeOptions
+		opts := &link.KprobeOptions{TraceFSPrefix: probe.TraceFSPrefix}
 		if probe.KProbeMaxActive > 0 {
 			if supported, _, err := SupportsRetprobeMaxActiveOverride(); err == nil {
 				if supported {
-					opts = &link.KprobeOptions{RetprobeMaxActive: probe.KProbeMaxActive}
+					opts.RetprobeMaxActive = probe.KProbeMaxActive
 				}
 			} else {
 				return fmt.Errorf("detect kretprobe maxactive support: %w", err)
@@ -552,22 +707,23 @@ func attachProbe(probe *attachedProbe) error {
 		if probe.BinaryPath == "" {
 			return fmt.Errorf("binary path is empty for %q", probe.ID.Program)
 		}
-		ex, err := link.OpenExecutable(probe.BinaryPath)
-		if err != nil {
-			return err
-		}
 		var symbol string
 		if strings.HasPrefix(section, "uprobe/") {
 			symbol = strings.TrimPrefix(section, "uprobe/")
 		} else {
 			symbol = strings.TrimPrefix(section, "uretprobe/")
 		}
+		ex, offset, closeFile, err := openUprobeExecutable(probe.BinaryPath, symbol, probe.UprobeOffset)
+		if err != nil {
+			return err
+		}
+		defer closeFile()
 		// Keep a stable non-empty symbol name even for offset-based uprobes.
 		// On older kernels, cilium/ebpf falls back from perf_uprobe PMU to
 		// tracefs and uses the symbol to derive the trace event name.
 		// Address-based attachment still works because opts.Address takes
 		// precedence over symbol resolution inside link.Executable.
-		opts := &link.UprobeOptions{Address: probe.UprobeOffset}
+		opts := &link.UprobeOptions{Address: offset}
 		if strings.HasPrefix(section, "uretprobe/") {
 			lnk, err := ex.Uretprobe(symbol, probe.program, opts)
 			if err != nil {
@@ -586,7 +742,13 @@ func attachProbe(probe *attachedProbe) error {
 		if probe.SocketFD <= 0 {
 			return fmt.Errorf("socket fd is empty for %q", probe.ID.Program)
 		}
-		return unix.SetsockoptInt(probe.SocketFD, unix.SOL_SOCKET, unix.SO_ATTACH_BPF, probe.program.FD())
+		fd := probe.SocketFD
+		if probe.socketOwned {
+			fd = probe.socketFD
+		}
+		err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_ATTACH_BPF, probe.program.FD())
+		probe.socketAttached = err == nil
+		return err
 	default:
 		return fmt.Errorf("unsupported section %q for %q", section, probe.ID.Program)
 	}
@@ -596,13 +758,27 @@ func detachProbe(probe *attachedProbe) error {
 	if probe == nil {
 		return nil
 	}
+	probe.mu.Lock()
+	defer probe.mu.Unlock()
+	if probe.detached {
+		return nil
+	}
+	probe.detached = true
+	if probe.socketOwned {
+		defer func() { unix.Close(probe.socketFD); probe.socketOwned = false }() //nolint:errcheck
+	}
 	if probe.link != nil {
 		err := probe.link.Close()
 		probe.link = nil
 		return err
 	}
-	if probe.SocketFD > 0 {
-		return unix.SetsockoptInt(probe.SocketFD, unix.SOL_SOCKET, unix.SO_DETACH_BPF, 0)
+	if probe.socketAttached {
+		fd := probe.SocketFD
+		if probe.socketOwned {
+			fd = probe.socketFD
+		}
+		probe.socketAttached = false
+		return unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_DETACH_BPF, 0)
 	}
 	return nil
 }
@@ -619,7 +795,9 @@ func (s *PerfStream) start(runtime *Runtime) error {
 	if size == 0 {
 		size = os.Getpagesize()
 	}
-	reader, err := perf.NewReaderWithOptions(mp, size, perf.ReaderOptions{Watermark: s.spec.Watermark})
+	reader, err := perf.NewReaderWithOptions(mp, size, perf.ReaderOptions{
+		Watermark: s.spec.Watermark, CPURefreshInterval: time.Second, CPUChangeHandler: s.spec.CPUChangeHandler,
+	})
 	if err != nil {
 		return err
 	}
@@ -627,9 +805,24 @@ func (s *PerfStream) start(runtime *Runtime) error {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		var record perf.Record
+		var records [16]perf.Record
 		for {
-			if err := s.reader.ReadInto(&record); err != nil {
+			n, err := s.reader.ReadBatch(records[:])
+			// A partial batch is still owned and must be delivered before an
+			// error or close notification, preserving final-event draining.
+			for i := 0; i < n; i++ {
+				record := &records[i]
+				if record.LostSamples > 0 {
+					if s.spec.LostHandler != nil {
+						s.spec.LostHandler(record.CPU, record.LostSamples, s, runtime)
+					}
+				} else if s.spec.DataHandler != nil {
+					s.spec.DataHandler(record.CPU, record.RawSample, s, runtime)
+				}
+				record.LostSamples = 0
+				record.RawSample = record.RawSample[:0]
+			}
+			if err != nil {
 				if errors.Is(err, perf.ErrClosed) {
 					return
 				}
@@ -642,21 +835,8 @@ func (s *PerfStream) start(runtime *Runtime) error {
 					default:
 					}
 				}
-				return
+				time.Sleep(50 * time.Millisecond)
 			}
-			if record.LostSamples > 0 {
-				if s.spec.LostHandler != nil {
-					s.spec.LostHandler(record.CPU, record.LostSamples, s, runtime)
-				}
-				record.LostSamples = 0
-				record.RawSample = record.RawSample[:0]
-				continue
-			}
-			if s.spec.DataHandler != nil {
-				s.spec.DataHandler(record.CPU, record.RawSample, s, runtime)
-			}
-			record.LostSamples = 0
-			record.RawSample = record.RawSample[:0]
 		}
 	}()
 	return nil

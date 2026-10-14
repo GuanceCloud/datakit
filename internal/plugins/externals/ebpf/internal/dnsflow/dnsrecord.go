@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/gopacket/layers"
+
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
 	dknetflow "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/netflow"
 )
@@ -23,8 +24,9 @@ type DNSAnswerRecord struct {
 }
 
 type dnsAnswerEntry struct {
-	domain string
-	ts     time.Time
+	domain  string
+	ts      time.Time
+	domains map[string]time.Time
 }
 
 const (
@@ -35,72 +37,141 @@ const (
 	maxDNSAnswerRecordLimit        = 1_000_000
 )
 
-func (c *DNSAnswerRecord) LookupAddr(ip string) string {
+func dnsRecordKey(netns, client, ip string) string {
+	if netns == "" && client == "" {
+		return ip
+	}
+	return netns + "|" + client + "|" + ip
+}
+func (c *DNSAnswerRecord) LookupAddr(ip string) string { return c.LookupScoped(ip, "", "") }
+func (c *DNSAnswerRecord) LookupScoped(ip, client, netns string) string {
 	if c == nil || ip == "" {
 		return ""
 	}
-	now := time.Now()
-
 	c.RLock()
 	defer c.RUnlock()
-
-	v, ok := c.record[ip]
+	v, ok := c.record[dnsRecordKey(netns, client, ip)]
 	if !ok {
 		return ""
 	}
-	if now.Sub(v.ts) > dnsAnswerRecordTTL {
+	now := time.Now()
+	domain := ""
+	if len(v.domains) == 0 {
+		if now.Sub(v.ts) <= dnsAnswerRecordTTL {
+			return v.domain
+		}
 		return ""
 	}
-	return v.domain
+	for name, expires := range v.domains {
+		if !now.Before(expires) {
+			continue
+		}
+		if domain != "" && domain != name {
+			return ""
+		}
+		domain = name
+	}
+	return domain
 }
-
 func (c *DNSAnswerRecord) addRecord(packetInfo *DNSPacketInfo) {
-	if c == nil || packetInfo == nil {
+	if c == nil || packetInfo == nil || packetInfo.RCODE != 0 {
 		return
 	}
 	now := time.Now()
-
+	client := ""
+	if packetInfo.Key.ClientIP != [4]uint32{} {
+		client = dknetflow.U32BEToIP(packetInfo.Key.ClientIP, !packetInfo.Key.IsV4).String()
+	}
 	c.Lock()
 	defer c.Unlock()
-
 	if c.record == nil {
 		c.record = map[string]dnsAnswerEntry{}
 	}
 	c.cleanupLocked(now, false)
-
-	var cnameDomain string
-	for _, answer := range packetInfo.Answers {
-		switch answer.recordType { //nolint:exhaustive
-		case layers.DNSTypeA, layers.DNSTypeAAAA:
-			if answer.ip == "" || answer.name == "" {
+	// Follow only the question's CNAME chain; unrelated answer records never
+	// become facts about the queried host. The shortest chain TTL wins.
+	domain := normalizeDNSDomain(packetInfo.QueryDomain)
+	aliases := map[string]uint32{}
+	if domain != "" {
+		aliases[domain] = ^uint32(0)
+	}
+	for pass := 0; pass < 16; pass++ {
+		changed := false
+		for _, a := range packetInfo.Answers {
+			if a.recordType != layers.DNSTypeCNAME {
 				continue
 			}
-			ip := answer.ip
-			domain := normalizeDNSDomain(answer.name)
-			if _, exists := c.record[ip]; !exists && !c.allowInsertLocked(now) {
-				exporter.IncBPFEventDrop("dnsflow", "answer_record", "limit")
+			ttl, ok := aliases[normalizeDNSDomain(a.name)]
+			if !ok {
 				continue
 			}
-			if cnameDomain != "" {
-				domain = cnameDomain
-				c.record[ip] = dnsAnswerEntry{
-					domain: cnameDomain,
-					ts:     now,
-				}
-			} else {
-				c.record[ip] = dnsAnswerEntry{
-					domain: domain,
-					ts:     now,
-				}
+			if a.ttl < ttl {
+				ttl = a.ttl
 			}
-			dknetflow.RecordAddrDomain(ip, domain)
-
-		case layers.DNSTypeCNAME:
-			if cnameDomain == "" {
-				cnameDomain = normalizeDNSDomain(answer.name)
+			if a.cname == "" {
+				continue
 			}
-		default:
+			if old, ok := aliases[a.cname]; !ok || ttl < old {
+				aliases[a.cname] = ttl
+				changed = true
+			}
 		}
+		if !changed {
+			break
+		}
+	}
+	for _, a := range packetInfo.Answers {
+		if a.recordType != layers.DNSTypeA && a.recordType != layers.DNSTypeAAAA {
+			continue
+		}
+		if a.ip == "" || a.name == "" {
+			continue
+		}
+		name := normalizeDNSDomain(a.name)
+		ttl := a.ttl
+		if domain != "" {
+			chain, ok := aliases[name]
+			if !ok {
+				continue
+			}
+			name = domain
+			if chain < ttl {
+				ttl = chain
+			}
+		}
+		key := dnsRecordKey(packetInfo.Key.NetNS, client, a.ip)
+		if ttl == 0 {
+			if v, ok := c.record[key]; ok {
+				delete(v.domains, name)
+				if len(v.domains) == 0 {
+					delete(c.record, key)
+				} else {
+					c.record[key] = v
+				}
+			}
+			continue
+		}
+		if _, exists := c.record[key]; !exists && !c.allowInsertLocked(now) {
+			exporter.IncBPFEventDrop("dnsflow", "answer_record", "limit")
+			continue
+		}
+		v := c.record[key]
+		if v.domains == nil {
+			v.domains = map[string]time.Time{}
+		}
+		for name, expiry := range v.domains {
+			if !now.Before(expiry) {
+				delete(v.domains, name)
+			}
+		}
+		if _, ok := v.domains[name]; !ok && len(v.domains) >= 16 {
+			exporter.IncBPFEventDrop("dnsflow", "answer_record", "candidate_limit")
+			continue
+		}
+		v.domains[name] = now.Add(time.Duration(ttl) * time.Second)
+		v.ts = now
+		v.domain = name
+		c.record[key] = v
 	}
 }
 
@@ -164,8 +235,21 @@ func (c *DNSAnswerRecord) cleanupLocked(now time.Time, force bool) {
 	c.lastCleanup = now
 
 	for k, v := range c.record {
-		if now.Sub(v.ts) > dnsAnswerRecordTTL {
+		if len(v.domains) == 0 {
+			if now.Sub(v.ts) > dnsAnswerRecordTTL {
+				delete(c.record, k)
+			}
+			continue
+		}
+		for name, expiry := range v.domains {
+			if !now.Before(expiry) {
+				delete(v.domains, name)
+			}
+		}
+		if len(v.domains) == 0 {
 			delete(c.record, k)
+		} else {
+			c.record[k] = v
 		}
 	}
 }

@@ -9,8 +9,11 @@ package procwatch
 import (
 	"bytes"
 	"context"
+	"debug/buildinfo"
+	"debug/dwarf"
 	"debug/elf"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -18,12 +21,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
 	"github.com/cilium/ebpf"
-	"github.com/dgraph-io/ristretto"
-	"github.com/josharian/intern"
+	"github.com/cilium/ebpf/link"
+
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/hash"
 	bpfutil "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
 	dkebpf "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/c"
@@ -54,6 +58,7 @@ const (
 
 const (
 	mapProcInject = "bmap_procinject"
+	mapExecEpoch  = "bmap_exec_epoch"
 	mapProcFilter = "bmap_proc_filter"
 	mapTidToGoID  = "bmap_tid2goid"
 )
@@ -79,6 +84,7 @@ type binaryProbeState struct {
 type binaryRegistry struct {
 	records map[uint64]*binaryProbeState
 	paths   map[uint64]string
+	limit   int
 	mu      sync.RWMutex
 }
 
@@ -91,35 +97,56 @@ type binaryResolveResult struct {
 	cacheable      bool
 	attachable     bool
 	useRegisterABI bool
+	pureGo         bool
+	staticI386TLS  bool
+	taskTLS        bool
 }
 
 type ProbeWatcher struct {
-	Runtime *bpfutil.Runtime
+	lifeMu       sync.Mutex
+	started      bool
+	metadataExec *metadataExecWatcher
+	exitChecks   map[int]uint64
+	Runtime      *bpfutil.Runtime
 
-	catalog   *Catalog
-	binaries  *binaryRegistry
-	binCache  cacheStore
-	perfErrCh chan error
-	attachCh  chan attachRequest
-	selfPID   int
+	catalog          *Catalog
+	binaries         *binaryRegistry
+	binCache         cacheStore
+	perfErrCh        chan error
+	reconcilePending uint32
+	attachCh         chan attachRequest
+	selfPID          int
 
 	sync.Mutex
-	pendingAttach   map[int]struct{}
-	attachFuseUntil time.Time
-	stopping        bool
+	pendingAttach    map[int]attachRequest
+	bindings         map[int]*ProcessInfo
+	stopLoop         context.CancelFunc
+	goSyscallTried   bool
+	goSyscallMode    uint64
+	goSyscall        link.Link
+	goSyscallProgram *ebpf.Program
+	forceScheduler   bool
+	workers          sync.WaitGroup
+	attachFuseUntil  time.Time
+	attachRetries    attachRetryQueue
+	stopping         bool
 }
 
 type attachRequest struct {
-	pid       int
-	startTime uint64
-	procDirFD int
-	urgent    bool
+	pid             int
+	startTime       uint64
+	procDirFD       int
+	urgent          bool
+	retryAttempt    uint8
+	generation      [2]uint64
+	generationReady bool
 }
 
 func newBinaryRegistry() *binaryRegistry {
 	return &binaryRegistry{
 		records: make(map[uint64]*binaryProbeState),
 		paths:   make(map[uint64]string),
+		limit:   int(procwatchMapMaxEntries()),
 	}
 }
 
@@ -163,7 +190,7 @@ func (id *binaryIdentity) Key() uint64 {
 		return hash.Fnv1aHashAddByte(h, scratch[:])
 	}
 
-	h := hash.Fnv1aHashAdd(hash.Fnv1aNew(), id.path)
+	h := hash.Fnv1aNew()
 	h = hashKey(h, id.dev)
 	h = hashKey(h, id.inode)
 	h = hashKey(h, uint64(id.size))
@@ -177,7 +204,6 @@ func (id *binaryIdentity) UID() string {
 		return ""
 	}
 	return shortID(
-		id.path,
 		fmt.Sprintf("%d", id.dev),
 		fmt.Sprintf("%d", id.inode),
 		fmt.Sprintf("%d", id.size),
@@ -199,11 +225,16 @@ func (r *binaryRegistry) Check(path string) (*binaryProbeState, uint64, bool, er
 
 	if !ok {
 		fresh := &binaryProbeState{
-			key:  key,
-			path: identity.path,
-			uid:  identity.UID(),
+			key:             key,
+			path:            identity.path,
+			uid:             identity.UID(),
+			pendingDetachAt: time.Now().Add(procwatchDetachGracePeriod),
 		}
 		r.mu.Lock()
+		if len(r.records) >= r.limit && r.limit > 0 {
+			r.mu.Unlock()
+			return nil, 0, false, errors.New("procwatch binary registry budget full")
+		}
 		r.records[key] = fresh
 		r.paths[key] = identity.path
 		r.mu.Unlock()
@@ -292,10 +323,10 @@ func NewProbeWatcher(catalog *Catalog) (*ProbeWatcher, error) {
 	watcher := &ProbeWatcher{
 		catalog:       catalog,
 		binaries:      newBinaryRegistry(),
-		binCache:      newCache(procwatchBinaryCacheMaxCost, procwatchBinaryCacheCounters),
+		binCache:      newManagedCache(procwatchBinaryCacheMaxCost, procwatchBinaryCacheCounters),
 		perfErrCh:     make(chan error, 8),
 		attachCh:      make(chan attachRequest, procwatchAttachQueueSize),
-		pendingAttach: make(map[int]struct{}),
+		pendingAttach: make(map[int]attachRequest),
 	}
 
 	if catalog == nil || !catalog.allowTrace || !catalog.traceTargetConfigured() {
@@ -315,8 +346,14 @@ func NewProbeWatcher(catalog *Catalog) (*ProbeWatcher, error) {
 					PerfRingBufferSize: perfRingBufferSize,
 					Watermark:          bpfutil.PerfWatermark(perfRingBufferSize),
 					PerfErrChan:        watcher.perfErrCh,
+					CPUChangeHandler: func() {
+						catalog.invalidateMetadataOnLoss()
+						atomic.StoreUint32(&watcher.reconcilePending, 1)
+					},
 					LostHandler: func(cpu int, count uint64, stream *bpfutil.PerfStream, runtime *bpfutil.Runtime) {
 						exporter.AddPerfLost("procwatch", stream.Name, count)
+						catalog.invalidateMetadataOnLoss()
+						atomic.StoreUint32(&watcher.reconcilePending, 1)
 					},
 					DataHandler: watcher.handleEvent,
 				},
@@ -344,6 +381,7 @@ func procwatchMapMaxEntriesOverride() map[string]uint32 {
 	entries := procwatchMapMaxEntries()
 	return map[string]uint32{
 		mapProcInject: entries,
+		mapExecEpoch:  entries,
 		mapProcFilter: entries,
 		mapTidToGoID:  entries,
 	}
@@ -373,14 +411,42 @@ func (w *ProbeWatcher) Start(ctx context.Context) error {
 	if w == nil {
 		return nil
 	}
+	w.lifeMu.Lock()
+	defer w.lifeMu.Unlock()
+	if w.started {
+		return nil
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	w.selfPID = os.Getpid()
-	if w.catalog == nil || !w.catalog.allowTrace || w.Runtime == nil {
+	// A zero-value catalog cannot consume exec events. Avoid starting a kernel
+	// reader or its retry supervisor before both metadata caches exist.
+	if w.catalog == nil || w.catalog.active == nil || w.catalog.deleted == nil {
 		return nil
 	}
 	w.setStopping(false)
+	ctx, cancel := context.WithCancel(ctx)
+	w.Lock()
+	w.stopLoop = cancel
+	w.Unlock()
+	if w.Runtime == nil {
+		watcher, err := startMetadataExecWatcher(w.catalog)
+		if err != nil {
+			w.catalog.setMetadataObservation(false)
+			exporter.RecordKernelFunctionStatus("procwatch", "metadata_exec", "sched_process_exec", "unavailable", err.Error())
+		} else {
+			w.Lock()
+			w.metadataExec = watcher
+			w.Unlock()
+			w.catalog.setMetadataObservation(true)
+			exporter.RecordKernelFunctionStatus("procwatch", "metadata_exec", "sched_process_exec", "available", "")
+		}
+		w.workers.Add(1)
+		go func() { defer w.workers.Done(); w.watchMetadataExec(ctx) }()
+		w.started = true
+		return nil
+	}
 
 	processes, err := listProcessIDs()
 	if err != nil {
@@ -391,9 +457,11 @@ func (w *ProbeWatcher) Start(ctx context.Context) error {
 		return err
 	}
 
-	go w.watchPerfErrors(ctx)
-	go w.attachLoop(ctx)
-	go w.detachUnusedBinaries(ctx)
+	w.workers.Add(4)
+	go func() { defer w.workers.Done(); w.watchPerfErrors(ctx) }()
+	go func() { defer w.workers.Done(); w.reconcileProcesses(ctx) }()
+	go func() { defer w.workers.Done(); w.attachLoop(ctx) }()
+	go func() { defer w.workers.Done(); w.detachUnusedBinaries(ctx) }()
 
 	filter := func() func(int) {
 		mp, err := w.Runtime.LookupMap(mapProcFilter)
@@ -411,28 +479,57 @@ func (w *ProbeWatcher) Start(ctx context.Context) error {
 	w.catalog.SetKernelFilter(filter)
 
 	w.bootstrapExistingProcesses(processes)
-
+	w.started = true
 	return nil
 }
 
 func (w *ProbeWatcher) Stop() error {
+	if w == nil {
+		return nil
+	}
+	w.lifeMu.Lock()
+	defer w.lifeMu.Unlock()
+	w.started = false
 	w.setStopping(true)
+	w.Lock()
+	cancel := w.stopLoop
+	w.stopLoop = nil
+	w.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	w.Lock()
+	metadata := w.metadataExec
+	w.metadataExec = nil
+	w.Unlock()
+	metadata.close()
+	w.workers.Wait()
 	w.dropAttachBacklog(nil)
+	if cache, ok := w.binCache.(interface{ Close() }); ok {
+		cache.Close()
+	}
 	if w.Runtime == nil {
 		return nil
 	}
+	w.Lock()
+	clear(w.bindings)
+	clear(w.exitChecks)
+	w.Unlock()
 	if w.binaries != nil {
 		w.binaries.Reset()
+	}
+	if err := w.closeGoSyscallTracking(); err != nil {
+		log.Warn(err)
 	}
 	return w.Runtime.Shutdown()
 }
 
 func (w *ProbeWatcher) SharedMaps() (map[string]*ebpf.Map, bool) {
-	if w.Runtime == nil {
+	if w == nil || w.Runtime == nil {
 		return nil, false
 	}
 
-	result := make(map[string]*ebpf.Map, 2)
+	result := make(map[string]*ebpf.Map, 4)
 	tid2goid, err := w.Runtime.LookupMap(mapTidToGoID)
 	if err != nil {
 		return nil, false
@@ -442,6 +539,16 @@ func (w *ProbeWatcher) SharedMaps() (map[string]*ebpf.Map, bool) {
 		return nil, false
 	}
 
+	inject, err := w.Runtime.LookupMap(mapProcInject)
+	if err != nil {
+		return nil, false
+	}
+	epoch, err := w.Runtime.LookupMap(mapExecEpoch)
+	if err != nil {
+		return nil, false
+	}
+	result[mapExecEpoch] = epoch
+	result[mapProcInject] = inject
 	result[mapTidToGoID] = tid2goid
 	result[mapProcFilter] = procFilter
 	return result, true
@@ -454,14 +561,117 @@ func (w *ProbeWatcher) watchPerfErrors(ctx context.Context) {
 			if !ok {
 				return
 			}
-			if err != nil {
-				exporter.IncPerfReadError("procwatch", "process_sched_event")
-				log.Warnf("procwatch perf stream stopped: %v", err)
+			if err == nil {
+				continue
+			}
+			w.catalog.setMetadataObservation(false)
+			exporter.IncPerfReadError("procwatch", "process_sched_event")
+			log.Warnf("procwatch perf stream stopped: %v", err)
+			for ctx.Err() == nil {
+				err = w.Runtime.RestartPerfStream("process_sched_event")
+				if err == nil {
+					w.catalog.invalidateMetadataOnLoss()
+					w.catalog.setMetadataObservation(true)
+					atomic.StoreUint32(&w.reconcilePending, 1)
+					exporter.RecordKernelFunctionStatus("procwatch", "process_sched_event", "sched_process_exec", "available", "")
+					break
+				}
+				exporter.RecordKernelFunctionStatus("procwatch", "process_sched_event", "sched_process_exec", "unavailable", err.Error())
+				timer := time.NewTimer(time.Second)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
 			}
 		case <-ctx.Done():
 			return
 		}
 	}
+}
+
+// Repair missed exec/exit notifications outside the perf callback. Loss is
+// exceptional; ordinary operation does not add a periodic executable scan.
+func (w *ProbeWatcher) reconcileProcesses(ctx context.Context) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	var remaining []int
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if len(remaining) == 0 && atomic.SwapUint32(&w.reconcilePending, 0) != 0 {
+				pids, err := listProcessIDs()
+				if err != nil {
+					atomic.StoreUint32(&w.reconcilePending, 1)
+					continue
+				}
+				w.Lock()
+				remaining = make([]int, 0, len(pids)+len(w.bindings))
+				for pid := range w.bindings {
+					remaining = append(remaining, pid)
+				}
+				w.Unlock()
+				remaining = append(remaining, pids...)
+			}
+			count := min(256, len(remaining))
+			for _, pid := range remaining[:count] {
+				if ctx.Err() != nil {
+					return
+				}
+				w.reconcileProcess(pid)
+			}
+			remaining = remaining[count:]
+			if len(remaining) == 0 {
+				remaining = nil
+			}
+		}
+	}
+}
+
+func (w *ProbeWatcher) reconcileProcess(pid int) {
+	if pid <= 0 || pid == w.selfPID || w.Runtime == nil {
+		return
+	}
+	if processExitConfirmed(pid) {
+		w.releaseProcess(pid)
+		return
+	}
+	if w.retireStaleBinding(pid) {
+		w.enqueueAttach(pid)
+	}
+}
+
+// Return true for an unbound/missed-exec PID. Ownership and the map checks
+// share the lock with final publication; queuing happens after unlocking.
+func (w *ProbeWatcher) retireStaleBinding(pid int) bool {
+	w.Lock()
+	defer w.Unlock()
+	_, bound := w.bindings[pid]
+	if bound {
+		injectMap, err := w.Runtime.LookupMap(mapProcInject)
+		if err != nil {
+			return false
+		}
+		epochMap, err := w.Runtime.LookupMap(mapExecEpoch)
+		if err != nil {
+			return false
+		}
+		key := uint32(pid)
+		var injected procInjectInfo
+		var epoch uint64
+		injectErr := injectMap.Lookup(unsafe.Pointer(&key), unsafe.Pointer(&injected))
+		epochErr := epochMap.Lookup(&key, &epoch)
+		if injectErr == nil && epochErr == nil && injected.exec_epoch == epoch {
+			return false
+		}
+		// A missed exec may change the actual inode. Drop its old ownership
+		// before reattachment, otherwise the old PID binding blocks publication.
+		w.releaseProcessBindingLocked(pid)
+	}
+	return true
 }
 
 func (w *ProbeWatcher) handleEvent(cpu int, data []byte, _ *bpfutil.PerfStream, _ *bpfutil.Runtime) {
@@ -482,14 +692,17 @@ func (w *ProbeWatcher) handleEvent(cpu int, data []byte, _ *bpfutil.PerfStream, 
 	case eventExec:
 		procName := schedEventCommString(event)
 		log.Debugf("procwatch exec event pid=%d name=%s", int(event.nxt_pid), procName)
-		w.releaseProcess(int(event.nxt_pid))
+		if w.catalog != nil && !w.catalog.ObserveExec(int(event.nxt_pid), event.timestamp) {
+			return
+		}
+		w.releaseProcessBinding(int(event.nxt_pid))
 		if w.catalog != nil && !w.catalog.allowTrace {
 			w.catalog.ResolveLater(int(event.nxt_pid))
 			return
 		}
 		w.enqueueAttachWithPriority(int(event.nxt_pid), w.catalog.shouldPrioritizeAttachByName(procName))
 	case eventExit:
-		w.releaseProcess(int(event.nxt_pid))
+		w.observeThreadExit(int(event.nxt_pid), event.timestamp)
 	}
 }
 
@@ -517,6 +730,9 @@ func (w *ProbeWatcher) detachBinary(state *binaryProbeState, processName string)
 	}
 	uid := state.uid
 	for _, program := range runtimeExecutePrograms {
+		if _, exists := w.Runtime.LookupHook(bpfutil.HookID{UID: uid, Program: program}); !exists {
+			continue
+		}
 		if err := w.Runtime.DetachHookSpec(bpfutil.HookID{UID: uid, Program: program}); err != nil {
 			log.Warn(err)
 		} else {
@@ -526,26 +742,48 @@ func (w *ProbeWatcher) detachBinary(state *binaryProbeState, processName string)
 }
 
 func (w *ProbeWatcher) releaseProcess(pid int) {
+	w.Lock()
+	w.attachRetries.remove(pid)
+	w.Unlock()
+	w.releaseProcessBinding(pid)
+	if w.Runtime != nil {
+		if epochs, err := w.Runtime.LookupMap(mapExecEpoch); err == nil {
+			key := uint32(pid)
+			_ = epochs.Delete(&key)
+		}
+	}
+	if w.catalog != nil {
+		w.catalog.Delete(pid)
+		if w.Runtime != nil {
+			if filter, err := w.Runtime.LookupMap(mapProcFilter); err == nil {
+				key := uint32(pid)
+				_ = filter.Delete(&key)
+			}
+		}
+	}
+}
+func (w *ProbeWatcher) releaseProcessBinding(pid int) {
 	if w.catalog == nil {
 		return
 	}
 
-	info, ok := w.catalog.Lookup(pid)
-	if !ok || info == nil {
-		return
-	}
-	w.deleteProcInject(pid)
+	w.Lock()
+	defer w.Unlock()
+	w.releaseProcessBindingLocked(pid)
+}
 
-	if info.probeRef && info.BinHash() != 0 && w.binaries != nil {
-		if state, shouldDetach := w.binaries.Release(info.BinHash(), time.Now(), procwatchDetachGracePeriod); shouldDetach {
+func (w *ProbeWatcher) releaseProcessBindingLocked(pid int) {
+	w.deleteProcInject(pid)
+	info := w.bindings[pid]
+	delete(w.bindings, pid)
+	if info != nil && info.probeRef && info.BinHash() != 0 && w.binaries != nil {
+		if state, detach := w.binaries.Release(info.BinHash(), time.Now(), procwatchDetachGracePeriod); detach {
 			w.detachBinary(state, info.Name())
 		}
 		info.probeRef = false
 		info.binHash = 0
 		info.probeUID = ""
 	}
-
-	w.catalog.Delete(pid)
 }
 
 func (w *ProbeWatcher) deleteProcInject(pid int) {
@@ -560,7 +798,7 @@ func (w *ProbeWatcher) deleteProcInject(pid int) {
 	}
 
 	pid32 := uint32(pid)
-	if err := mp.Delete(unsafe.Pointer(&pid32)); err != nil {
+	if err := mp.Delete(unsafe.Pointer(&pid32)); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
 		log.Debugf("delete proc inject failed for pid %d: %v", pid, err)
 	}
 }
@@ -570,6 +808,9 @@ func (w *ProbeWatcher) attachProcess(req attachRequest) error {
 		return fmt.Errorf("pid <= 0")
 	}
 
+	if !w.currentAttachGeneration(req) {
+		return nil
+	}
 	if req.startTime != 0 {
 		var (
 			currentStartTime uint64
@@ -584,7 +825,10 @@ func (w *ProbeWatcher) attachProcess(req attachRequest) error {
 			if shouldLogResolveError(err) {
 				log.Debugf("skip stale procwatch attach for pid %d: %v", req.pid, err)
 			}
-			return nil
+			if isProcessGoneError(err) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ESRCH) {
+				return nil
+			}
+			return fmt.Errorf("validate queued process: %w", err)
 		}
 		if currentStartTime != req.startTime {
 			log.Debugf("skip stale procwatch attach for pid %d: queued start=%d current=%d",
@@ -624,7 +868,19 @@ func (w *ProbeWatcher) attachProcess(req attachRequest) error {
 		return nil
 	}
 
-	state, binKey, refresh, err := w.binaries.Check(binPath)
+	// Pin the resolved namespace file through analysis and attachment. Reopening
+	// its original path after an exec/rename could otherwise attach another inode.
+	binaryFile, err := openProcessExecutable(req.pid, req.procDirFD)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := binaryFile.Close(); err != nil {
+			log.Debugf("close binary: %v", err)
+		}
+	}()
+	stablePath := fmt.Sprintf("/proc/self/fd/%d", binaryFile.Fd())
+	state, binKey, refresh, err := w.binaries.Check(stablePath)
 	if err != nil {
 		return err
 	}
@@ -632,26 +888,42 @@ func (w *ProbeWatcher) attachProcess(req attachRequest) error {
 		refresh = true
 	}
 	if !refresh {
+		w.Lock()
+		defer w.Unlock()
+		epoch, err := w.prepareBindingEpoch(req.pid)
+		if err != nil {
+			return err
+		}
+		if err := w.validateAttach(req, info, binKey); err != nil {
+			return err
+		}
 		if state.inject != nil {
 			mp, err := w.Runtime.LookupMap(mapProcInject)
 			if err != nil {
 				return fmt.Errorf("get bpf map %s failed: %w", mapProcInject, err)
 			}
+			pidInjection := *state.inject
+			pidInjection.exec_epoch = epoch
 			pid32 := uint32(req.pid)
-			if err := mp.Update(unsafe.Pointer(&pid32), unsafe.Pointer(&state.inject), ebpf.UpdateAny); err != nil {
+			if err := mp.Update(unsafe.Pointer(&pid32), unsafe.Pointer(&pidInjection), ebpf.UpdateAny); err != nil {
 				return err
 			}
-			if !info.probeRef {
+			if _, owned := w.bindings[req.pid]; !owned {
 				w.binaries.AddRef(binKey)
-				info.probeRef = true
-				info.binHash = binKey
-				info.probeUID = state.uid
+				ownedInfo := *info
+				ownedInfo.probeRef = true
+				ownedInfo.binHash = binKey
+				ownedInfo.probeUID = state.uid
+				if w.bindings == nil {
+					w.bindings = make(map[int]*ProcessInfo)
+				}
+				w.bindings[req.pid] = &ownedInfo
 			}
 		}
 		return nil
 	}
 
-	resolved, err := w.resolveBinaryAttachInfo(binKey, binPath)
+	resolved, err := w.resolveBinaryAttachInfo(binKey, stablePath)
 	if err != nil {
 		return err
 	}
@@ -661,6 +933,14 @@ func (w *ProbeWatcher) attachProcess(req attachRequest) error {
 		}
 		return nil
 	}
+	direct := (resolved.pureGo && (resolved.useRegisterABI || resolved.staticI386TLS) || resolved.taskTLS) && !w.forceScheduler && w.ensureGoSyscallTracking()
+	if direct && !resolved.pureGo && w.goSyscallMode == 2 {
+		direct = false
+	}
+	injection := resolved.inject
+	if direct {
+		injection.go_use_register = w.goSyscallMode
+	}
 	if resolved.goidSource == "fallback" {
 		log.Warnf("procwatch using fallback runtime.g.goid offset for %s; binary DWARF unavailable", binPath)
 	}
@@ -669,13 +949,16 @@ func (w *ProbeWatcher) attachProcess(req attachRequest) error {
 	}
 
 	uid := state.uid
-	attached := false
+	attached := direct
 	attachedPrograms := make([]string, 0, len(runtimeExecutePrograms))
 	for _, program := range runtimeExecutePrograms {
+		if direct {
+			break
+		}
 		err := w.Runtime.AttachHook(bpfutil.HookSpec{
 			ID:           bpfutil.HookID{UID: uid, Program: program},
 			UprobeOffset: resolved.symbol.Start,
-			BinaryPath:   intern.String(binPath),
+			BinaryPath:   stablePath,
 		})
 		if err != nil {
 			log.Warn(err)
@@ -686,9 +969,19 @@ func (w *ProbeWatcher) attachProcess(req attachRequest) error {
 		log.Infof("AddHooK: %s, ShortID: %s, name: %s, pid: %d", binPath, uid, info.Name(), req.pid)
 	}
 	if !attached {
-		return nil
+		return fmt.Errorf("no runtime.execute hook attached for %s", binPath)
 	}
-	if attached && !info.probeRef {
+	w.Lock()
+	defer w.Unlock()
+	epoch, err := w.prepareBindingEpoch(req.pid)
+	if err != nil {
+		return err
+	}
+	injection.exec_epoch = epoch
+	if err := w.validateAttach(req, info, binKey); err != nil {
+		return err
+	}
+	if _, owned := w.bindings[req.pid]; !owned {
 		mp, err := w.Runtime.LookupMap(mapProcInject)
 		if err != nil {
 			for _, program := range attachedPrograms {
@@ -699,7 +992,7 @@ func (w *ProbeWatcher) attachProcess(req attachRequest) error {
 			return fmt.Errorf("get bpf map %s failed: %w", mapProcInject, err)
 		}
 		pid32 := uint32(req.pid)
-		if err := mp.Update(unsafe.Pointer(&pid32), unsafe.Pointer(&resolved.inject), ebpf.UpdateAny); err != nil {
+		if err := mp.Update(unsafe.Pointer(&pid32), unsafe.Pointer(&injection), ebpf.UpdateAny); err != nil {
 			for _, program := range attachedPrograms {
 				if err := w.Runtime.DetachHookSpec(bpfutil.HookID{UID: uid, Program: program}); err != nil {
 					log.Warn(err)
@@ -709,15 +1002,25 @@ func (w *ProbeWatcher) attachProcess(req attachRequest) error {
 			state.inject = nil
 			return err
 		}
-		inject := resolved.inject
+		inject := injection
 		w.binaries.Inject(binKey, &inject)
 		w.binaries.AddRef(binKey)
-		info.binHash = binKey
-		info.probeUID = uid
-		info.probeRef = true
+		ownedInfo := *info
+		ownedInfo.binHash = binKey
+		ownedInfo.probeUID = uid
+		ownedInfo.probeRef = true
+		if w.bindings == nil {
+			w.bindings = make(map[int]*ProcessInfo)
+		}
+		w.bindings[req.pid] = &ownedInfo
 	}
 
 	return nil
+}
+
+type binaryResolveFailure struct {
+	err   error
+	until time.Time
 }
 
 func (w *ProbeWatcher) resolveBinaryAttachInfo(binKey uint64, binPath string) (*binaryResolveResult, error) {
@@ -726,17 +1029,32 @@ func (w *ProbeWatcher) resolveBinaryAttachInfo(binKey uint64, binPath string) (*
 			if result, ok := cached.(*binaryResolveResult); ok && result != nil {
 				return result, nil
 			}
+			if failure, ok := cached.(*binaryResolveFailure); ok && time.Now().Before(failure.until) {
+				return nil, failure.err
+			}
 		}
 	}
 
-	result, err := buildBinaryResolveResult(binPath)
+	var cache cacheStore
+	if w != nil {
+		cache = w.binCache
+	}
+	result, err := buildBinaryResolveResultCached(binPath, cache)
 	if err != nil {
+		// Inode/mtime/ctime identify this analysis generation. A short negative
+		// cache coalesces failures across processes without hiding recovery.
+		if cache != nil {
+			cache.Set(binKey, &binaryResolveFailure{err: err, until: time.Now().Add(10 * time.Second)}, 1)
+			if waiter, ok := cache.(interface{ Wait() }); ok {
+				waiter.Wait()
+			}
+		}
 		return nil, err
 	}
 
 	if result != nil && result.cacheable && w != nil && w.binCache != nil {
 		w.binCache.Set(binKey, result, 1)
-		if cache, ok := w.binCache.(*ristretto.Cache); ok {
+		if cache, ok := w.binCache.(interface{ Wait() }); ok {
 			cache.Wait()
 		}
 	}
@@ -744,45 +1062,161 @@ func (w *ProbeWatcher) resolveBinaryAttachInfo(binKey uint64, binPath string) (*
 }
 
 func buildBinaryResolveResult(binPath string) (*binaryResolveResult, error) {
-	elfFile, err := elf.Open(binPath)
+	return buildBinaryResolveResultCached(binPath, nil)
+}
+
+func buildBinaryResolveResultCached(binPath string, cache cacheStore) (result *binaryResolveResult, err error) {
+	file, err := bpfutil.OpenRegularFile(binPath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to open elf file %s: %w", binPath, err)
+		return nil, err
 	}
-	defer elfFile.Close() //nolint:errcheck
+	defer file.Close() //nolint:errcheck
+	reader := bpfutil.NewReadBudgetReader(file, 128<<20)
+	defer func() {
+		reason := ""
+		if err != nil {
+			reason = "read"
+		}
+		if reader.Exceeded() || errors.Is(err, bpfutil.ErrFileReadBudget) {
+			reason = "budget"
+		}
+		exporter.ObserveFileRead("procwatch", "binary", reader.BytesRead(), reason)
+	}()
+	return analyzeBinaryResolve(reader, cache)
+}
 
-	result := &binaryResolveResult{cacheable: true}
+// Parsing is separate from file ownership. Faulted readers use the same
+// analysis, which returns immutable offsets without publishing process bindings.
+func analyzeBinaryResolve(reader *bpfutil.ReadBudgetReader, cache cacheStore) (result *binaryResolveResult, err error) {
+	elfFile, err := bpfutil.NewELFFile(reader)
+	if err != nil {
+		return nil, fmt.Errorf("read ELF: %w", err)
+	}
+	key := binaryAnalysisKey(elfFile)
+	if cache != nil && key != "" {
+		if value, ok := cache.Get(key); ok {
+			if result, ok := value.(*binaryResolveResult); ok {
+				return result, nil
+			}
+		}
+	}
+	result = &binaryResolveResult{cacheable: true}
+	if elfFile.Class == elf.ELFCLASS32 && elfFile.Machine == elf.EM_386 && elfFile.Type == elf.ET_EXEC {
+		result.staticI386TLS = true
+		for _, program := range elfFile.Progs {
+			if program.Type == elf.PT_INTERP {
+				result.staticI386TLS = false
+				break
+			}
+		}
+	}
 
-	goVersion, versionKnown := resolveGoVersion(binPath, elfFile)
+	defer func() {
+		if result != nil && !result.attachable {
+			if cause := reader.ReadError(); cause != nil {
+				result, err = nil, fmt.Errorf("binary analysis read: %w", cause)
+			} else if reader.Exceeded() {
+				result, err = nil, bpfutil.ErrFileReadBudget
+			}
+		}
+		// Unsupported representations may differ across copies of a build
+		// (stripped, damaged or incomplete DWARF). Share only verified results;
+		// the outer inode cache can still remember an unchanged unsupported file.
+		if err == nil && result != nil && result.attachable && result.cacheable && cache != nil && key != "" {
+			cache.Set(key, result, 1)
+		}
+	}()
+	var goVersion [2]int
+	versionKnown := false
+	linuxTarget := false
+	buildReader := bpfutil.NewReadBudgetReader(reader, 4<<20)
+	if info, err := buildinfo.Read(buildReader); err == nil {
+		goVersion, versionKnown = parseGoVersion(info.GoVersion)
+		for _, setting := range info.Settings {
+			linuxTarget = linuxTarget || (setting.Key == "GOOS" && setting.Value == "linux")
+			if setting.Key == "CGO_ENABLED" && setting.Value == "0" {
+				result.pureGo = true
+			}
+		}
+	}
+	if buildReader.Exceeded() {
+		return nil, bpfutil.ErrFileReadBudget
+	}
+	result.staticI386TLS = result.staticI386TLS && linuxTarget
+	var dwarfData *dwarf.Data
+	var dwarfErr error
+	dwarfLoaded := false
+	loadDWARF := func() (*dwarf.Data, error) {
+		if !dwarfLoaded {
+			dwarfData, dwarfErr = boundedDWARF(elfFile)
+			dwarfLoaded = true
+		}
+		return dwarfData, dwarfErr
+	}
+	if !versionKnown {
+		if data, err := loadDWARF(); err == nil {
+			goVersion, versionKnown = resolveGoVersionFromDWARF(data)
+		}
+	}
 	useRegisterABI, err := resolveGoRuntimeRegisterABI(goVersion, versionKnown, runtime.GOARCH)
 	if err != nil {
 		result.skipReason = err.Error()
 		return result, nil
 	}
-
+	if (elfFile.Class == elf.ELFCLASS32) != (runtime.GOARCH == "386") {
+		result.skipReason = "different Go userspace ABI"
+		return result, nil
+	}
 	symbol, symbolSource, err := findGoRuntimeExecuteWithSource(elfFile, "runtime.execute")
 	if err != nil {
-		result.skipReason = fmt.Sprintf("resolve runtime.execute failed: %v", err)
+		result.skipReason = fmt.Sprintf("resolve runtime.execute: %v", err)
 		return result, nil
 	}
-
-	goidOffset, goidOffsetSource, err := resolveGoRuntimeGoidOffset(elfFile)
-	if err != nil {
-		result.skipReason = fmt.Sprintf("resolve runtime.g.goid offset failed via %s: %v", goidOffsetSource, err)
-		return result, nil
+	goidOffset, known := knownRuntimeGoidOffset(goVersion, runtime.GOARCH)
+	goidSource := "version_layout"
+	if !known {
+		result.pureGo = false
 	}
-
+	if !known {
+		data, loadErr := loadDWARF()
+		err = loadErr
+		if err == nil {
+			goidOffset, err = getStructFieldOffsetFromDWARF(data, []string{"runtime.g", "g"}, "goid")
+		}
+		goidSource = "dwarf"
+		if err != nil {
+			result.skipReason = fmt.Sprintf("unverified GoID layout: %v", err)
+			return result, nil
+		}
+	}
 	result.symbol = *symbol
 	result.symbolSource = symbolSource
-	result.goidSource = goidOffsetSource
+	result.goidSource = goidSource
 	result.useRegisterABI = useRegisterABI
 	result.attachable = true
-	result.inject = procInjectInfo{
-		offset_go_runtime_g_goid: goidOffset,
+	result.inject = procInjectInfo{offset_go_runtime_g_goid: goidOffset}
+	// x86 TLS variant II places the sole pointer-sized main-module TLS object
+	// at TP-pointerSize. Larger TLS blocks need real symbol/relocation analysis;
+	// do not guess the Go slot for those binaries.
+	if known && linuxTarget && (runtime.GOARCH == "amd64" || runtime.GOARCH == "386") {
+		width := uint64(8)
+		if runtime.GOARCH == "386" {
+			width = 4
+		}
+		for _, program := range elfFile.Progs {
+			if program.Type == elf.PT_TLS && program.Memsz == width && program.Align <= width {
+				result.taskTLS = true
+				gm, curg, verified := knownRuntimeMachineLayout(goVersion, runtime.GOARCH)
+				result.taskTLS = verified
+				result.inject.offset_go_runtime_g_m = gm
+				result.inject.offset_go_runtime_m_curg = curg
+				break
+			}
+		}
 	}
 	if useRegisterABI {
 		result.inject.go_use_register = 1
 	}
-
 	return result, nil
 }
 
@@ -800,46 +1234,51 @@ func (w *ProbeWatcher) enqueueAttachWithPriority(pid int, urgent bool) {
 	if w == nil || pid <= 0 {
 		return
 	}
-
+	req := attachRequest{pid: pid, urgent: urgent, procDirFD: -1}
+	if w.catalog != nil {
+		generation := w.catalog.resolutionGeneration(pid)
+		req.generation, req.generationReady = [2]uint64{generation.validAfter, generation.metadataEpoch}, true
+	}
+	if start, err := readProcessStartTime(pid); err == nil {
+		req.startTime = start
+	}
 	w.Lock()
 	now := time.Now()
 	if w.stopping {
 		w.Unlock()
 		return
 	}
-	if now.Before(w.attachFuseUntil) {
+	if previous, pending := w.pendingAttach[pid]; pending {
+		// Coalesce notifications while retaining the newest exec/PID identity.
+		// The old request's completion will enqueue this replacement once.
+		if previous.generation != req.generation || previous.startTime != req.startTime {
+			w.pendingAttach[pid] = req
+		}
 		w.Unlock()
 		return
 	}
-	if len(w.pendingAttach) >= procwatchAttachFuseBacklog {
-		w.tripAttachFuseLocked(now, "attach_backlog")
+	if now.Before(w.attachFuseUntil) || len(w.pendingAttach) >= procwatchAttachFuseBacklog {
+		if !now.Before(w.attachFuseUntil) {
+			w.tripAttachFuseLocked(now, "attach_backlog")
+		}
+		if !w.attachRetries.schedule(req, now) {
+			exporter.IncBPFEventDrop("procwatch", "binary_attach", "retry_budget")
+		}
 		w.Unlock()
 		return
 	}
+	if w.pendingAttach == nil {
+		w.pendingAttach = make(map[int]attachRequest)
+	}
+	w.pendingAttach[pid] = req // Keep metadata only; FD belongs to the queued request.
+	w.attachRetries.remove(pid)
 	pendingLen := len(w.pendingAttach)
-	if _, ok := w.pendingAttach[pid]; ok {
-		if !urgent {
-			w.Unlock()
-			return
-		}
-		w.Unlock()
-	} else {
-		w.pendingAttach[pid] = struct{}{}
-		pendingLen = len(w.pendingAttach)
-		w.Unlock()
-	}
-
-	req := attachRequest{pid: pid, urgent: urgent}
-	if startTime, err := readProcessStartTime(pid); err == nil {
-		req.startTime = startTime
-	}
-	req.procDirFD = -1
+	w.Unlock()
 	if pendingLen <= procwatchAttachProcFDBudget {
-		if procDirFD, err := openProcessDir(pid); err == nil {
-			req.procDirFD = procDirFD
+		if fd, err := openProcessDir(pid); err == nil {
+			req.procDirFD = fd
 		}
 	}
-
 	w.Lock()
 	if w.stopping {
 		delete(w.pendingAttach, pid)
@@ -848,15 +1287,11 @@ func (w *ProbeWatcher) enqueueAttachWithPriority(pid int, urgent bool) {
 		return
 	}
 	w.Unlock()
-
 	select {
 	case w.attachCh <- req:
 	default:
 		req.close()
-		w.Lock()
-		delete(w.pendingAttach, pid)
-		w.Unlock()
-		log.Warnf("procwatch attach queue full, drop pid %d", pid)
+		w.finishAttach(req, fmt.Errorf("attach queue full"), time.Now())
 	}
 }
 
@@ -874,13 +1309,11 @@ func (w *ProbeWatcher) attachLoop(ctx context.Context) {
 			return
 		}
 		for _, req := range batch {
-			if err := w.attachProcess(req); err != nil {
+			err := w.attachProcess(req)
+			if err != nil {
 				log.Debug(err)
 			}
-			req.close()
-			w.Lock()
-			delete(w.pendingAttach, req.pid)
-			w.Unlock()
+			w.finishAttach(req, err, time.Now())
 		}
 		batch = batch[:0]
 	}
@@ -906,7 +1339,8 @@ func (w *ProbeWatcher) attachLoop(ctx context.Context) {
 					drain()
 				}
 			}
-		case <-ticker.C:
+		case now := <-ticker.C:
+			w.enqueueAttachRetries(now)
 			if w.attachFuseActive() {
 				batch = w.dropAttachBatch(batch)
 			} else {
@@ -920,12 +1354,9 @@ func (w *ProbeWatcher) dropAttachBatch(batch []attachRequest) []attachRequest {
 	if len(batch) == 0 {
 		return batch[:0]
 	}
-	w.Lock()
 	for _, req := range batch {
-		delete(w.pendingAttach, req.pid)
-		req.close()
+		w.finishAttach(req, fmt.Errorf("attach admission cooling down"), time.Now())
 	}
-	w.Unlock()
 	return batch[:0]
 }
 
@@ -935,6 +1366,9 @@ func (w *ProbeWatcher) setStopping(stopping bool) {
 	}
 	w.Lock()
 	w.stopping = stopping
+	if stopping {
+		w.attachRetries = attachRetryQueue{}
+	}
 	w.Unlock()
 }
 
@@ -1000,9 +1434,155 @@ func (w *ProbeWatcher) detachUnusedBinaries(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			w.recheckThreadExits()
 			for _, state := range w.binaries.CollectExpired(time.Now()) {
 				w.detachBinary(state, "")
 			}
 		}
 	}
+}
+
+// Called while the ownership mutex is held, immediately before publishing a
+// PID injection. Proc metadata caches may evict labels but never own probe refs.
+func (w *ProbeWatcher) validateAttach(req attachRequest, info *ProcessInfo, binaryKey ...uint64) error {
+	if w.stopping {
+		return errors.New("procwatch stopping")
+	}
+	if _, exists := w.bindings[req.pid]; !exists && len(w.bindings) >= int(procwatchMapMaxEntries()) {
+		return errors.New("procwatch binding budget full")
+	}
+	var start uint64
+	var err error
+	if req.procDirFD >= 0 {
+		start, err = readProcessStartTimeFromProcFD(req.procDirFD, req.pid)
+	} else {
+		start, err = readProcessStartTime(req.pid)
+	}
+	if err != nil {
+		return err
+	}
+	if info.startTime != 0 && start != info.startTime {
+		return errors.New("process changed during binary analysis")
+	}
+	if w.catalog != nil {
+		current := w.catalog.resolutionGeneration(req.pid)
+		if info.validAfter != current.validAfter || info.metadataEpoch != current.metadataEpoch {
+			return errors.New("process executed during binary analysis")
+		}
+	}
+
+	if len(binaryKey) > 0 {
+		file, err := openProcessExecutable(req.pid, req.procDirFD)
+		if err != nil {
+			return err
+		}
+		defer file.Close() //nolint:errcheck
+		identity, err := resolveBinaryIdentity(fmt.Sprintf("/proc/self/fd/%d", file.Fd()))
+		if err != nil {
+			return err
+		}
+		if identity.Key() != binaryKey[0] {
+			return errors.New("executable changed during binary analysis")
+		}
+	}
+	return nil
+}
+
+func openProcessExecutable(pid, procDirFD int) (*os.File, error) {
+	if procDirFD >= 0 {
+		file, err := openProcFileAt(procDirFD, "exe")
+		if err != nil && isProcessGoneError(err) {
+			if portal := liveThreadExecutablePortal(pid); portal != "" {
+				return bpfutil.OpenRegularFile(portal)
+			}
+		}
+		return file, err
+	}
+	file, err := bpfutil.OpenRegularFile(HostProc(strconv.Itoa(pid), "exe"))
+	if err != nil && isProcessGoneError(err) {
+		if portal := liveThreadExecutablePortal(pid); portal != "" {
+			return bpfutil.OpenRegularFile(portal)
+		}
+	}
+	return file, err
+}
+
+func (w *ProbeWatcher) exitSuperseded(pid int, at uint64) bool {
+	if w.catalog == nil || at == 0 {
+		return false
+	}
+	w.catalog.execMu.RLock()
+	defer w.catalog.execMu.RUnlock()
+	return w.catalog.execAt[pid] > at
+}
+func (w *ProbeWatcher) observeThreadExit(pid int, at uint64) {
+	if w.exitSuperseded(pid, at) {
+		return
+	}
+	if processExitConfirmed(pid) {
+		w.releaseProcess(pid)
+		return
+	}
+	w.Lock()
+	defer w.Unlock()
+	if w.exitChecks == nil {
+		w.exitChecks = make(map[int]uint64)
+	}
+	if _, exists := w.exitChecks[pid]; !exists && len(w.exitChecks) >= int(procwatchMapMaxEntries()) {
+		exporter.IncBPFEventDrop("procwatch", "process_exit", "validation_budget")
+		return
+	}
+	w.exitChecks[pid] = at
+}
+func (w *ProbeWatcher) recheckThreadExits() {
+	w.Lock()
+	if len(w.exitChecks) == 0 {
+		w.Unlock()
+		return
+	}
+	var candidates [256]struct {
+		pid int
+		at  uint64
+	}
+	count := 0
+	for pid, at := range w.exitChecks {
+		candidates[count].pid, candidates[count].at = pid, at
+		delete(w.exitChecks, pid)
+		count++
+		if count == len(candidates) {
+			break
+		}
+	}
+	w.Unlock()
+	for _, candidate := range candidates[:count] {
+		if !w.exitSuperseded(candidate.pid, candidate.at) && processExitConfirmed(candidate.pid) {
+			w.releaseProcess(candidate.pid)
+		}
+	}
+}
+
+// Capture the kernel epoch before final executable validation. If exec occurs
+// after validation, the raw I/O hook rejects this older epoch even when perf
+// delivery is delayed or lost. Missing epochs never authorize Go attribution.
+func (w *ProbeWatcher) prepareBindingEpoch(pid int) (uint64, error) {
+	epochs, err := w.Runtime.LookupMap(mapExecEpoch)
+	if err != nil {
+		return 0, err
+	}
+	key := uint32(pid)
+	var epoch uint64
+	if err := epochs.Lookup(&key, &epoch); err == nil {
+		return epoch, nil
+	} else if !errors.Is(err, ebpf.ErrKeyNotExist) {
+		return 0, err
+	}
+	// This write starts a generation only after removing any orphan injection.
+	w.deleteProcInject(pid)
+	if err := epochs.Update(&key, &epoch, ebpf.UpdateNoExist); err != nil && !errors.Is(err, ebpf.ErrKeyExist) {
+		return 0, err
+	}
+	if err := epochs.Lookup(&key, &epoch); err != nil {
+		return 0, err
+	}
+	return epoch, nil
 }

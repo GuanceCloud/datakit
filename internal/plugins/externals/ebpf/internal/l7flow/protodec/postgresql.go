@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/GuanceCloud/cliutils/point"
+
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/l7flow/comm"
 )
 
@@ -38,7 +39,7 @@ type pgsqlInfo struct {
 	resource     string
 	resourceType string
 	comment      string
-	affectedRow  int
+	affectedRow  int64
 	statusCode   string
 	errMsg       string
 	msg          string
@@ -48,12 +49,11 @@ type pgsqlInfo struct {
 	respType  byte
 	direction Direction
 
-	reqBytes  int
-	respBytes int
+	reqBytes  int64
+	respBytes int64
 
 	ktime [4]uint64
 	ts    int64
-	dur   [2]uint64
 }
 
 func (p *pgsqlInfo) parse(payload []byte) error {
@@ -160,7 +160,7 @@ func (p *pgsqlInfo) parseResponse(payload []byte, tag byte) (bool, error) {
 				return false, ErrUnknownProto
 			}
 			rows := payload[:end]
-			if rowsAffect, err := strconv.Atoi(string(rows)); err == nil {
+			if rowsAffect, err := strconv.ParseInt(string(rows), 10, 64); err == nil {
 				p.affectedRow = rowsAffect
 			} else {
 				return false, ErrUnknownProto
@@ -221,106 +221,14 @@ func (p *pgsqlInfo) populateInfo(sql []byte) error {
 }
 
 type pgsqlDecPipe struct {
-	direction comm.Direcion
-
-	infCache     []*pgsqlInfo
-	inf          *pgsqlInfo
-	reqResp      int
-	firstDstPort uint32
-	connClosed   bool
-}
-
-func (dec *pgsqlDecPipe) Decode(txRx comm.NICDirection, data *comm.NetwrkData,
-	ts int64, thrTr threadTrace,
-) {
-	if len(data.Payload) == 0 {
-		return
-	}
-
-	// 第一次进decode的一定为Request,此时firstDstPort为server port
-	if dec.firstDstPort == 0 {
-		switch txRx { //nolint:exhaustive
-		case comm.NICDIngress:
-			dec.firstDstPort = data.Conn.Sport
-		case comm.NICDEgress:
-			dec.firstDstPort = data.Conn.Dport
-		}
-	}
-
-	if dec.inf == nil {
-		dec.inf = &pgsqlInfo{}
-	}
-
-	direction := directionUnknown
-	switch txRx { //nolint:exhaustive
-	case comm.NICDIngress:
-		direction = dec.determineDirection(data.Conn.Sport, dec.inf)
-	case comm.NICDEgress:
-		direction = dec.determineDirection(data.Conn.Dport, dec.inf)
-	}
-
-	dec.inf.direction = direction
-	inf := dec.inf
-	if err := inf.parse(data.Payload); err != nil {
-		return
-	}
-
-	switch direction { //nolint:exhaustive
-	case clientToServer:
-		dec.reqResp = 1
-		if dec.direction == comm.DUnknown {
-			switch txRx { //nolint:exhaustive
-			case comm.NICDIngress:
-				dec.direction = comm.DIn
-			case comm.NICDEgress:
-				dec.direction = comm.DOut
-			}
-		}
-
-		if dec.direction == comm.DIn {
-			inf.meta.InnerID = thrTr.Insert(dec.direction, int32(data.Conn.Pid),
-				data.Thread, data.TSTail)
-		}
-
-		inf.ts = ts
-		inf.meta.Threads[0] = data.Thread
-		inf.meta.ReqTCPSeq = data.TCPSeq
-		inf.dur[0] = data.TS
-		inf.ktime[0] = data.TSTail
-
-	case serverToClient:
-		dec.reqResp = 2
-
-		inf.meta.Threads[1] = data.Thread
-		inf.meta.RespTCPSeq = data.TCPSeq
-
-		inf.dur[1] = data.TS
-		inf.ktime[2] = data.TSTail
-	}
-
-	switch dec.direction { //nolint:exhaustive
-	case comm.DIn:
-		switch txRx { //nolint:exhaustive
-		case comm.NICDIngress:
-			inf.reqBytes += data.FnCallSize
-		case comm.NICDEgress:
-			inf.respBytes += data.FnCallSize
-		}
-	case comm.DOut:
-		switch txRx { //nolint:exhaustive
-		case comm.NICDIngress:
-			inf.respBytes += data.FnCallSize
-		case comm.NICDEgress:
-			inf.reqBytes += data.FnCallSize
-		}
-	}
-
-	switch dec.reqResp {
-	case 1:
-		inf.ktime[1] = data.TSTail
-	case 2:
-		inf.ktime[3] = data.TSTail
-	}
+	memory     decoderMemory
+	direction  comm.Direcion
+	infCache   []*pgsqlInfo
+	pending    []*pgsqlCycle
+	streams    [2]redisStream
+	building   *pgsqlCycle
+	statements map[string]mysqlStatement
+	portals    map[string]mysqlStatement
 }
 
 func (dec *pgsqlDecPipe) Proto() L7Protocol {
@@ -329,8 +237,7 @@ func (dec *pgsqlDecPipe) Proto() L7Protocol {
 
 func (dec *pgsqlDecPipe) Export(force bool) []*ProtoData {
 	if force {
-		dec.infCache = append(dec.infCache, dec.inf)
-		dec.inf = nil
+		dec.resetStream("incomplete_close")
 	}
 	var result []*ProtoData
 
@@ -342,11 +249,11 @@ func (dec *pgsqlDecPipe) Export(force bool) []*ProtoData {
 
 		switch dec.direction { //nolint:exhaustive
 		case comm.DIn:
-			kvs = kvs.Set(comm.FieldBytesRead, int64(inf.reqBytes))
-			kvs = kvs.Set(comm.FieldBytesWritten, int64(inf.respBytes))
+			kvs = kvs.Set(comm.FieldBytesRead, inf.reqBytes)
+			kvs = kvs.Set(comm.FieldBytesWritten, inf.respBytes)
 		default:
-			kvs = kvs.Set(comm.FieldBytesRead, int64(inf.respBytes))
-			kvs = kvs.Set(comm.FieldBytesWritten, int64(inf.reqBytes))
+			kvs = kvs.Set(comm.FieldBytesRead, inf.respBytes)
+			kvs = kvs.Set(comm.FieldBytesWritten, inf.reqBytes)
 		}
 		kvs = kvs.Set(comm.FieldResource, inf.resource)
 		kvs = kvs.Set(comm.FieldResourceType, inf.resourceType)
@@ -361,14 +268,8 @@ func (dec *pgsqlDecPipe) Export(force bool) []*ProtoData {
 		kvs = kvs.Set(comm.FieldPgsqlRespType, string(inf.respType))
 		kvs = kvs.Set(comm.FieldOperation, dec.Proto().String())
 
-		dur := int64(inf.ktime[3] - inf.ktime[0])
-		if dur <= 0 {
-			dur = int64(inf.ktime[1] - inf.dur[0])
-		}
-		cost := int64(inf.ktime[2] - inf.ktime[1])
-		if cost <= 0 {
-			cost = int64(inf.ktime[1] - inf.dur[0])
-		}
+		dur := int64(inf.ktime[3]) - int64(inf.ktime[0])
+		cost := max(int64(0), int64(inf.ktime[2])-int64(inf.ktime[1]))
 		result = append(result, &ProtoData{
 			Meta:      inf.meta,
 			Time:      inf.ts,
@@ -385,11 +286,12 @@ func (dec *pgsqlDecPipe) Export(force bool) []*ProtoData {
 		dec.infCache[i] = nil
 	}
 	dec.infCache = dec.infCache[:0]
+	dec.memory.completed = 0
 	return result
 }
 
 func (dec *pgsqlDecPipe) ConnClose() {
-	dec.connClosed = true
+	dec.resetStream("incomplete_close")
 }
 
 func newPgsqlDecPipe(L7Protocol) ProtoDecPipe {
@@ -409,20 +311,6 @@ func (p *pgsqlInfo) isValidSQL(word []byte) bool {
 		return true
 	}
 	return false
-}
-
-func (dec *pgsqlDecPipe) determineDirection(port uint32, inf *pgsqlInfo) (direction Direction) {
-	if port == dec.firstDstPort {
-		direction = clientToServer
-		if dec.reqResp == 2 && dec.inf.readyToExport {
-			dec.infCache = append(dec.infCache, inf)
-			inf = &pgsqlInfo{}
-			dec.inf = inf
-		}
-	} else {
-		direction = serverToClient
-	}
-	return direction
 }
 
 // readPgsqlBlock get Type and Real Length(except Type and Length).

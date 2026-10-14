@@ -24,6 +24,7 @@ import (
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/cmd/datakit/cmd/pipeline"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/cmd/datakit/cmd/run"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/cmd/datakit/cmd/service"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/cmd/datakit/cmd/snmp"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/cmd/datakit/cmd/tool"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/cmd/datakit/cmd/version"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/cmd/datakit/core"
@@ -195,6 +196,7 @@ func init() {
 	rootCmd.AddCommand(debug.NewDebugCmd())
 	rootCmd.AddCommand(tool.NewToolCmd())
 	rootCmd.AddCommand(check.NewCheckCmd())
+	rootCmd.AddCommand(snmp.NewSNMPCmd())
 	rootCmd.AddCommand(version.NewVersionCmd())
 	rootCmd.AddCommand(importcmd.NewImportCmd())
 	rootCmd.AddCommand(run.NewRunCmd(startDataKitFn))

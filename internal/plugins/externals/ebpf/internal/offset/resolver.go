@@ -5,13 +5,15 @@ package offset
 
 import (
 	"fmt"
+	"runtime"
 
 	bpfutil "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
 )
 
 type KernelOffsetPlan struct {
-	Guess   *OffsetGuessC
-	Patches []bpfutil.ConstantPatch
+	Guess       *OffsetGuessC
+	Patches     []bpfutil.ConstantPatch
+	TCPSeqError error
 }
 
 type ConntrackOffsetPlan struct {
@@ -24,56 +26,31 @@ type HTTPFlowOffsetPlan struct {
 }
 
 func ResolveKernelOffsets(saved *OffsetGuessC, wantTCPSeq bool, ipv6Disabled bool) (*KernelOffsetPlan, error) {
+	return resolveKernelOffsets(saved, wantTCPSeq, ipv6Disabled, confirmKernelOffsets)
+}
+
+func resolveKernelOffsets(saved *OffsetGuessC, wantTCPSeq, ipv6Disabled bool, confirm func(*OffsetGuessC, bool, bool) (*KernelOffsetPlan, error)) (*KernelOffsetPlan, error) {
 	merged := newGuessStatus()
-	kernelBTFReady := false
-	seqBTFReady := !wantTCPSeq
 	if saved != nil {
 		copyOffset(saved, &merged)
 		copySupplementalOffsets(saved, &merged)
 		SetTCPSeqOffset(&merged, GetTCPSeqOffset(saved))
 	}
-
-	if kernelOffsetsReady(&merged, wantTCPSeq, ipv6Disabled) {
-		l.Infof("resolved kernel offsets from cached guess")
-		patches := NewConstEditor(&merged)
-		if wantTCPSeq {
-			patches = append(patches, NewConstEditorTCPSeq(GetTCPSeqOffset(&merged))...)
-		}
-		return &KernelOffsetPlan{
-			Guess:   &merged,
-			Patches: patches,
-		}, nil
-	}
-
-	if guess, source, err := GetKernelOffsetGuessFromBTF(); err == nil {
-		mergeKernelOffsets(&merged, guess)
-		kernelBTFReady = true
-		l.Infof("resolved kernel offsets from BTF: %s", source)
-	} else {
-		l.Debugf("load kernel offsets from BTF failed: %v", err)
-	}
-
-	if wantTCPSeq {
-		if _, seq, err := TryGetTCPSeqOffsetFromBTF(); err == nil {
-			SetTCPSeqOffset(&merged, seq)
-			seqBTFReady = true
+	if !kernelOffsetsReady(&merged, wantTCPSeq, ipv6Disabled) {
+		if guess, source, err := GetKernelOffsetGuessFromBTF(); err == nil {
+			mergeKernelOffsets(&merged, guess)
+			l.Infof("confirm kernel offset candidates from BTF: %s", source)
 		} else {
-			l.Debugf("load TCP seq offsets from BTF failed: %v", err)
+			l.Debugf("load kernel offsets from BTF failed: %v", err)
 		}
 	}
+	// BTF and caches only seed the search. A complete-looking layout can still
+	// address an unrelated field, especially in vendor kernels.
+	return confirm(&merged, wantTCPSeq, ipv6Disabled)
+}
 
-	if kernelBTFReady && seqBTFReady && kernelOffsetsReady(&merged, wantTCPSeq, ipv6Disabled) {
-		patches := NewConstEditor(&merged)
-		if wantTCPSeq {
-			patches = append(patches, NewConstEditorTCPSeq(GetTCPSeqOffset(&merged))...)
-		}
-		return &KernelOffsetPlan{
-			Guess:   &merged,
-			Patches: patches,
-		}, nil
-	}
-
-	runtime, err := NewGuessRuntime(&merged, ipv6Disabled)
+func confirmKernelOffsets(merged *OffsetGuessC, wantTCPSeq, ipv6Disabled bool) (*KernelOffsetPlan, error) {
+	runtime, err := NewGuessRuntime(merged, ipv6Disabled)
 	if err != nil {
 		return nil, fmt.Errorf("new offset runtime: %w", err)
 	}
@@ -82,25 +59,35 @@ func ResolveKernelOffsets(saved *OffsetGuessC, wantTCPSeq bool, ipv6Disabled boo
 	}
 	defer runtime.Shutdown() //nolint:errcheck
 
-	guess, err := GuessOffset(runtime, &merged, ipv6Disabled)
+	guess, err := GuessOffset(runtime, merged, ipv6Disabled)
 	if err != nil {
 		return nil, err
 	}
 
-	patches := NewConstEditor(guess)
-	if wantTCPSeq {
-		_, seqOffset, err := GuessOffsetTCPSeq(patches)
-		if err != nil {
+	if ipv6CorkValidationRequired(ipv6Disabled) {
+		if err := guessIPv6Cork(runtime, guess); err != nil {
 			return nil, err
 		}
-		SetTCPSeqOffset(guess, seqOffset)
-		patches = append(patches, NewConstEditorTCPSeq(seqOffset)...)
 	}
+	return completeKernelOffsetPlan(guess, wantTCPSeq, GuessOffsetTCPSeq), nil
+}
 
-	return &KernelOffsetPlan{
-		Guess:   guess,
-		Patches: patches,
-	}, nil
+func completeKernelOffsetPlan(guess *OffsetGuessC, wantTCPSeq bool, resolveSeq func([]bpfutil.ConstantPatch) ([]bpfutil.ConstantPatch, *OffsetTCPSeqC, error)) *KernelOffsetPlan {
+	patches := NewConstEditor(guess)
+	plan := &KernelOffsetPlan{Guess: guess, Patches: patches}
+	if wantTCPSeq {
+		_, seqOffset, err := resolveSeq(patches)
+		if err != nil {
+			// Application continuity is optional; independently verified accounting
+			// remains usable. Never retain an unconfirmed sequence candidate.
+			plan.TCPSeqError = err
+			SetTCPSeqOffset(guess, &OffsetTCPSeqC{})
+			return plan
+		}
+		SetTCPSeqOffset(guess, seqOffset)
+		plan.Patches = append(patches, NewConstEditorTCPSeq(seqOffset)...)
+	}
+	return plan
 }
 
 func ResolveConntrackOffsets(saved *OffsetConntrackC) (*ConntrackOffsetPlan, error) {
@@ -108,38 +95,18 @@ func ResolveConntrackOffsets(saved *OffsetConntrackC) (*ConntrackOffsetPlan, err
 	if saved != nil {
 		copyOffsetCT(saved, &merged)
 	}
-	seedConntrackTupleOffsets(&merged)
 
-	if conntrackOffsetsReady(&merged) {
-		l.Infof("resolved conntrack offsets from cached guess")
-		return &ConntrackOffsetPlan{
-			Guess:   &merged,
-			Patches: newConntrackConstEditor(&merged),
-		}, nil
-	}
+	seedConntrackTupleOffsets(&merged)
 
 	if btfOffset, source, err := GetConntrackOffsetFromBTF(); err == nil {
 		mergeConntrackOffsets(&merged, btfOffset)
 		l.Infof("resolved conntrack offsets from BTF: %s", source)
-		if conntrackOffsetsReady(&merged) {
-			return &ConntrackOffsetPlan{
-				Guess:   &merged,
-				Patches: newConntrackConstEditor(&merged),
-			}, nil
-		}
 	} else {
 		l.Debugf("load conntrack offsets from BTF failed: %v", err)
 	}
 
 	patches, guess, err := GuessOffsetConntrack(&merged)
 	if err != nil {
-		if conntrackTupleOffsetsReady(&merged) {
-			l.Warnf("using conntrack tuple-only fallback: %v", err)
-			return &ConntrackOffsetPlan{
-				Guess:   &merged,
-				Patches: newConntrackConstEditor(&merged),
-			}, nil
-		}
 		return nil, err
 	}
 	return &ConntrackOffsetPlan{
@@ -149,22 +116,23 @@ func ResolveConntrackOffsets(saved *OffsetConntrackC) (*ConntrackOffsetPlan, err
 }
 
 func ResolveHTTPFlowOffsets(status *OffsetGuessC) (*HTTPFlowOffsetPlan, error) {
-	if httpFlowOffsetsReady(status) {
-		l.Infof("resolved HTTP flow offsets from cached guess")
-		return &HTTPFlowOffsetPlan{Patches: HTTPFlowPatchesFromGuess(status)}, nil
+	if status == nil {
+		return nil, fmt.Errorf("HTTP flow requires validated kernel offsets")
 	}
-
-	if btfOffset, source, err := GetHTTPFlowOffsetFromBTF(); err == nil {
-		l.Infof("resolved HTTP flow offsets from BTF: %s", source)
-		return &HTTPFlowOffsetPlan{Patches: NewConstHTTPEditor(btfOffset)}, nil
-	} else {
-		l.Debugf("load HTTP flow offsets from BTF failed: %v", err)
+	seed := *status
+	if !httpFlowOffsetsReady(&seed) {
+		if btfOffset, source, err := GetHTTPFlowOffsetFromBTF(); err == nil {
+			ApplyConstantPatches(&seed, NewConstHTTPEditor(btfOffset))
+			l.Infof("confirm HTTP flow offset candidates from BTF: %s", source)
+		} else {
+			l.Debugf("load HTTP flow offsets from BTF failed: %v", err)
+		}
 	}
-
-	patches, err := GuessOffsetHTTPFlow(status)
+	patches, err := GuessOffsetHTTPFlow(&seed)
 	if err != nil {
 		return nil, err
 	}
+	ApplyConstantPatches(status, patches)
 	return &HTTPFlowOffsetPlan{Patches: patches}, nil
 }
 
@@ -189,7 +157,7 @@ func ConntrackGuessFromOffset(offset *OffsetGuessC) *OffsetConntrackC {
 	guess.offset_ct_origin_tuple = offset.offset_origin_tuple
 	guess.offset_ct_reply_tuple = offset.offset_reply_tuple
 	guess.offset_ct_ns_common_inum = offset.offset_ct_ns_common_inum
-	if guess.offset_ct_net == 0 {
+	if guess.offset_ct_net == 0 && runtime.GOARCH != "386" {
 		guess.offset_ct_net = offset.offset_sk_net
 	}
 	if guess.offset_ct_ns_common_inum == 0 {
@@ -223,7 +191,7 @@ func mergeConntrackOffsets(dst, src *OffsetConntrackC) {
 }
 
 func seedConntrackTupleOffsets(dst *OffsetConntrackC) {
-	if dst == nil {
+	if dst == nil || runtime.GOARCH == "386" {
 		return
 	}
 
@@ -252,6 +220,11 @@ func kernelOffsetsReady(offset *OffsetGuessC, wantTCPSeq bool, ipv6Disabled bool
 		offset.offset_flowi4_dport,
 	}
 
+	// Accounting and namespace fields must be validated on every native ABI.
+	required = append(required, offset.offset_inet_sport, offset.offset_tcp_sk_srtt_us,
+		offset.offset_tcp_sk_mdev_us, offset.offset_sk_net, offset.offset_ns_common_inum,
+		offset.offset_socket_sk, offset.offset_tcp_segs_in, offset.offset_tcp_segs_out)
+
 	if !ipv6Disabled {
 		required = append(required,
 			offset.offset_sk_v6_rcv_saddr,
@@ -263,6 +236,9 @@ func kernelOffsetsReady(offset *OffsetGuessC, wantTCPSeq bool, ipv6Disabled bool
 		)
 	}
 
+	if kernelGuessNeedsIPv6Cork(offset, ipv6Disabled) {
+		return false
+	}
 	if wantTCPSeq {
 		required = append(required,
 			offset.offset_copied_seq,

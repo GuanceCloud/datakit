@@ -108,6 +108,7 @@ func TestInput_doCollectUserMetrics(t *testing.T) {
 				"snmp_net_device,Application=Network\\ Interfaces,ip=1.2.3.4,name=_ZY_WLC,oid=1.3.6.1.2.1.31.1.1.1.15.199,snmp_value=2,sys_name=ZY_WLC,sys_object_id=.1.3.6.1.4.1.2011.2.240.12,unit_alias=wireless-zhuyun-1F,unit_desc=Vlanif301,unit_name=Vlanif301,unit_status=1,unit_type=53 ifHighSpeed=1000",
 				"snmp_net_device,Application=Network\\ Interfaces,ip=1.2.3.4,name=_ZY_WLC,oid=1.3.6.1.2.1.31.1.1.1.15.200,snmp_value=2,sys_name=ZY_WLC,sys_object_id=.1.3.6.1.4.1.2011.2.240.12,unit_alias=wireless-zhuyun-3F,unit_desc=Vlanif303,unit_name=Vlanif303,unit_status=1,unit_type=53 ifHighSpeed=1000",
 				"snmp_net_device,Application=Network\\ Interfaces,ip=1.2.3.4,name=_ZY_WLC,oid=1.3.6.1.2.1.31.1.1.1.15.201,snmp_value=1,sys_name=ZY_WLC,sys_object_id=.1.3.6.1.4.1.2011.2.240.12,unit_alias=HUAWEI\\,\\ AC\\ Series\\,\\ Ethernet0/0/47\\ Interface,unit_desc=Ethernet0/0/47,unit_name=Ethernet0/0/47,unit_status=1,unit_type=6 ifHighSpeed=1000",
+				"snmp_net_device,host=1.2.3.4,ip=1.2.3.4 device_reachable=1",
 			},
 		},
 	}

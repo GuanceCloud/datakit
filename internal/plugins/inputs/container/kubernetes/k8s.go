@@ -30,7 +30,6 @@ import (
 
 var (
 	defaultChangeLanguage = changes.LangEn
-	watchRetryInterval    = time.Second * 10
 	klog                  = logger.DefaultSLogger("k8s")
 )
 
@@ -76,8 +75,7 @@ type Kube struct {
 	cluster    *resourceCache
 
 	// Owned by the collection loop; election callbacks never change these.
-	local                    *resourceCache
-	lastEventResourceVersion string
+	local *resourceCache
 }
 
 func NewKubeCollector(client k8sclient.Client, cfg *Config) (*Kube, error) {
@@ -229,22 +227,9 @@ func (k *Kube) reconcileCluster(ctx context.Context) {
 	k.cluster = c
 	c.start()
 	if k.cfg.EnableK8sEvent {
-		c.wg.Go(func() { k.runEvents(c) })
+		c.wg.Go(func() { k.gatherEvent(c.ctx, c.cfg) })
 	}
 	klog.Infof("started Kubernetes cluster cache term %d", c.id)
-}
-
-func (k *Kube) runEvents(c *resourceCache) {
-	for c.usable() {
-		k.gatherEvent(c.ctx, c.cfg)
-		timer := time.NewTimer(watchRetryInterval)
-		select {
-		case <-c.ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-		}
-	}
 }
 
 func (k *Kube) gatherMetric(timestamp int64) {

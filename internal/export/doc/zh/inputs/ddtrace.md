@@ -150,6 +150,30 @@ DataKit 自身指标 `datakit_input_ddtrace_sampling_priority_trace_total` 和 `
 
 早期 DDTrace 版本曾将原始纳秒时长写入这些微秒指标。升级后，如果查询或 Pipeline 曾自行将 `latency_sum` 或 `le` 除以 1000，需要移除该换算；历史数据与升级后的新数据存在单位口径差异。
 
+### 自定义延迟桶与接口 SLO {#tracing-metric-buckets}
+
+启用 `tracing_metric_enable=true` 后可使用下列配置。桶边界是以**微秒**为单位的累计 `le` 上界。未配置全局桶时沿用原有默认值。规则对 `service` 和 `resource` 做精确匹配；重复规则以第一条为准。规则未设置 `buckets` 时继承全局桶（或内置默认桶）。未命中的 Span 继续使用全局桶和原有标签黑名单；默认情况下 `resource` 仍在黑名单中。
+
+```toml
+[[inputs.ddtrace]]
+tracing_metric_enable = true
+tracing_metric_latency_buckets = [100000, 500000, 1000000, 1200000, 1800000, 3000000, 5000000]
+tracing_metric_latency_span_kinds = ["server"]
+
+[[inputs.ddtrace.tracing_metric_latency_bucket_rules]]
+service = "checkout"
+resource = "GET /pay"
+buckets = [100000, 1200000, 1800000, 3000000, 5000000]
+```
+
+以上选项写在已有的 `[[inputs.ddtrace]]` 表中。对应环境变量为 `ENV_INPUT_DDTRACE_TRACING_METRIC_LATENCY_BUCKETS`（JSON 数字数组）、`ENV_INPUT_DDTRACE_TRACING_METRIC_LATENCY_BUCKET_RULES`（包含 `service`、`resource`、`buckets` 的 JSON 对象数组）和 `ENV_INPUT_DDTRACE_TRACING_METRIC_LATENCY_SPAN_KINDS`（JSON 字符串数组）。规则环境变量示例：`'[{"service":"checkout","resource":"GET /pay","buckets":[100000,1200000]}]'`。
+
+命中规则的 Span 只统计一次，生成独立的 `hits`、`errors`、`latency` 序列，并统一带有 `service`、`resource`、`status`（`ok` 或 `error`）、`env`、`version`、`source=ddtrace` 标签。其 `latency_count`、`latency_bucket`、`hits`、`errors` 使用相同的接口维度和 Span 范围。阈值为 1.2 秒时，将 `le="1200000"` 且 `status="ok"` 的 `latency_bucket` 求和得到 **good**；将两种状态的 `latency_count` 或 `hits` 求和得到 **total**。`status` 根据 DDTrace Span 的错误标志确定。每个直方图序列包含与 `latency_count` 相等的 `le="+Inf"` 桶。规则序列不生成 Apdex 和 HTTP 状态码专用计数器。
+
+`tracing_metric_latency_span_kinds` 按 Span 的 `span.kind`（或 `span_kind`）元数据过滤命中接口规则的 Span。设置为 `["server"]` 时，非 `server` Span 不进入目标接口 SLO；未命中规则的 Span 仍按原有方式统计。这里不以 `span_type=entry` 判断入口。空列表保持原有行为，未配置规则时该选项不生效。指标在 DataKit 采样决策之前生成，但无法统计上游 Agent 未发送的 Span；现有的单条 Trace Span 数量上限仍会先作用于指标生成。
+
+每组桶最多 50 个，必须为有限正数并严格递增；最多使用 32 条精确匹配规则。无效的全局桶会回退到内置默认值，无效规则会被忽略并记录日志。建议只为稳定的路由名称配置规则：每条规则可能额外产生约 `(桶数 + 1) × status × env × version` 条时间线，以及计数器时间线。不要使用用户 ID 或原始 URL 作为 SLO 资源名。
+
 ### HTTP QPS 统计 {#qps}
 
 在已有的 `[[inputs.ddtrace]]` 配置中启用以下选项，即可向 `tracing_metrics` 指标集上报 `qps` 字段（`source=ddtrace`）。该功能默认关闭，独立于 `tracing_metric_enable`：

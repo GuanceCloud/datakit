@@ -326,3 +326,32 @@ func TestStaticBatchReuseClearsPreviousResults(t *testing.T) {
 		t.Fatal("oversized result retained in pool")
 	}
 }
+
+func TestStaticErrorDropRequiresVersionedSchemaAndDoesNotLeakAcrossReuse(t *testing.T) {
+	schema := StaticOutputSchema{Keys: []string{"out"}}
+	record := append([]byte{byte(TerminalError), staticRecordCommitPrefixError | staticRecordDropped, 0, byte(StaticNoop)}, []byte(`{"code":"E_TEST"}`)...)
+	wire := encodeStaticTestBatch(schema.Hash, staticBatchHasErrors, record)
+	if _, err := decodeStaticBatch(wire, schema); err == nil {
+		t.Fatal("version 1 schema accepted drop metadata")
+	}
+	schema.ErrorDropState = true
+	batch, err := decodeStaticBatch(wire, schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batch.Static.Dropped) != 1 || !batch.Static.Dropped[0] || !batch.Records[0].CommitPrefixError {
+		t.Fatal("lost error drop state")
+	}
+	record[1] = staticRecordDropped
+	if _, err := decodeStaticBatch(encodeStaticTestBatch(schema.Hash, staticBatchHasErrors, record), schema); err == nil {
+		t.Fatal("drop flag without committed prefix was accepted")
+	}
+	next := encodeStaticTestBatch(schema.Hash, 0, []byte{byte(TerminalOK), 0, 0, byte(StaticNoop)})
+	reused, err := decodeStaticBatchInto(next, schema, &batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reused.Static.Dropped) != 0 {
+		t.Fatal("drop state leaked into the next batch")
+	}
+}

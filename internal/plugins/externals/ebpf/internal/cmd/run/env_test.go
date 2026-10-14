@@ -32,3 +32,27 @@ func TestEnv(t *testing.T) {
 
 	t.Log(fl)
 }
+
+func TestNetworkDiagnosticFullMetricsEnvironment(t *testing.T) {
+	fl := Flag{}
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{{"true", true}, {"invalid", true}, {"false", false}} {
+		t.Setenv(EnvPrefix+"NETWORK_DIAGNOSTICS_FULL_METRICS", tc.value)
+		readEnv(&fl)
+		assert.Equal(t, tc.want, fl.EBPFNet.DiagnosticFullMetrics)
+	}
+}
+
+func TestNetworkDiagnosticLogRecordBudgetEnvironment(t *testing.T) {
+	fl := Flag{}
+	for _, tc := range []struct {
+		value string
+		want  int
+	}{{"240", 240}, {"invalid", 240}, {"0", 240}, {"-1", 240}, {"120", 120}} {
+		t.Setenv(EnvPrefix+"NETWORK_DIAGNOSTICS_LOG_POINTS_PER_MINUTE", tc.value)
+		readEnv(&fl)
+		assert.Equal(t, tc.want, fl.EBPFNet.DiagnosticLogPointsPerMinute)
+	}
+}

@@ -501,8 +501,16 @@ func envElect() []*inputs.ENVInfo {
 			ENVName: "ENV_ELECTION_NODE_WHITELIST",
 			Type:    doc.List,
 			Default: "[]",
-			Desc:    "List of node names allowed to participate in either DataWay/Kodo or Operator election. An empty list allows all nodes. See [election whitelist](election.md#election-whitelist) for matching and configuration rules. Supported since DataKit 1.35.0.",
-			DescZh:  "允许参加选举的节点名称列表，对 DataWay/Kodo 和 Operator 两种后端均生效，空列表允许所有节点。匹配规则和配置方法参见[选举白名单](election.md#election-whitelist)。DataKit 1.35.0 起支持。",
+			Desc:    "List of node names allowed to participate in either DataWay/Kodo or Operator election. An empty list imposes no name restriction. When a Kubernetes node label selector is also configured, both filters must match. See [election whitelist](election.md#election-whitelist). Supported since DataKit 1.35.0.",
+			DescZh:  "允许参加选举的节点名称列表，对 DataWay/Kodo 和 Operator 两种后端均生效，空列表不限制名称。同时配置 Kubernetes 节点标签 selector 时，两项必须都满足。详见[选举白名单](election.md#election-whitelist)。DataKit 1.35.0 起支持。",
+		},
+		{
+			ENVName: "ENV_ELECTION_NODE_LABEL_SELECTOR",
+			Type:    doc.String,
+			Default: "-",
+			Example: "`example.com/node-pool in (pool-a,pool-b),example.com/db-access=true`",
+			Desc:    "Kubernetes Node label selector for election admission. Requires election to be enabled; ignored outside Kubernetes. Empty means no label restriction. The first successful Node read fixes admission until restart; failed reads retry while election inputs remain paused. See [node label selection](election.md#election-node-label-selector).",
+			DescZh:  "选举准入使用的 Kubernetes Node 标签 selector，需先开启选举，非 Kubernetes 环境忽略。为空时不限制标签；首次成功读取 Node 后固定结果直至重启，读取失败时保持选举采集器暂停并重试。详见[节点标签筛选](election.md#election-node-label-selector)。",
 		},
 	}
 

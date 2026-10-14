@@ -138,7 +138,7 @@ Operator 短暂不可用时，当前 Leader 可以在本地安全租约内继续
 
 选举白名单从 DataKit [1.35.0](changelog.md#cl-1.35.0) 起支持，**对 DataWay/Kodo 和 Operator 两种后端都有效**。它限制哪些 DataKit 可以成为候选者，不决定选举后端。
 
-- 列表为空：所有节点均可参与选举。
+- 列表为空：不限制节点名称；如配置了下文的标签 selector，仍需满足标签条件。
 - 列表非空：只有名称匹配的节点可参与，其余节点状态为 `banned`。
 - 多个匹配节点之间正常选举，列表顺序不代表优先级。若只配置一个节点，该节点不可用时，名单外节点不会自动接替。
 
@@ -171,6 +171,49 @@ Operator 短暂不可用时，当前 Leader 可以在本地安全租约内继续
 
 白名单在 DataKit 启动时检查。应将一致的名单配置到参与同一次选举的所有 DataKit，并重启相关实例使其生效。修改名单不会通过 Operator 自动分发。
 
+#### Kubernetes 节点标签筛选 {#election-node-label-selector}
+
+当节点池会定期替换节点、节点名称不固定时，可以通过 Node Labels 限定选举候选者。在 DataKit 容器的环境变量中配置：
+
+```yaml
+- name: ENV_ENABLE_ELECTION
+  value: "on"
+- name: ENV_ELECTION_NODE_LABEL_SELECTOR
+  value: "example.com/node-pool in (pool-a,pool-b),example.com/db-access=true"
+```
+
+也可以在 Kubernetes 内使用的 *datakit.conf* 中配置：
+
+```toml
+[election]
+  enable = true
+  node_label_selector = "example.com/node-pool in (pool-a,pool-b),example.com/db-access=true"
+```
+
+Helm 部署使用 *values.yaml* 中现有的 `extraEnvs` 设置 `ENV_ELECTION_NODE_LABEL_SELECTOR`，同时保持 `datakit.enabled_election: true`。
+
+selector 使用 Kubernetes 标准标签选择语法：逗号连接的条件必须全部满足，同一标签的多个允许值可用 `in` 表达；也支持 `=`、`==`、`!=`、`notin`、标签存在（`key`）和不存在（`!key`）。`!=` 和 `notin` 也可能匹配缺少该标签的节点；白名单场景建议使用明确的正向条件，如 `example.com/db-access=true`。
+
+名称白名单和标签 selector 可以同时配置，按 **AND（取交集）** 生效，互不覆盖。开启选举后，Kubernetes 内的候选范围如下：
+
+| `node_whitelist` | `node_label_selector` | 可参选范围 |
+| --- | --- | --- |
+| 空 | 空 | 所有节点 |
+| 非空 | 空 | 名称命中的节点 |
+| 空 | 非空 | 标签匹配的节点 |
+| 非空 | 非空 | 名称和标签均匹配的节点 |
+
+例如，名称白名单允许 A、B，标签 selector 匹配 B、C，则只有 B 可以参选；没有交集时无人能当选，不会自动放宽限制。希望节点替换后自动适配时，应保持名称白名单为空，只配置标签 selector。
+
+- **仅 Kubernetes 环境生效**：DataKit 使用 `KUBERNETES_SERVICE_PORT` 环境变量非空判断是否在 Kubernetes 内；非 Kubernetes 环境忽略 selector。selector 默认为空，不增加标签限制，也不会自动开启选举。
+- **读取真实 Node 标签**：使用 `ENV_K8S_NODE_NAME`（兼容旧变量 `NODE_NAME`）定位当前 Node，不受 `ENV_HOSTNAME`、`ENV_K8S_CLUSTER_NODE_NAME` 覆盖影响。通过集群内 ServiceAccount 访问 APIServer，需要 `nodes/get` 权限；标准部署模板已包含该权限，不依赖 container 采集器或主机 tag 配置。
+- **首次成功读取后固定结果**：读取成功且匹配的节点才参与选举；不匹配时保持 `banned`，本次进程不再读取标签。节点替换后的新实例自动重新判断，运行中修改标签或 selector 需要重启 DataKit。
+- **读取失败保持暂停**：Node 名称缺失、凭据或权限不足、Node 不存在、请求超时等情况不会放行参选。单次 Node 请求超时为 5 秒，失败后从 1 秒开始指数退避，重试间隔上限为 30 秒，退出时取消请求和等待。恢复读取后按首次成功结果继续处理，不影响非选举类采集。日志会记录失败原因和重试间隔；等待期间状态为 `banned`。有效 Kubernetes 选举配置中的非法 selector 会报配置错误，不按空配置放行。
+
+标签筛选对 DataWay/Kodo 和 Operator 两种后端都有效，沿用实例级全局选举粒度。满足标签条件只是取得参选资格，赢得选举后才恢复选举类采集；MySQL、PostgreSQL 的数据库初始化也会等待解除暂停。未启用采集器自身 `election` 选项的采集不受该筛选控制。
+
+将一致的 selector 配置到参与同一次选举的所有实例，并确认所有实例使用支持此功能的 DataKit 版本；旧版本不会执行标签筛选。需要撤回标签限制时，将 selector 清空并重启相关实例，原有名称白名单仍然有效。
+
 ### 选举状态查看 {#status}
 
 配置完选举后，通过[查看 monitor](datakit-monitor.md#view) 即可知道当前 DataKit 的选举状态，在 `Basic Info` 栏中，有如下行：
@@ -198,7 +241,7 @@ Elected default::defeat|host-abc
 
     - **disabled**：未开启选举功能
     - **success**：选举成功完成
-    - **banned**：选举功能已开启，但自己未列在选举允许的白名单中 [:octicons-tag-24: Version-1.35.0](../datakit/changelog.md#cl-1.35.0)
+    - **banned**：选举功能已开启，但未通过名称白名单或节点标签筛选，或正在等待读取节点标签；具体原因查看选举日志。名称白名单从 [:octicons-tag-24: Version-1.35.0](../datakit/changelog.md#cl-1.35.0) 起支持。
 
 - `host-abc` 表示当前命名空间被选上的 DataKit 所在主机名
 

@@ -20,12 +20,13 @@ import (
 
 	"github.com/GuanceCloud/cliutils/logger"
 	"github.com/cilium/ebpf"
+	"golang.org/x/sys/unix"
+
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/ntp"
 	bpfutil "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
 	dkebpf "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/c"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/pkg/cli"
-	"golang.org/x/sys/unix"
 )
 
 var (
@@ -142,18 +143,40 @@ const (
 )
 
 var criticalNetflowPrograms = map[string]struct{}{
-	"kprobe__sockfd_lookup_light":    {},
-	"kretprobe__sockfd_lookup_light": {},
-	"kprobe__do_sendfile":            {},
-	"kretprobe__do_sendfile":         {},
-	"kprobe__udp_recvmsg":            {},
-	"kretprobe__udp_recvmsg":         {},
-	"kprobe__inet_bind":              {},
-	"kretprobe__inet_bind":           {},
-	"kprobe__inet6_bind":             {},
-	"kretprobe__inet6_bind":          {},
-	"kprobe__udp_destroy_sock":       {},
-	"kprobe__tcp_close":              {},
+	"tracepoint__sched_process_exit":     {},
+	"tracepoint__tcp_set_state":          {},
+	"tracepoint__inet_sock_set_state":    {},
+	"tracepoint__tcp_destroy_sock":       {},
+	"kprobe__tcp_connect":                {},
+	"kprobe__tcp_set_state":              {},
+	"kprobe__tcp_close":                  {},
+	"kprobe__tcp_v4_destroy_sock":        {},
+	"kprobe__tcp_sendmsg":                {},
+	"kprobe__tcp_recvmsg":                {},
+	"kprobe__udp_sendmsg":                {},
+	"kprobe__udp_recvmsg":                {},
+	"kprobe__udpv6_sendmsg":              {},
+	"kprobe__udpv6_recvmsg":              {},
+	"kprobe__udp_destroy_sock":           {},
+	"kprobe__udpv6_destroy_sock":         {},
+	"kprobe__udp_v6_push_pending_frames": {},
+	"kprobe__ip6_flush_pending_frames":   {},
+	"kretprobe__tcp_sendmsg":             {},
+	"kretprobe__tcp_recvmsg":             {},
+	"kretprobe__inet_csk_accept":         {},
+	"kretprobe__udp_sendmsg":             {},
+	"kretprobe__udp_recvmsg":             {},
+	"kretprobe__udpv6_sendmsg":           {},
+	"kretprobe__udpv6_recvmsg":           {},
+	"kretprobe____skb_recv_udp":          {},
+	"kprobe__ip_make_skb":                {},
+	"kprobe__ip_append_data":             {},
+	"kprobe__ip6_append_data":            {},
+	"kprobe__tcp_v4_connect":             {},
+	"kretprobe__tcp_v4_connect":          {},
+	"kprobe__tcp_v6_connect":             {},
+	"kretprobe__tcp_v6_connect":          {},
+	"kprobe__ip6_make_skb":               {},
 }
 
 func isCriticalNetflowProgram(program string) bool {
@@ -170,8 +193,9 @@ var dnsRecord dnsRecorder
 var k8sNetInfo *cli.K8sInfo
 
 type addrDomainEntry struct {
-	domain string
-	ts     time.Time
+	domain    string
+	ts        time.Time
+	ambiguous bool
 }
 
 type peerDomainKey struct {
@@ -223,9 +247,14 @@ func (r *addrDomainRecord) RecordAddrDomain(ip, domain string) {
 		return
 	}
 
+	ambiguous := false
+	if old, ok := r.ipRecord[ip]; ok && now.Sub(old.ts) <= addrDomainTTL {
+		ambiguous = old.ambiguous || old.domain != domain
+	}
 	r.ipRecord[ip] = addrDomainEntry{
-		domain: domain,
-		ts:     now,
+		ambiguous: ambiguous,
+		domain:    domain,
+		ts:        now,
 	}
 }
 
@@ -251,9 +280,14 @@ func (r *addrDomainRecord) RecordPeerDomain(ip string, port uint32, transport, n
 		return
 	}
 
+	ambiguous := false
+	if old, ok := r.peerRecord[key]; ok && now.Sub(old.ts) <= addrDomainTTL {
+		ambiguous = old.ambiguous || old.domain != domain
+	}
 	r.peerRecord[key] = addrDomainEntry{
-		domain: domain,
-		ts:     now,
+		ambiguous: ambiguous,
+		domain:    domain,
+		ts:        now,
 	}
 }
 
@@ -340,7 +374,7 @@ func (r *addrDomainRecord) lookupAddr(ip string, now time.Time) string {
 		return ""
 	}
 
-	if now.Sub(v.ts) > addrDomainTTL {
+	if v.ambiguous || now.Sub(v.ts) > addrDomainTTL {
 		return ""
 	}
 
@@ -363,12 +397,16 @@ func (r *addrDomainRecord) lookupPeerDomain(ip string, port uint32, transport, n
 	r.RLock()
 	v, ok := r.peerRecord[key]
 	if ok && now.Sub(v.ts) <= addrDomainTTL {
+		if v.ambiguous {
+			r.RUnlock()
+			return ""
+		}
 		domain := v.domain
 		r.RUnlock()
 		return domain
 	}
 	domain := ""
-	if allowIPFallback {
+	if allowIPFallback && netns == "" {
 		domain = r.lookupAddr(ip, now)
 	}
 	r.RUnlock()
@@ -547,66 +585,22 @@ func (record *srcIPPortRecorder) cleanOutdateDataLocked(ts time.Time, force bool
 	}
 }
 
-func resolveSockfdLookupSymbol() string {
-	data, err := os.ReadFile("/proc/kallsyms")
-	if err != nil {
-		return "sockfd_lookup_light"
-	}
-	return resolveSockfdLookupSymbolFromKallsyms(string(data))
-}
-
-func resolveSockfdLookupSymbolFromKallsyms(symbolsText string) string {
-	found := map[string]struct{}{}
-	for _, line := range strings.Split(symbolsText, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 3 {
-			continue
-		}
-		switch fields[2] {
-		case "sockfd_lookup_light", "sockfd_lookup":
-			found[fields[2]] = struct{}{}
-		}
-	}
-	if _, ok := found["sockfd_lookup_light"]; ok {
-		return "sockfd_lookup_light"
-	}
-	if _, ok := found["sockfd_lookup"]; ok {
-		return "sockfd_lookup"
-	}
-	return "sockfd_lookup_light"
-}
-
 func disabledNetflowPrograms(kernelVersion uint64, useLegacyConsts bool, ipv6Disabled bool) []string {
-	disabled := make([]string, 0, 10)
-	appendDisabled := func(programs ...string) {
-		for _, program := range programs {
-			exists := false
-			for _, disabledProgram := range disabled {
-				if disabledProgram == program {
-					exists = true
-					break
-				}
-			}
-			if !exists {
-				disabled = append(disabled, program)
+	var disabled []string
+	if !enableUDP {
+		disabled = append(disabled, "kprobe__ip_make_skb", "kprobe__ip6_make_skb", "kprobe__ip_append_data", "kprobe__ip6_append_data", "kretprobe____skb_recv_udp", "kprobe__udp_destroy_sock", "kprobe__udpv6_destroy_sock", "kprobe__udp_v6_push_pending_frames", "kprobe__ip6_flush_pending_frames")
+		for _, proto := range []string{"udp", "udpv6"} {
+			for _, op := range []string{"sendmsg", "recvmsg"} {
+				disabled = append(disabled, "kprobe__"+proto+"_"+op, "kretprobe__"+proto+"_"+op)
 			}
 		}
 	}
 	if ipv6Disabled || (useLegacyConsts && kernelVersion < minIPv6NetflowKernel) {
-		appendDisabled("kprobe__ip6_make_skb")
+		disabled = append(disabled, "kprobe__tcp_v6_connect", "kretprobe__tcp_v6_connect", "kprobe__tcp_v6_conn_request", "kretprobe__tcp_v6_syn_recv_sock", "kprobe__ip6_append_data", "kprobe__ip6_make_skb", "kprobe__udpv6_sendmsg", "kretprobe__udpv6_sendmsg", "kprobe__udpv6_recvmsg", "kretprobe__udpv6_recvmsg", "kprobe__udpv6_destroy_sock", "kprobe__udp_v6_push_pending_frames", "kprobe__ip6_flush_pending_frames")
 	}
-	if !enableUDP {
-		appendDisabled(
-			"kprobe__ip_make_skb",
-			"kprobe__ip6_make_skb",
-			"kprobe__udp_recvmsg",
-			"kretprobe__udp_recvmsg",
-			"kprobe__inet_bind",
-			"kretprobe__inet_bind",
-			"kprobe__inet6_bind",
-			"kretprobe__inet6_bind",
-			"kprobe__udp_destroy_sock",
-		)
+	// Linux 6.5 routes splice pages through tcp_sendmsg instead of tcp_sendpage.
+	if kernelVersion >= 0x0006000500000000 {
+		disabled = append(disabled, "kprobe__tcp_sendpage", "kretprobe__tcp_sendpage")
 	}
 	return disabled
 }
@@ -631,16 +625,19 @@ func netflowMapMaxEntries() uint32 {
 }
 
 func netflowMapMaxEntriesOverride(maxEntries uint32) map[string]uint32 {
-	return map[string]uint32{
-		mapConnStats:       maxEntries,
-		mapConnTCPStats:    maxEntries,
-		mapConnTCPSegments: maxEntries,
-		mapPortBind:        maxEntries,
-		mapPortBindProc:    maxEntries,
-		mapUDPPortBind:     maxEntries,
-		mapSockFD:          maxEntries,
-		mapSockFDInverted:  maxEntries,
+	overrides := map[string]uint32{"bpfmap_flows": maxEntries, "bpfmap_flow_faults": maxEntries, "bpfmap_sockets": maxEntries, "bpfmap_udp_cork": maxEntries}
+	// Correlation storage and kretprobe instances share the same explicit limit.
+	for _, name := range []string{"tcp_send", "tcp_recv", "udp_send", "udp_recv", "tcp_page", "tcp_splice"} {
+		overrides["bpfmap_"+name] = netflowCallCapacity()
 	}
+	return overrides
+}
+func netflowCallCapacity() uint32 {
+	raw := strings.TrimSpace(os.Getenv("DK_EBPF_NETFLOW_CALL_CAPACITY"))
+	if n, err := strconv.ParseUint(raw, 10, 32); err == nil && n >= 128 && n <= 65536 {
+		return uint32(n)
+	}
+	return 4096
 }
 
 func newNetflowRuntimeWithDisabledPrograms(
@@ -650,104 +647,88 @@ func newNetflowRuntimeWithDisabledPrograms(
 	ipv6Disabled bool,
 	extraDisabledPrograms []string,
 ) (*bpfutil.Runtime, error) {
+	// Always replace optional legacy immediates, including on BTF-less kernels.
+	patches = append([]bpfutil.ConstantPatch(nil), patches...)
+	for _, name := range []string{"offset_sk_ack_backlog", "offset_sk_max_ack_backlog", "offset_sk_err", "offset_tcp_snd_una", "offset_tcp_snd_nxt", "offset_tcp_rcv_nxt", "offset_tcp_snd_wnd"} {
+		found := false
+		for _, patch := range patches {
+			if patch.Name == name {
+				found = true
+				break
+			}
+		}
+		if !found {
+			patches = append(patches, bpfutil.ConstantPatch{Name: name, Value: uint64(0)})
+		}
+	}
 	useLegacyConsts, kernelVersion, err := bpfutil.UseLegacyConstObjects()
 	if err != nil {
 		l.Warnf("detect kernel version for legacy eBPF constants failed: %v", err)
 	}
-	sockfdLookupSymbol := resolveSockfdLookupSymbol()
 	disabledPrograms := append(disabledNetflowPrograms(kernelVersion, useLegacyConsts, ipv6Disabled),
 		extraDisabledPrograms...)
 
-	// Some kretprobe type programs need to set maxactive， https://www.kernel.org/doc/Documentation/kprobes.txt.
-	probes := filterDisabledNetflowProbes([]*bpfutil.HookSpec{
-		{
-			ID: bpfutil.HookID{
-				Program: "kprobe__sockfd_lookup_light",
-			},
-			KernelSymbol:    sockfdLookupSymbol,
-			KProbeMaxActive: 128,
-		}, {
-			ID: bpfutil.HookID{
-				Program: "kretprobe__sockfd_lookup_light",
-			},
-			KernelSymbol:    sockfdLookupSymbol,
-			KProbeMaxActive: 128,
-		}, {
-			ID: bpfutil.HookID{
-				Program: "kprobe__do_sendfile",
-			},
-		}, {
-			ID: bpfutil.HookID{
-				Program: "kretprobe__do_sendfile",
-			},
-			KProbeMaxActive: 128,
-		}, {
-			ID: bpfutil.HookID{
-				Program: "kprobe__tcp_set_state",
-			},
-		}, {
-			ID: bpfutil.HookID{
-				Program: "kretprobe__inet_csk_accept",
-			},
-			KProbeMaxActive: 128,
-		}, {
-			ID: bpfutil.HookID{
-				Program: "kprobe__inet_csk_listen_stop",
-			},
-		}, {
-			ID: bpfutil.HookID{
-				Program: "kprobe__tcp_close",
-			},
-		}, {
-			ID: bpfutil.HookID{
-				Program: "kprobe__tcp_retransmit_skb",
-			},
-		}, {
-			ID: bpfutil.HookID{
-				Program: "kprobe__tcp_sendmsg",
-			},
-		}, {
-			ID: bpfutil.HookID{
-				Program: "kprobe__tcp_cleanup_buf",
-			},
-			KernelSymbol: "tcp_cleanup_rbuf",
-		}, {
-			ID: bpfutil.HookID{
-				Program: "kprobe__ip_make_skb",
-			},
-		}, {
-			ID: bpfutil.HookID{
-				Program: "kprobe__udp_recvmsg",
-			},
-		}, {
-			ID: bpfutil.HookID{
-				Program: "kretprobe__udp_recvmsg",
-			},
-			KProbeMaxActive: 128,
-		}, {
-			ID: bpfutil.HookID{
-				Program: "kprobe__inet_bind",
-			},
-		}, {
-			ID: bpfutil.HookID{
-				Program: "kretprobe__inet_bind",
-			},
-			KProbeMaxActive: 128,
-		}, {
-			ID: bpfutil.HookID{
-				Program: "kprobe__inet6_bind",
-			},
-		}, {
-			ID: bpfutil.HookID{
-				Program: "kretprobe__inet6_bind",
-			},
-			KProbeMaxActive: 128,
-		}, {
-			ID: bpfutil.HookID{
-				Program: "kprobe__udp_destroy_sock",
-			},
-		},
-	}, disabledPrograms)
+	disabledPrograms = append(disabledPrograms, lifecycleDisabledPrograms(socketTraceFormat)...)
+
+	var specs []*bpfutil.HookSpec
+	caps := bpfutil.DetectKprobeCapability()
+	maxActive := int(netflowCallCapacity())
+	if caps.TraceFSKprobeEvents == "" && caps.DebugFSKprobeEvents == "" {
+		// Nonzero maxactive forces the tracefs backend in cilium/ebpf.
+		maxActive = 0
+		l.Warn("kretprobe maxactive override unavailable; using PMU kernel default")
+	}
+	for _, name := range []string{
+		"tracepoint__sched_process_exit",
+		"tracepoint__tcp_set_state", "tracepoint__inet_sock_set_state", "tracepoint__tcp_destroy_sock",
+		"kprobe__tcp_connect",
+		"kprobe__tcp_v4_connect", "kretprobe__tcp_v4_connect",
+		"kprobe__tcp_v6_connect", "kretprobe__tcp_v6_connect",
+		"kprobe__tcp_v4_conn_request", "kretprobe__tcp_v4_syn_recv_sock",
+		"kprobe__tcp_v6_conn_request", "kretprobe__tcp_v6_syn_recv_sock",
+		"kprobe__tcp_set_state",
+		"kprobe__tcp_close",
+		"kprobe__tcp_v4_destroy_sock", "kprobe__sk_destruct",
+		"kprobe__tcp_retransmit_skb",
+		"kprobe__tcp_retransmit_timer",
+		"kprobe__tcp_send_probe0",
+		"kprobe__tcp_send_active_reset",
+		"kprobe__tcp_reset",
+		"kprobe__tcp_done",
+		"kprobe__tcp_sendmsg",
+		"kprobe__tcp_recvmsg",
+		"kprobe__tcp_sendpage",
+		"kprobe__tcp_splice_read",
+		"kprobe__ip_make_skb",
+		"kprobe__ip_append_data", "kprobe__ip6_append_data",
+		"kprobe__ip6_make_skb",
+		"kprobe__udp_sendmsg",
+		"kprobe__udpv6_sendmsg",
+		"kprobe__udp_recvmsg",
+		"kprobe__udpv6_recvmsg",
+		"kprobe__udp_destroy_sock",
+		"kprobe__udpv6_destroy_sock",
+		"kprobe__udp_v6_push_pending_frames",
+		"kprobe__ip6_flush_pending_frames",
+		"kretprobe__inet_csk_accept",
+		"kretprobe__tcp_sendmsg",
+		"kretprobe__tcp_recvmsg",
+		"kretprobe__tcp_sendpage",
+		"kretprobe__tcp_splice_read",
+		"kretprobe__udp_sendmsg",
+		"kretprobe__udpv6_sendmsg",
+		"kretprobe__udp_recvmsg",
+		"kretprobe__udpv6_recvmsg",
+		"kretprobe____skb_recv_udp",
+	} {
+		spec := &bpfutil.HookSpec{ID: bpfutil.HookID{Program: name}, TraceFSPrefix: netflowProbePrefix()}
+		if strings.HasPrefix(name, "kretprobe__") {
+			spec.KProbeMaxActive = maxActive
+		}
+		specs = append(specs, spec)
+	}
+	probes := filterDisabledNetflowProbes(specs, disabledPrograms)
+
 	probes, probeFailure := filterUnavailableKernelProbes(probes)
 	if probeFailure != nil {
 		return nil, fmt.Errorf("%w: %s (%s): %s",
@@ -775,7 +756,7 @@ func newNetflowRuntimeWithDisabledPrograms(
 					},
 					ErrorHandler: func(err error, stream *bpfutil.PerfStream, runtime *bpfutil.Runtime) {
 						exporter.IncPerfReadError("netflow", stream.Name)
-						l.Warnf("netflow perf stream stopped: %v", err)
+						l.Warnf("netflow perf notification error (map recovery remains active): %v", err)
 					},
 				},
 			},
@@ -844,6 +825,14 @@ func StartNetFlowRuntime(
 	closedEventHandler bpfutil.PerfHandler,
 	ipv6Disabled bool,
 ) (*bpfutil.Runtime, error) {
+	return startNetFlowRuntime(patches, ctMap, closedEventHandler, ipv6Disabled, nil)
+}
+
+func startNetFlowRuntime(
+	patches []bpfutil.ConstantPatch, ctMap map[string]*ebpf.Map,
+	closedEventHandler bpfutil.PerfHandler, ipv6Disabled bool,
+	beforeStart func(*bpfutil.Runtime) (func(), error),
+) (*bpfutil.Runtime, error) {
 	kprobeCaps := bpfutil.DetectKprobeCapability()
 	recordNetflowKprobeCapability(kprobeCaps)
 	if !kprobeCaps.HasAnyInterface() {
@@ -874,9 +863,24 @@ func StartNetFlowRuntime(
 			continue
 		}
 
+		var stopLifecycle func()
+		if beforeStart != nil {
+			stopLifecycle, err = beforeStart(runtime)
+			if err != nil {
+				if closeErr := runtime.Shutdown(); closeErr != nil {
+					l.Warn(closeErr)
+				}
+				return nil, err
+			}
+		}
 		if err := runtime.StartRuntime(); err != nil {
+			if stopLifecycle != nil {
+				stopLifecycle()
+			}
 			program, ok := failedNetflowAttachProgram(err)
-			_ = runtime.Shutdown()
+			if closeErr := runtime.Shutdown(); closeErr != nil {
+				l.Warn(closeErr)
+			}
 			if !ok {
 				return nil, err
 			}
@@ -893,6 +897,17 @@ func StartNetFlowRuntime(
 			continue
 		}
 
+		if enableUDP {
+			if err := primeUDPSKBLayout(runtime); err != nil {
+				if stopLifecycle != nil {
+					stopLifecycle()
+				}
+				if closeErr := runtime.Shutdown(); closeErr != nil {
+					l.Warn(closeErr)
+				}
+				return nil, fmt.Errorf("UDP tuple discovery: %w", err)
+			}
+		}
 		return runtime, nil
 	}
 
@@ -914,11 +929,6 @@ func recordNetflowKprobePathStatus(program, wantPath, foundPath string) {
 }
 
 func kernelFunctionSymbolForProgram(program string) string {
-	switch program {
-	case "kprobe__sockfd_lookup_light", "kretprobe__sockfd_lookup_light":
-		return resolveSockfdLookupSymbol()
-	}
-
 	symbol, _ := bpfutil.KernelProbeSymbol(bpfutil.HookSpec{
 		ID: bpfutil.HookID{
 			Program: program,
@@ -1191,7 +1201,7 @@ func AddK8sTags2Map(k8sNetInfo *cli.K8sInfo,
 		srcK8sFlag := false
 		dstK8sFlag := false
 		if t, ok := k8sNetInfo.IsServer(basekey.PID, basekey.Transport,
-			basekey.SAddr, int(basekey.SPort)); ok && t {
+			basekey.SAddr, int(basekey.SPort)); ok && t && mTags["direction"] != DirectionIncoming && mTags["direction"] != DirectionOutgoing {
 			mTags["direction"] = DirectionIncoming
 		}
 		if t, ok := k8sNetInfo.QueryPodInfo(
@@ -1303,7 +1313,12 @@ func ConnNotNeedToFilter(conn *ConnectionInfo, connStats *ConnFullStats) bool {
 
 	// Filter connections that have not changed in the previous cycle
 	if connStats.Stats.RecvBytes == 0 && connStats.Stats.SentBytes == 0 &&
-		connStats.TotalClosed == 0 && connStats.TotalEstablished == 0 {
+		connStats.Stats.RecvPackets == 0 && connStats.Stats.SentPackets == 0 &&
+		connStats.TotalClosed == 0 && connStats.TotalEstablished == 0 &&
+		connStats.TCPStats.ConnectAttempts == 0 && connStats.TCPStats.ConnectFailures == 0 &&
+		connStats.TCPStats.Retransmits == 0 && connStats.TCPStats.CloseWait == 0 &&
+		connStats.TCPStats.LastAck == 0 && connStats.TCPStats.TimeWait == 0 &&
+		(!ConnProtocolIsTCP(conn.Meta) || connStats.Extra == nil || *connStats.Extra == (networkSummary{})) {
 		return false
 	}
 
@@ -1332,6 +1347,10 @@ func IsEphemeralPort(port uint32) bool {
 }
 
 func NormalizeDirectionByPorts(direction string, sport, dport uint32) string {
+	if direction == DirectionIncoming || direction == DirectionOutgoing {
+		return direction
+	}
+
 	srcEphemeral := IsEphemeralPort(sport)
 	dstEphemeral := IsEphemeralPort(dport)
 
@@ -1382,3 +1401,5 @@ func IPPortFilterIn(conn *ConnectionInfo) bool {
 	}
 	return true
 }
+
+func netflowProbePrefix() string { return "dknf_" + strconv.Itoa(os.Getpid()) }

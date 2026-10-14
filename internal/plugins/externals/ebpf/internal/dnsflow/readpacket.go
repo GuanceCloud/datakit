@@ -6,12 +6,13 @@ package dnsflow
 import (
 	"fmt"
 	"net"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/afpacket"
 	"github.com/google/gopacket/layers"
-	"golang.org/x/net/bpf"
 )
 
 const dnsCaptureSocketBlocks = 8
@@ -25,6 +26,7 @@ type DNSParser struct {
 	udp        *layers.UDP
 	tcpSupport *tcpWithDNSSupport
 	dns        *layers.DNS
+	netns      string
 }
 
 func NewDNSParse() DNSParser {
@@ -49,6 +51,7 @@ func NewDNSParse() DNSParser {
 		&ipv4, &ipv6,
 		&udp, &tcpSupport,
 		&dns,
+		captureNetNS(),
 	}
 }
 
@@ -60,30 +63,10 @@ func NewTPacketDNS() (*afpacket.TPacket, error) {
 	if err != nil {
 		return nil, err
 	}
-	// 执行 sudo tcpdump tcp port 53 or udp port 53 -dd 生成socket匹配过滤指令序列(cBPF)
-	dnsFilterRawInst := []bpf.RawInstruction{
-		{Op: 0x28, Jt: 0, Jf: 0, K: 0x0000000c},
-		{Op: 0x15, Jt: 0, Jf: 7, K: 0x000086dd},
-		{Op: 0x30, Jt: 0, Jf: 0, K: 0x00000014},
-		{Op: 0x15, Jt: 1, Jf: 0, K: 0x00000006},
-		{Op: 0x15, Jt: 0, Jf: 16, K: 0x00000011},
-		{Op: 0x28, Jt: 0, Jf: 0, K: 0x00000036},
-		{Op: 0x15, Jt: 13, Jf: 0, K: 0x00000035},
-		{Op: 0x28, Jt: 0, Jf: 0, K: 0x00000038},
-		{Op: 0x15, Jt: 11, Jf: 12, K: 0x00000035},
-		{Op: 0x15, Jt: 0, Jf: 11, K: 0x00000800},
-		{Op: 0x30, Jt: 0, Jf: 0, K: 0x00000017},
-		{Op: 0x15, Jt: 1, Jf: 0, K: 0x00000006},
-		{Op: 0x15, Jt: 0, Jf: 8, K: 0x00000011},
-		{Op: 0x28, Jt: 0, Jf: 0, K: 0x00000014},
-		{Op: 0x45, Jt: 6, Jf: 0, K: 0x00001fff},
-		{Op: 0xb1, Jt: 0, Jf: 0, K: 0x0000000e},
-		{Op: 0x48, Jt: 0, Jf: 0, K: 0x0000000e},
-		{Op: 0x15, Jt: 2, Jf: 0, K: 0x00000035},
-		{Op: 0x48, Jt: 0, Jf: 0, K: 0x00000010},
-		{Op: 0x15, Jt: 0, Jf: 1, K: 0x00000035},
-		{Op: 0x6, Jt: 0, Jf: 0, K: 0x00040000},
-		{Op: 0x6, Jt: 0, Jf: 0, K: 0x00000000},
+	dnsFilterRawInst, err := dnsSocketFilter()
+	if err != nil {
+		h.Close()
+		return nil, err
 	}
 	err = h.SetBPF(dnsFilterRawInst)
 	if err != nil {
@@ -104,6 +87,10 @@ type DNSStats struct {
 }
 
 type DNSQAKey struct {
+	NetNS         string
+	Question      string
+	QuestionType  string
+	QuestionClass uint16
 	TransactionID uint16 // DNS transaction ID
 	IsUDP         bool   // UDP(true) TCP(false)
 	IsV4          bool   // IPv4(true) IPv6(false)
@@ -114,6 +101,8 @@ type DNSQAKey struct {
 }
 
 type DNSPacketInfo struct {
+	queuedBytes int64
+	LossEpoch   uint64
 	Key         DNSQAKey
 	QR          bool // query(false) response(true)
 	RCODE       uint8
@@ -127,6 +116,8 @@ type dnsAnswer struct {
 	recordType layers.DNSType
 	name       string
 	ip         string
+	ttl        uint32
+	cname      string
 }
 
 func ReadPacketInfoFromDNSParser(ts time.Time, dnsParser *DNSParser) (*DNSPacketInfo, error) {
@@ -137,6 +128,7 @@ func ReadPacketInfoFromDNSParser(ts time.Time, dnsParser *DNSParser) (*DNSPacket
 		return nil, fmt.Errorf("DnsParser: nil")
 	}
 
+	pinfo.Key.NetNS = dnsParser.netns
 	haveDNSLayer := false
 	for _, layer := range dnsParser.layers {
 		switch layer {
@@ -165,6 +157,7 @@ func ReadPacketInfoFromDNSParser(ts time.Time, dnsParser *DNSParser) (*DNSPacket
 				question := dnsParser.dns.Questions[0]
 				pinfo.QueryDomain = normalizeDNSDomain(string(question.Name))
 				pinfo.QueryType = question.Type.String()
+				pinfo.Key.QuestionClass = uint16(question.Class)
 			}
 			haveDNSLayer = true
 		case gopacket.LayerTypeDecodeFailure, gopacket.LayerTypeFragment,
@@ -181,6 +174,8 @@ func ReadPacketInfoFromDNSParser(ts time.Time, dnsParser *DNSParser) (*DNSPacket
 		pinfo.Key.ClientIP, pinfo.Key.ServerIP = pinfo.Key.ServerIP, pinfo.Key.ClientIP
 	}
 
+	pinfo.Key.Question = pinfo.QueryDomain
+	pinfo.Key.QuestionType = pinfo.QueryType
 	return &pinfo, nil
 }
 
@@ -194,6 +189,9 @@ func snapshotDNSAnswers(answers []layers.DNSResourceRecord) []dnsAnswer {
 
 	snapshot := make([]dnsAnswer, 0, len(answers))
 	for i := range answers {
+		if answers[i].Class != layers.DNSClassIN {
+			continue
+		}
 		switch answers[i].Type { //nolint:exhaustive
 		case layers.DNSTypeA, layers.DNSTypeAAAA, layers.DNSTypeCNAME:
 		default:
@@ -202,6 +200,8 @@ func snapshotDNSAnswers(answers []layers.DNSResourceRecord) []dnsAnswer {
 		answer := dnsAnswer{
 			recordType: answers[i].Type,
 			name:       string(answers[i].Name),
+			ttl:        answers[i].TTL,
+			cname:      normalizeDNSDomain(string(answers[i].CNAME)),
 		}
 		if answers[i].IP != nil {
 			answer.ip = answers[i].IP.String()
@@ -224,4 +224,12 @@ func conv2arr(ip net.IP) [4]uint32 {
 		}
 	}
 	return ipArr
+}
+
+func captureNetNS() string {
+	v, err := os.Readlink("/proc/self/ns/net")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(v, "net:["), "]")
 }

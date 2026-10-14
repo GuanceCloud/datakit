@@ -1,0 +1,27 @@
+eBPF 资源重构验收记录（2026-10-13）
+
+基线 cfac15f689f3265fa077ff67646b7f3fafb4bab2；分支 3222-feat-ebpf-i686。
+原生测试在独立 QEMU/KVM guest，no-BTF；不挂载客户业务，不代表客户节点或 24 小时验收。
+
+native-amd64-tuple-safe-final：PASS
+{"kernel": "6.1.0-53-amd64", "bpf": {"objects": 16, "programs": 283}, "soak": {"seconds": 120, "concurrency": 64, "connections": 7360, "bytes_per_direction": 46860288, "dnat": true}, "monitor": [{"perf_lost_total": 0, "perf_read_errors": 0, "sender_errors": 0, "tpacket_drops": 0, "rss_bytes": 182620160, "heap_alloc_bytes": 58379384, "flow_admission_failures": 0, "closed_event_queue": 0, "tcp_stats_entries": 261}, {"perf_lost_total": 0, "perf_read_errors": 0, "sender_errors": 0, "tpacket_drops": 0, "rss_bytes": 190177280, "heap_alloc_bytes": 65261192, "flow_admission_failures": 0, "closed_event_queue": 0, "tcp_stats_entries": 266}, {"perf_lost_total": 0, "perf_read_errors": 0, "sender_errors": 0, "tpacket_drops": 0, "rss_bytes": 193429504, "heap_alloc_bytes": 65315688, "flow_admission_failures": 0, "closed_event_queue": 0, "tcp_stats_entries": 2}, {"perf_lost_total": 0, "perf_read_errors": 0, "sender_errors": 0, "tpacket_drops": 0, "rss_bytes": 189104128, "heap_alloc_bytes": 62816936, "flow_admission_failures": 0, "closed_event_queue": 0, "tcp_stats_entries": 2}], "l7_zero_copy": {"fixed_body_sides": 6, "full_header_sides": 4, "chunked_sides": 4, "mapped_sides": 2, "shutdown_sides": 2, "go_http_requests_per_family": 1000}, "concurrent_l7": {"writers": 4, "requests": 128, "sides": 256}, "l7": {"openssl_modes": 4, "tls_sides": 8, "pipeline_sides": 8, "request_bytes": 4063, "response_bytes": 40}, "acceleration": "kvm"}
+
+native-386-61-tuple-safe-final：PASS
+{"kernel": "6.1.0-53-686", "bpf": {"objects": 16, "programs": 283}, "soak": null, "monitor": [{"perf_lost_total": 0, "perf_read_errors": 0, "sender_errors": 0, "tpacket_drops": 0, "rss_bytes": 108023808, "heap_alloc_bytes": 28059600, "flow_admission_failures": 0, "closed_event_queue": 0, "tcp_stats_entries": 5}, {"perf_lost_total": 0, "perf_read_errors": 0, "sender_errors": 0, "tpacket_drops": 0, "rss_bytes": 103247872, "heap_alloc_bytes": 30851616, "flow_admission_failures": 0, "closed_event_queue": 0, "tcp_stats_entries": 10}], "l7_zero_copy": {"fixed_body_sides": 6, "full_header_sides": 4, "chunked_sides": 4, "mapped_sides": 2, "shutdown_sides": 2, "go_http_requests_per_family": 1000}, "concurrent_l7": {"writers": 4, "requests": 128, "sides": 256}, "l7": {"openssl_modes": 4, "tls_sides": 8, "pipeline_sides": 12, "request_bytes": 4063, "response_bytes": 40}, "acceleration": "kvm"}
+
+native-386-415-tuple-safe-final：PASS
+{"kernel": "4.15.0-213-generic", "bpf": {"objects": 11, "programs": 152}, "soak": null, "monitor": [{"perf_lost_total": 0, "perf_read_errors": 0, "sender_errors": 0, "tpacket_drops": 0, "rss_bytes": 120979456, "heap_alloc_bytes": 26202288, "flow_admission_failures": 0, "closed_event_queue": 0, "tcp_stats_entries": 5}, {"perf_lost_total": 0, "perf_read_errors": 0, "sender_errors": 0, "tpacket_drops": 0, "rss_bytes": 107151360, "heap_alloc_bytes": 29003920, "flow_admission_failures": 0, "closed_event_queue": 0, "tcp_stats_entries": 10}], "l7_zero_copy": {"fixed_body_sides": 6, "full_header_sides": 4, "chunked_sides": 4, "mapped_sides": 2, "shutdown_sides": 2, "go_http_requests_per_family": 1000}, "concurrent_l7": {"writers": 4, "requests": 128, "sides": 256}, "l7": {"openssl_modes": 4, "tls_sides": 8, "pipeline_sides": 12, "request_bytes": 4063, "response_bytes": 40}, "acceleration": "kvm"}
+
+共同覆盖：IPv4/IPv6 TCP/UDP 完整计数与收发字节、连接拒绝/超时、重传、网络异常诊断、1000 DNAT 目标、跨 namespace/veth 与 UDP 快速复用、已有连接、OpenSSL 4 种模式、共享连接并发写、pipeline、sendfile/splice 大 body/完整头/chunked/mapped 地址及关闭尾部排空。
+
+采集质量说明：最终指定 HTTP/TLS 样本的完整请求数通过。内部 failure counter 并非全部为 0：amd64 user_read=9、uncaptured_protocol_start=4、payload capacity=1；i386 旧核 sk_destruct probe miss=2，native lifecycle/tuple 防护仍使目标计数与角色通过。不能把这些 failure counter 统称为业务丢包，也不能宣称所有协议/所有钩子永不丢失。
+
+修复过程中记录的失败验收场景：不支持协议片段积压、短时异步队列溢出、NAT 发布版本窗口、同窗口 metadata 改变后的统计归属、cached socket tuple 串用、用户 payload 读取失败被过早当作事件缺口。没有通过放松字节/连接/请求总量期望值来掩盖失败。验收按方向、协议和目标端点选择业务；另一次 18082 异常服务端 tuple 已追到需要 cached/live tuple 校验，不能简单解释成随机端口碰撞。
+
+Go：amd64/i386 全量测试通过；涉及模块 race 通过；lint 0 issues；copyright 与禁用函数扫描通过。arm64 为 BPF 与 Go 构建验证，没有原生 arm64 验收。
+
+原始命令、result.json、serial.log 及单机基准原位于 /home/vico/ebpf-refactor-validation/issue-3262/implementation，临时目录已于 2026-10-13 在磁盘清理中删除。本文件保留最终数值与验收范围，源码、摘要及提交备份位于独立磁盘；不能将已清理的原始日志描述为仍可查阅。
+阶段 4 的共享抓包/统一全局预算/24h 客户灰度仍是实施计划，不是本次已验证能力。
+
+重复稳定性：native-386-415-tuple-safe-final、native-386-415-tuple-safe-2、native-386-415-tuple-safe-3 连续三轮原生正式构建全部通过，1000 DNAT、角色与 HTTP/TLS 计数均通过。
+源码提交：f6cff0f474335ca519389f39dab5a76d94daad52。

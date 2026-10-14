@@ -119,3 +119,50 @@ func TestTraceMetricDurationUnit(t *testing.T) {
 		}
 	}
 }
+
+func TestTraceMetricHTTPClassification(t *testing.T) {
+	tests := []struct {
+		name     string
+		meta     map[string]string
+		wantHTTP bool
+	}{
+		{name: "non HTTP", meta: map[string]string{"env": "test"}},
+		{name: "HTTP dotted status", meta: map[string]string{"env": "test", "http.status_code": "200"}, wantHTTP: true},
+		{name: "HTTP underscored status", meta: map[string]string{"env": "test", "http_status_code": "200"}, wantHTTP: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			oldReg, oldHits, oldHitsByStatus := reg, traceHits, TraceHitsByHTTPStatus
+			oldLatency, oldErrors, oldErrorsByStatus, oldApdex := traceLatency, traceErrors, traceErrorsByHTTPStatus, traceApdex
+			t.Cleanup(func() {
+				reg, traceHits, TraceHitsByHTTPStatus = oldReg, oldHits, oldHitsByStatus
+				traceLatency, traceErrors, traceErrorsByHTTPStatus, traceApdex = oldLatency, oldErrors, oldErrorsByStatus, oldApdex
+			})
+
+			reg = prometheus.NewRegistry()
+			metricLabels := []string{itrace.TagService, itrace.TagEnv}
+			initP8SMetrics(metricLabels)
+			traceMetric(DDTrace{{Service: "svc", Resource: "resource", Meta: tc.meta}}, metricLabels, nil)
+
+			families, err := reg.Gather()
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := make(map[string]bool, len(families))
+			for _, family := range families {
+				found[family.GetName()] = len(family.Metric) > 0
+			}
+			for _, name := range []string{"hits", "latency"} {
+				if !found[name] {
+					t.Errorf("missing general metric %q", name)
+				}
+			}
+			for _, name := range []string{"hits_by_http_status", "apdex"} {
+				if found[name] != tc.wantHTTP {
+					t.Errorf("metric %q present = %v, want %v", name, found[name], tc.wantHTTP)
+				}
+			}
+		})
+	}
+}

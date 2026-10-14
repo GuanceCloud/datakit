@@ -59,6 +59,7 @@ func (m *SNMPObject) Info() *inputs.MeasurementInfo {
 			"cpus":           &inputs.FieldInfo{DataType: inputs.String, Type: inputs.String, Unit: inputs.NoUnit, Desc: "Device CPUs (JSON format)."},
 			"links":          &inputs.FieldInfo{DataType: inputs.String, Type: inputs.String, Unit: inputs.NoUnit, Desc: "LLDP/CDP topology links (JSON array)."},
 			"all":            &inputs.FieldInfo{DataType: inputs.String, Type: inputs.String, Unit: inputs.NoUnit, Desc: "Device all data (JSON format). (Deprecated)"},
+			"ping_reachable": &inputs.FieldInfo{DataType: inputs.Float, Type: inputs.Gauge, Unit: inputs.NoUnit, Desc: "Latest ICMP reachability: 1 if any reply was received, otherwise 0. Omitted when Ping is disabled or no probe has completed."},
 		},
 		Tags: map[string]interface{}{
 			"device_type":      inputs.NewTagInfo("Device type (e.g. router, switch, pdu)."),
@@ -102,6 +103,9 @@ func (m *SNMPMetric) Info() *inputs.MeasurementInfo {
 		DescZh: "SNMP 设备指标数据。",
 		Cat:    point.Metric,
 		Fields: map[string]interface{}{
+			"ping_reachable":                    &inputs.FieldInfo{DataType: inputs.Float, Type: inputs.Gauge, Unit: inputs.NoUnit, Desc: "1 if any ICMP reply was received, otherwise 0."},
+			"ping_avg_rtt":                      &inputs.FieldInfo{DataType: inputs.Float, Type: inputs.Gauge, Unit: inputs.DurationMS, Desc: "Average ICMP round-trip time in milliseconds; omitted when no replies are received."},
+			"ping_packet_loss":                  &inputs.FieldInfo{DataType: inputs.Float, Type: inputs.Gauge, Unit: inputs.Percent, Desc: "ICMP packet loss percentage (0-100); omitted on probe execution errors."},
 			"ifNumber":                          &inputs.FieldInfo{DataType: inputs.Float, Type: inputs.Gauge, Unit: inputs.NCount, Desc: "Number of interface."},
 			"sysUpTimeInstance":                 &inputs.FieldInfo{DataType: inputs.Float, Type: inputs.Gauge, Unit: inputs.NCount, Desc: "The time (in hundredths of a second) since the network management portion of the system was last re-initialized."},
 			"tcpActiveOpens":                    &inputs.FieldInfo{DataType: inputs.Float, Type: inputs.Count, Unit: inputs.NCount, Desc: "The number of times that TCP connections have made a direct transition to the SYN-SENT state from the CLOSED state."},
@@ -202,6 +206,8 @@ func (m *SNMPMetric) Info() *inputs.MeasurementInfo {
 			"itemUsed":      &inputs.FieldInfo{DataType: inputs.Float, Type: inputs.Gauge, Unit: inputs.UnknownType, Desc: "Item being used."},
 			"itemFree":      &inputs.FieldInfo{DataType: inputs.Float, Type: inputs.Gauge, Unit: inputs.Percent, Desc: "(Shown as percent) Item not being used."},
 			"itemAvailable": &inputs.FieldInfo{DataType: inputs.Float, Type: inputs.Gauge, Unit: inputs.UnknownType, Desc: "Item available."},
+
+			"device_reachable": &inputs.FieldInfo{DataType: inputs.Float, Type: inputs.Gauge, Unit: inputs.NoUnit, Desc: "1 if the SNMP GETNEXT probe succeeds, otherwise 0. Independent of ICMP Ping and subsequent metric collection errors."},
 		},
 		Tags: map[string]interface{}{
 			"device_vendor":      inputs.NewTagInfo("Device vendor."),

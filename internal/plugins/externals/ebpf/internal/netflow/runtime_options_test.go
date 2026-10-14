@@ -17,10 +17,10 @@ func TestDisabledNetflowProgramsDisableUDPWhenNotEnabled(t *testing.T) {
 		"kprobe__ip6_make_skb":     {},
 		"kprobe__udp_recvmsg":      {},
 		"kretprobe__udp_recvmsg":   {},
-		"kprobe__inet_bind":        {},
-		"kretprobe__inet_bind":     {},
-		"kprobe__inet6_bind":       {},
-		"kretprobe__inet6_bind":    {},
+		"kprobe__udp_sendmsg":      {},
+		"kretprobe__udp_sendmsg":   {},
+		"kprobe__udpv6_sendmsg":    {},
+		"kretprobe__udpv6_sendmsg": {},
 		"kprobe__udp_destroy_sock": {},
 	}
 	got := make(map[string]struct{}, len(disabled))
@@ -46,13 +46,10 @@ func TestDisabledNetflowProgramsKeepsUDPWhenEnabled(t *testing.T) {
 	}
 }
 
-func TestTCPBindPortProbesAreOptional(t *testing.T) {
-	for _, program := range []string{
-		"kretprobe__inet_csk_accept",
-		"kprobe__inet_csk_listen_stop",
-	} {
-		if isCriticalNetflowProgram(program) {
-			t.Fatalf("expected TCP bindport probe %s to be optional", program)
+func TestCoreTCPProbesAreRequired(t *testing.T) {
+	for _, name := range []string{"tracepoint__tcp_set_state", "tracepoint__inet_sock_set_state", "tracepoint__tcp_destroy_sock", "kretprobe__inet_csk_accept", "kprobe__tcp_set_state", "kprobe__tcp_sendmsg", "kretprobe__tcp_sendmsg", "kprobe__tcp_recvmsg", "kretprobe__tcp_recvmsg", "kprobe__tcp_v4_destroy_sock"} {
+		if !isCriticalNetflowProgram(name) {
+			t.Fatalf("required probe %s is optional", name)
 		}
 	}
 }
@@ -83,40 +80,10 @@ func TestNetflowMapMaxEntriesOverrideIncludesSockfdMaps(t *testing.T) {
 	const maxEntries = uint32(2048)
 	got := netflowMapMaxEntriesOverride(maxEntries)
 
-	for _, name := range []string{
-		mapConnStats,
-		mapConnTCPStats,
-		mapConnTCPSegments,
-		mapPortBind,
-		mapPortBindProc,
-		mapUDPPortBind,
-		mapSockFD,
-		mapSockFDInverted,
-	} {
+	for _, name := range []string{"bpfmap_flows", "bpfmap_sockets"} {
 		if got[name] != maxEntries {
 			t.Fatalf("map %s max entries = %d, want %d", name, got[name], maxEntries)
 		}
-	}
-}
-
-func TestResolveSockfdLookupSymbolFromKallsyms(t *testing.T) {
-	text := "" +
-		"0000000000000000 t sockfd_lookup\t[vmlinux]\n" +
-		"0000000000000000 t sockfd_lookup_light\t[vmlinux]\n"
-	if got := resolveSockfdLookupSymbolFromKallsyms(text); got != "sockfd_lookup_light" {
-		t.Fatalf("symbol = %q, want sockfd_lookup_light", got)
-	}
-
-	text = "" +
-		"0000000000000000 t sockfd_lookup_light.cold\t[vmlinux]\n" +
-		"0000000000000000 t __pfx_sockfd_lookup_light\t[vmlinux]\n" +
-		"0000000000000000 t sockfd_lookup\t[vmlinux]\n"
-	if got := resolveSockfdLookupSymbolFromKallsyms(text); got != "sockfd_lookup" {
-		t.Fatalf("symbol = %q, want sockfd_lookup", got)
-	}
-
-	if got := resolveSockfdLookupSymbolFromKallsyms(""); got != "sockfd_lookup_light" {
-		t.Fatalf("fallback symbol = %q, want sockfd_lookup_light", got)
 	}
 }
 
@@ -124,7 +91,27 @@ func TestKernelFunctionSymbolForProgram(t *testing.T) {
 	if got := kernelFunctionSymbolForProgram("kprobe__tcp_close"); got != "tcp_close" {
 		t.Fatalf("tcp_close symbol = %q, want tcp_close", got)
 	}
-	if got := kernelFunctionSymbolForProgram("kprobe__sockfd_lookup_light"); got == "" {
-		t.Fatal("expected sockfd lookup symbol to be resolved")
+	if got := kernelFunctionSymbolForProgram("kretprobe____skb_recv_udp"); got == "" {
+		t.Fatal("expected UDP skb symbol to be resolved")
+	}
+}
+
+func TestIPv6DisableIndependentOfUDP(t *testing.T) {
+	old := enableUDP
+	defer func() { enableUDP = old }()
+	for _, udp := range []bool{false, true} {
+		enableUDP = udp
+		disabled := disabledNetflowPrograms(0x0006000100000000, false, true)
+		for _, name := range []string{"kprobe__tcp_v6_connect", "kprobe__udpv6_sendmsg", "kprobe__udpv6_destroy_sock", "kprobe__udp_v6_push_pending_frames"} {
+			found := false
+			for _, v := range disabled {
+				if v == name {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("UDP=%v leaves disabled IPv6 hook %s active", udp, name)
+			}
+		}
 	}
 }

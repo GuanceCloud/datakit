@@ -82,8 +82,14 @@ type FlagSampling struct {
 }
 
 type FlagNet struct {
-	L7NetEnabled  []string `toml:"l7net_enabled"`
-	L7NetDisabled []string `toml:"l7net_disabled"`
+	EnableUDP                    bool     `toml:"enable_udp"`
+	DiagnosticsDisabled          bool     `toml:"diagnostics_disabled"`
+	DiagnosticFullMetrics        bool     `toml:"diagnostic_full_metrics"`
+	DiagnosticMaxGroups          int      `toml:"diagnostic_max_groups"`
+	DiagnosticLogBytesPerMinute  int      `toml:"diagnostic_log_bytes_per_minute"`
+	DiagnosticLogPointsPerMinute int      `toml:"diagnostic_log_points_per_minute"`
+	L7NetEnabled                 []string `toml:"l7net_enabled"`
+	L7NetDisabled                []string `toml:"l7net_disabled"`
 
 	EphemeralPort int32 `toml:"ephemeral_port"`
 	IPv6Disabled  bool  `toml:"ipv6_diabled"`
@@ -172,6 +178,28 @@ func readEnv(flag *Flag) {
 			flag.K8sInfo.WorkloadLabels = s
 		case EnvWorkloadLabelPrefix:
 			flag.K8sInfo.WorkloadLabelPrefix = v
+		case "NETWORK_DIAGNOSTICS":
+			if on, err := strconv.ParseBool(v); err == nil {
+				flag.EBPFNet.DiagnosticsDisabled = !on
+			}
+		case "NETWORK_DIAGNOSTICS_FULL_METRICS":
+			if on, err := strconv.ParseBool(v); err == nil {
+				flag.EBPFNet.DiagnosticFullMetrics = on
+			}
+		case "NETWORK_DIAGNOSTICS_MAX_GROUPS":
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				flag.EBPFNet.DiagnosticMaxGroups = n
+			}
+		case "NETWORK_DIAGNOSTICS_LOG_BYTES_PER_MINUTE":
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				flag.EBPFNet.DiagnosticLogBytesPerMinute = n
+			}
+		case "NETWORK_DIAGNOSTICS_LOG_POINTS_PER_MINUTE":
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				flag.EBPFNet.DiagnosticLogPointsPerMinute = n
+			}
+		case "NETFLOW_UDP":
+			flag.EBPFNet.EnableUDP = parseBool(v)
 		case EnvNetlogNetFilter:
 			flag.BPFNetLog.NetFilter = v
 		case EnvNetlogL7LogHeaders:

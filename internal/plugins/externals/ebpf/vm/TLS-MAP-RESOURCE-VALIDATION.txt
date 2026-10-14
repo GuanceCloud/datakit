@@ -1,0 +1,38 @@
+关闭TLS时的内核map分配复查（2026-10-14）
+分支3222-feat-ebpf-i686。既有DataKit字段类型/单位/分类不变；没有C/BPF ABI改动。
+
+问题和实现
+即使OpenSSL采集关闭，apiflow仍预分配五个TLS参数/关联map的完整容量。
+Generic syscall helper仍引用这些map，但只有OpenSSL uprobe会创建TLS read/bio/set-fd
+参数；未启用时没有生产者。现在保留可加载、容量1的空map，不删除仍被引用的map。
+普通HTTP连接、syscall、sendfile、I/O顺序和protocol-filter容量保持原配置。
+开启TLS使用既有容量；补充set-fd参数map的容量配置，遵循同一argument limit。
+不是BPF对象或未附加program裁剪，也不是全局RSS硬上限。
+
+实际原生内核的五map fdinfo memlock计费，各三轮
+amd64 Linux6.1：8126464B ->20480B。
+i386 Linux4.15 legacy对象：13914112B ->20480B。
+该值是内核map计费，不是RSS；不同内核/架构的allocator成本不同。
+
+验证
+final10：amd64/386全量internal/pkg单元，l7flow/dnsflow race，l7flow lint0issues，
+amd64/386/arm64主程序构建通过。
+原生allocator测试核对实际MaxEntries、tracker开关和fdinfo，没有挂载host探针。
+新增--l7-no-tls只用于VM测试：验证HTTP/zerocopy/vector/sharedsocket，明确要求TLS
+plaintext为0；不把关闭的TLS能力当成成功解密。普通TLS场景仍要求四模式/八侧。
+修正就绪命令inner fstring；此前两个测试因字面量条件等待失败，保留失败记录。
+旧i386 rootfs首次写错base-root路径，未启动VM，改用既有overlay。
+
+最终NoTLS fullmain/noBTF回归均通过
+- amd64 Linux6.1、2CPU/1GiB、全网络故障、NATidentity/followup、L7、60秒32并发
+  DNAT：1856连接、每方向11769088B；IPv4/IPv6各100HTTP请求client/server、8侧
+  vector/message pipeline、各类zerocopy、128共享socket请求/256侧；TLS侧数0。
+- i386 Linux4.15、2CPU/1GiB、L7、60秒32并发：1824连接、每方向11506688B；
+  同类HTTP/zerocopy/128共享socket场景、12侧含socketcall pipeline；TLS侧数0。
+- 这轮不把i3864.15写成NAT已验证；NAT实际验证在带模块的6.1。
+
+证据
+/home/vico/labs/dk-ebpf-acceptance-20261013/logs/tls-map-capacity-native-*.txt
+logs/collector-final10-*；guests/collector-final10-no-tls-amd64-r2/result.json；
+guests/collector-final10-no-tls-386-r3/result.json。
+一小时核心测试冻结为final6，未包含后续DNS及TLS分配修改；仍待终局，不能混写版本。

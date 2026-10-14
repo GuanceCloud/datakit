@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,9 @@ import (
 
 func TestOffsetDumpAndLoad(t *testing.T) {
 	offsetExpected := OffsetGuessC{
+		offset_inet_cork_fl:      44,
+		offset_tcp_segs_in:       1056,
+		offset_tcp_segs_out:      1080,
 		offset_sk_num:            _Ctype_ulonglong(1),
 		offset_inet_sport:        _Ctype_ulonglong(12),
 		offset_sk_family:         _Ctype_ulonglong(123),
@@ -117,6 +121,10 @@ func TestLoadOffsetSupportsLegacyFlatSchema(t *testing.T) {
 	}
 
 	offsetActual, err := loadOffset(string(str))
+	if runtime.GOARCH == "386" {
+		assert.Error(t, err)
+		return
+	}
 	if err != nil {
 		t.Fatalf("loadOffset legacy: %v", err)
 	}
@@ -179,6 +187,8 @@ func TestKernelGuessOptionalReady(t *testing.T) {
 		inetSportOk:   MINSUCCESS + 1,
 		tcpSkSrttUsOk: MINSUCCESS + 1,
 		tcpSkMdevUsOk: MINSUCCESS + 1,
+		tcpSegsInOK:   MINSUCCESS + 1,
+		tcpSegsOutOK:  MINSUCCESS + 1,
 		socketSkOK:    MINSUCCESS + 1,
 	}
 
@@ -320,4 +330,48 @@ func TestLoadOffsetRejectsKernelMismatch(t *testing.T) {
 	if _, err := loadOffset(str); err == nil || !strings.Contains(err.Error(), "offset cache kernel mismatch") {
 		t.Fatalf("expected kernel mismatch rejection, got %v", err)
 	}
+}
+
+func TestOffsetCacheRejectsDifferentArchitectureOrKernelRelease(t *testing.T) {
+	encoded, err := dumpOffset(OffsetGuessC{offset_tcp_segs_in: 1200, offset_tcp_segs_out: 1204})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cache OffsetCache
+	if err := json.Unmarshal([]byte(encoded), &cache); err != nil {
+		t.Fatal(err)
+	}
+	for _, mutate := range []func(*OffsetCache){
+		func(c *OffsetCache) { c.Meta.Arch = "wrong-architecture" },
+		func(c *OffsetCache) { c.Meta.KernelRelease = "different-build-of-the-same-version" },
+	} {
+		candidate := cache
+		mutate(&candidate)
+		data, err := json.Marshal(candidate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = loadOffset(string(data))
+		assert.Error(t, err)
+	}
+	actual, err := loadOffset(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assert.Equal(t, uint64(1200), actual.offset_tcp_segs_in)
+	assert.Equal(t, uint64(1204), actual.offset_tcp_segs_out)
+}
+
+func TestNamespaceCandidateUsesNativePointerStride(t *testing.T) {
+	status := &OffsetGuessC{err: ERR_G_SK_NET, offset_sk_net: 8, offset_ns_common_inum: 12}
+	check := &OffsetCheck{sknetOk: 4, netnsInumOk: 4}
+	assert.False(t, tryGuess(status, check, &Conninfo{}, GUESS_NS_COMMON_INUM))
+	stride := uint64(8)
+	if runtime.GOARCH == "386" {
+		stride = 4
+	}
+	assert.Equal(t, uint64(8)+stride, status.offset_sk_net)
+	assert.Zero(t, status.offset_ns_common_inum)
+	assert.Zero(t, check.sknetOk)
+	assert.Zero(t, check.netnsInumOk)
 }

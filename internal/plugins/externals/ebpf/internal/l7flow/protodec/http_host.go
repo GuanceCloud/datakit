@@ -4,61 +4,11 @@
 package protodec
 
 import (
-	"bytes"
 	"net"
 	"net/netip"
 	"strconv"
 	"strings"
 )
-
-func extractHTTPRequestHost(payload []byte, headers map[string]string) string {
-	if host := findAbsoluteFormHost(payload); host != "" {
-		return host
-	}
-	if headers == nil {
-		return ""
-	}
-	return normalizeHTTPHost(headers["Host"])
-}
-
-func findAbsoluteFormHost(payload []byte) string {
-	idx := bytes.Index(payload, []byte("\r\n"))
-	line := payload
-	if idx >= 0 {
-		if idx == 0 {
-			return ""
-		}
-		line = payload[:idx]
-	}
-
-	firstSpace := bytes.IndexByte(line, ' ')
-	if firstSpace <= 0 || firstSpace+1 >= len(line) {
-		return ""
-	}
-
-	target := string(line[firstSpace+1:])
-	if secondSpace := strings.IndexByte(target, ' '); secondSpace >= 0 {
-		target = target[:secondSpace]
-	}
-
-	if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
-		return ""
-	}
-
-	target = strings.TrimPrefix(strings.TrimPrefix(target, "http://"), "https://")
-	pathOff := strings.IndexByte(target, '/')
-	queryOff := strings.IndexByte(target, '?')
-	switch {
-	case pathOff >= 0 && (queryOff < 0 || pathOff < queryOff):
-		target = target[:pathOff]
-	case queryOff >= 0:
-		target = target[:queryOff]
-	default:
-		return ""
-	}
-
-	return normalizeHTTPHost(target)
-}
 
 func normalizeHTTPHost(host string) string {
 	host = strings.TrimSpace(strings.ToLower(host))
@@ -99,7 +49,8 @@ func normalizeHTTPHost(host string) string {
 		return ""
 	}
 
-	return host
+	// Normalization can retain a slice of a much larger raw header or URL.
+	return strings.Clone(host)
 }
 
 func isValidHTTPHostName(host string) bool {

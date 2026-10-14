@@ -33,6 +33,14 @@ func (c *Config) setupKubernetesNodeLabelHostTags() {
 }
 
 func getKubernetesNodeLabels(ctx context.Context, nodeName string) (map[string]string, error) {
+	getLabels, err := newKubernetesNodeLabelGetter()
+	if err != nil {
+		return nil, err
+	}
+	return getLabels(ctx, nodeName)
+}
+
+func newKubernetesNodeLabelGetter() (kubernetesNodeLabelGetter, error) {
 	restConfig, err := rest.InClusterConfig()
 	if err != nil {
 		return nil, fmt.Errorf("load in-cluster configuration: %w", err)
@@ -43,11 +51,13 @@ func getKubernetesNodeLabels(ctx context.Context, nodeName string) (map[string]s
 		return nil, fmt.Errorf("create Kubernetes core client: %w", err)
 	}
 
-	node, err := client.Nodes().Get(ctx, nodeName, metav1.GetOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("get node %q: %w", nodeName, err)
-	}
-	return node.Labels, nil
+	return func(ctx context.Context, nodeName string) (map[string]string, error) {
+		node, err := client.Nodes().Get(ctx, nodeName, metav1.GetOptions{})
+		if err != nil {
+			return nil, fmt.Errorf("get node %q: %w", nodeName, err)
+		}
+		return node.Labels, nil
+	}, nil
 }
 
 func (c *Config) resolveKubernetesNodeLabelHostTags(ctx context.Context, getLabels kubernetesNodeLabelGetter) {

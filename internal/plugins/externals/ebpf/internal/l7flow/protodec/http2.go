@@ -9,14 +9,16 @@ import (
 	"strings"
 
 	"github.com/GuanceCloud/cliutils/point"
+	"golang.org/x/net/http2"
+
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/l4log"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/l7flow/comm"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/tracing"
-	"golang.org/x/net/http2"
 )
 
 type h2Info struct {
+	isGRPC   bool
 	streamid uint32
 
 	meta ProtoMeta
@@ -27,8 +29,8 @@ type h2Info struct {
 
 	statusCode int
 
-	reqBytes  int
-	respBytes int
+	reqBytes  int64
+	respBytes int64
 
 	ktime [4]uint64
 	dur   [2]uint64
@@ -41,13 +43,16 @@ type h2Info struct {
 }
 
 type h2DecPipe struct {
-	direction  comm.Direcion
-	elems      []*h2Info
-	dec        *l4log.HTTP2Decoder
-	proto      L7Protocol
-	isGRPC     bool
-	connClosed bool
-	limit      int
+	memory        decoderMemory
+	direction     comm.Direcion
+	elems         []*h2Info
+	index         map[uint32]*h2Info
+	indexPeak     int
+	dec           *l4log.HTTP2Decoder
+	proto         L7Protocol
+	connClosed    bool
+	aggregateOnly bool
+	limit         int
 }
 
 const (
@@ -64,10 +69,14 @@ func H2ProtoDetect(data []byte, actSize int) (L7Protocol, ProtoDecPipe, bool) {
 }
 
 func (dec *h2DecPipe) GetElem(streamid uint32) *h2Info {
-	for _, v := range dec.elems {
-		if v.streamid == streamid {
-			return v
+	if dec.index == nil {
+		dec.index = make(map[uint32]*h2Info, len(dec.elems))
+		for _, elem := range dec.elems {
+			dec.index[elem.streamid] = elem
 		}
+	}
+	if elem := dec.index[streamid]; elem != nil {
+		return elem
 	}
 	limit := dec.streamLimit()
 	if len(dec.elems) >= limit {
@@ -79,6 +88,9 @@ func (dec *h2DecPipe) GetElem(streamid uint32) *h2Info {
 	}
 
 	dec.elems = append(dec.elems, elem)
+	dec.index[streamid] = elem
+	dec.indexPeak = max(dec.indexPeak, len(dec.index))
+	dec.memory.pending += h2InfoBytes(elem)
 	return elem
 }
 
@@ -91,7 +103,12 @@ func (dec *h2DecPipe) Decode(txRx comm.NICDirection, data *comm.NetwrkData,
 
 	frames, err := dec.dec.Decode(txRx == comm.NICDEgress, data.Payload)
 	if err != nil {
+		exporter.IncBPFEventDrop("l7flow", "http2_stream", "invalid_frames")
 		log.Debug(err)
+		dec.elems = nil
+		dec.index = nil
+		dec.indexPeak = 0
+		dec.memory.pending = 0
 		return
 	}
 
@@ -103,7 +120,7 @@ func (dec *h2DecPipe) Decode(txRx comm.NICDirection, data *comm.NetwrkData,
 	for _, fr := range frames.Fr {
 		frHdr := fr.Header()
 		frLen := frHdr.Length + 9
-		frBytesCount := 0
+		frBytesCount := int64(0)
 
 		curSeqOffset := seqOffset
 		seqOffset += frLen
@@ -121,6 +138,7 @@ func (dec *h2DecPipe) Decode(txRx comm.NICDirection, data *comm.NetwrkData,
 			continue
 		}
 
+		before := h2InfoBytes(elem)
 		switch fr := fr.(type) {
 		case *l4log.H2HeaderFrame:
 			for _, hdr := range fr.Headers {
@@ -143,7 +161,7 @@ func (dec *h2DecPipe) Decode(txRx comm.NICDirection, data *comm.NetwrkData,
 						}
 					}
 
-					if dec.direction == comm.DIn {
+					if dec.direction == comm.DIn && thrTr != nil {
 						elem.meta.InnerID = thrTr.Insert(dec.direction, int32(data.Conn.Pid), data.Thread, data.TSTail)
 					}
 
@@ -171,7 +189,7 @@ func (dec *h2DecPipe) Decode(txRx comm.NICDirection, data *comm.NetwrkData,
 					}
 				case "content-type":
 					if hdr.Value == "application/grpc" {
-						dec.isGRPC = true
+						elem.isGRPC = true
 					}
 				case "grpc-status":
 					st, _ := strconv.ParseInt(hdr.Value, 10, 32)
@@ -201,9 +219,9 @@ func (dec *h2DecPipe) Decode(txRx comm.NICDirection, data *comm.NetwrkData,
 				}
 			}
 
-			frBytesCount = int(frLen)
+			frBytesCount = int64(frLen)
 		case *l4log.H2DataFrame:
-			frBytesCount = int(frLen)
+			frBytesCount = int64(frLen)
 		}
 
 		if !tsSetted {
@@ -232,6 +250,7 @@ func (dec *h2DecPipe) Decode(txRx comm.NICDirection, data *comm.NetwrkData,
 			}
 		}
 
+		dec.memory.pending += h2InfoBytes(elem) - before
 		// FlagDataEndStream == FlagHeadersEndStream
 		if elem.reqResp == 2 && frHdr.Flags.Has(http2.FlagDataEndStream) {
 			elem.hFinished = true
@@ -242,61 +261,52 @@ func (dec *h2DecPipe) Decode(txRx comm.NICDirection, data *comm.NetwrkData,
 func (dec *h2DecPipe) Export(force bool) []*ProtoData {
 	var rst []*ProtoData
 	var keep []*h2Info
+	keptBytes := 0
 	for _, inf := range dec.elems {
 		if inf == nil {
 			continue
 		}
-		if inf.hFinished {
-			kvs := make(point.KVs, 0, 20)
-
-			switch dec.direction { //nolint:exhaustive
-			case comm.DIn:
-				kvs = appendKV(kvs, comm.FieldBytesRead, int64(inf.reqBytes))
-				kvs = appendKV(kvs, comm.FieldBytesWritten, int64(inf.respBytes))
-			default:
-				kvs = appendKV(kvs, comm.FieldBytesRead, int64(inf.respBytes))
-				kvs = appendKV(kvs, comm.FieldBytesWritten, int64(inf.reqBytes))
-			}
-
-			kvs = appendKV(kvs, comm.FieldHTTPMethod, inf.method)
-			kvs = appendKV(kvs, comm.FieldHTTPRoute, inf.path)
-			if inf.host != "" {
-				kvs = appendKV(kvs, comm.FieldHTTPHost, inf.host)
-			}
-			kvs = appendKV(kvs, comm.FieldHTTPStatusCode, strconv.Itoa(inf.statusCode))
-			kvs = appendKV(kvs, comm.FieldStatus, httpCode2Status(inf.statusCode))
-			var proto L7Protocol
-			if dec.isGRPC {
-				proto = ProtoGRPC
-				if inf.grpcMessage != "" {
-					kvs = appendKV(kvs, comm.FieldGRPCMessage, inf.grpcMessage)
-				}
-				kvs = appendKV(kvs, comm.FieldGRPCStatusCode, strconv.Itoa(inf.grpcStatusCode))
+		if inf.hFinished && inf.method != "" && inf.statusCode != 0 {
+			summary := &HTTPTransaction{Method: inf.method, Path: inf.path, Host: inf.host, Status: inf.statusCode, GRPCStatus: inf.grpcStatusCode, GRPCMessage: inf.grpcMessage}
+			if dec.direction == comm.DIn {
+				summary.ReadBytes, summary.WrittenBytes = inf.reqBytes, inf.respBytes
 			} else {
-				proto = ProtoHTTP2
+				summary.ReadBytes, summary.WrittenBytes = inf.respBytes, inf.reqBytes
+			}
+			proto := ProtoHTTP2
+			if inf.isGRPC {
+				proto = ProtoGRPC
+			}
+			var kvs point.KVs
+			if !dec.aggregateOnly {
+				kvs = summary.Fields(proto)
 			}
 
-			// 页面 span 上显示的是 `<opperation> <resource>`
-			kvs = appendKV(kvs, comm.FieldOperation, proto.String())
-			kvs = appendKV(kvs, comm.FieldResource, inf.method+" "+inf.path)
-
-			dur := int64(inf.ktime[3] - inf.ktime[0])
-			cost := int64(inf.ktime[2] - inf.ktime[1])
+			dur := elapsed(inf.ktime[3], inf.ktime[0])
+			cost := elapsed(inf.ktime[2], inf.ktime[1])
 			rst = append(rst, &ProtoData{
 				Meta:      inf.meta,
 				Time:      inf.ts,
 				KVs:       kvs,
+				HTTP:      summary,
 				Cost:      cost,
 				Duration:  dur,
 				Direction: dec.direction,
 				L7Proto:   proto,
 				KTime:     inf.ktime[1],
 			})
+			delete(dec.index, inf.streamid)
 		} else {
 			keep = append(keep, inf)
+			keptBytes += h2InfoBytes(inf)
 		}
 	}
 	dec.elems = keep
+	if len(keep) == 0 {
+		dec.index = nil
+		dec.indexPeak = 0
+	}
+	dec.memory.pending = keptBytes
 	return rst
 }
 
@@ -340,3 +350,5 @@ func newH2DecPipe(L7Protocol) ProtoDecPipe {
 		limit: h2StreamLimit(),
 	}
 }
+
+func (dec *h2DecPipe) SetDetailedExport(enabled bool) { dec.aggregateOnly = !enabled }

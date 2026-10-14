@@ -6,6 +6,7 @@
 package trace
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -36,4 +37,45 @@ func TestCustomTagsDDTraceMetricFields(t *testing.T) {
 		"builtin.metric": 3,
 		"other.metric":   4,
 	}, metrics)
+}
+
+func TestDDTraceRegexKeyConcurrentAddTag(t *testing.T) {
+	customTags := NewCustomTags([]string{"common.key"}, nil)
+	var workers sync.WaitGroup
+	workers.Add(2)
+
+	go func() {
+		defer workers.Done()
+		for i := 0; i < 200; i++ {
+			customTags.AddTag(map[string]string{"added.key": ""})
+		}
+	}()
+
+	go func() {
+		defer workers.Done()
+		for i := 0; i < 200; i++ {
+			meta := map[string]string{"common.key": "value", "unmatched": "keep"}
+			remaining, kvs := customTags.DDTraceRegexKey(meta)
+			if !kvs.Has("common_key") || remaining["unmatched"] != "keep" {
+				t.Errorf("unexpected DDTrace tags: remaining=%v kvs=%v", remaining, kvs)
+				return
+			}
+		}
+	}()
+
+	workers.Wait()
+}
+
+func BenchmarkDDTraceRegexKeyConcurrent(b *testing.B) {
+	customTags := NewCustomTags([]string{"k0", "k1", "k2", "k3"}, nil)
+	b.SetParallelism(8)
+	b.RunParallel(func(worker *testing.PB) {
+		for worker.Next() {
+			meta := map[string]string{
+				"k0": "v0", "k1": "v1", "k2": "v2", "k3": "v3",
+				"unmatched": "keep",
+			}
+			customTags.DDTraceRegexKey(meta)
+		}
+	})
 }

@@ -364,3 +364,27 @@ func TestHTTPLogMessageCache(t *testing.T) {
 		t.Fatal("expected dirty http elem to rebuild message")
 	}
 }
+
+func TestHTTPMetricsIndependentOfLogs(t *testing.T) {
+	old := enableNetlog
+	defer func() { enableNetlog = old }()
+	for _, logs := range []bool{false, true} {
+		enableNetlog = logs
+		key, value, conns, _, elem, _ := benchmarkConnContext()
+		h2 := &HTTP2LogElem{Method: "GET", Path: "/h2", StatusCode: 200, Direction: DOutging}
+		elem.hState, elem.hFinished = 1, true
+		h2.hState, h2.hFinished = 1, true
+		value.httpInfo.elems = []*HTTPLogElem{elem}
+		value.http2Info.elems = []*HTTP2LogElem{h2}
+		pts, err := conns.netlogConv2Point(key, value, nil, true, []string{"10.0.0.1"})
+		if err != nil || conns.aggHTTP.Len() == 0 {
+			t.Fatalf("logs=%v: HTTP aggregation missing: %v", logs, err)
+		}
+		if !logs && len(pts) != 0 {
+			t.Fatal("disabled logs produced points")
+		}
+		if len(value.httpInfo.elems) != 0 || len(value.http2Info.elems) != 0 {
+			t.Fatal("completed HTTP transactions retained")
+		}
+	}
+}

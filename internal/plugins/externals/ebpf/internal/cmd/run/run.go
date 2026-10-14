@@ -5,24 +5,29 @@ package run
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
+
 	"github.com/BurntSushi/toml"
 	"github.com/GuanceCloud/cliutils/logger"
 	"github.com/cilium/ebpf"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/spf13/cobra"
+	"golang.org/x/sys/unix"
+
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bashhistory"
-	bpfutil "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
 	dkct "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/conntrack"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/dnsflow"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
@@ -31,6 +36,7 @@ import (
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/l7flow/protodec"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/netflow"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/netpath"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/networkdiag"
 	dkoffset "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/offset"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/procwatch"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/pkg/cli"
@@ -140,7 +146,11 @@ func parseFlags(opt *Flag) (*Flag, map[string]string, error) {
 		}
 	}
 
+	// TLS still needs the shared application runtime and verified socket offsets.
+	enableHTTPFlow = enableHTTPFlow || enableHTTPFlowTLS
+
 	ipv6Disabled = opt.EBPFNet.IPv6Disabled
+	netflow.SetEnableUDP(opt.EBPFNet.EnableUDP)
 
 	conv2ddID = opt.EBPFTrace.ConvTraceToDD
 
@@ -273,6 +283,12 @@ func NewRunCmd() *cobra.Command {
 	cmd.Flags().StringSliceVar(&opt.EBPFNet.L7NetEnabled, "l7net-enabled", []string{},
 		"enabled sub plugins of epbf-net list in 'a,b,...' format")
 
+	cmd.Flags().BoolVar(&opt.EBPFNet.DiagnosticsDisabled, "network-diagnostics-disabled", false, "disable network diagnostic metrics and bounded problem logs")
+	cmd.Flags().BoolVar(&opt.EBPFNet.DiagnosticFullMetrics, "network-diagnostics-full-metrics", false, "export all collector, namespace and interface metrics; increases timeline cardinality")
+	cmd.Flags().IntVar(&opt.EBPFNet.DiagnosticMaxGroups, "network-diagnostics-max-groups", networkdiag.DefaultGroups, "maximum network problem groups (hard maximum 4096)")
+	cmd.Flags().IntVar(&opt.EBPFNet.DiagnosticLogBytesPerMinute, "network-diagnostics-log-bytes-per-minute", networkdiag.DefaultLogBytesPerMinute, "encoded network problem log bytes per minute")
+	cmd.Flags().IntVar(&opt.EBPFNet.DiagnosticLogPointsPerMinute, "network-diagnostics-log-points-per-minute", networkdiag.DefaultLogPointsPerMinute, "network problem log records per minute (hard maximum 4096)")
+	cmd.Flags().BoolVar(&opt.EBPFNet.EnableUDP, "netflow-udp", false, "collect UDP connection metrics")
 	cmd.Flags().BoolVar(&opt.EBPFNet.IPv6Disabled, "ipv6-disabled", false, "ipv6 is not enabled on the system")
 
 	cmd.Flags().BoolVar(&opt.NetworkPath.Enabled, "network-path-enabled", false,
@@ -338,7 +354,7 @@ func mergeOption(cfgFilePath *string, opt *Flag) (*Flag, error) {
 			return nil, fmt.Errorf("the specified path is a directory")
 		}
 
-		data, err := os.ReadFile(fp)
+		data, err := bpfutil.ReadFileLimit(fp, 1<<20)
 		if err != nil {
 			return nil, err
 		}
@@ -357,6 +373,9 @@ func mergeOption(cfgFilePath *string, opt *Flag) (*Flag, error) {
 //nolint:funlen
 func runCmd(cfgFile *string, fl *Flag) error {
 	_ = cfgFile
+	if err := checkKernelArchitecture(); err != nil {
+		return err
+	}
 	fl, gTags, err := parseFlags(fl)
 	if err != nil {
 		return err
@@ -384,8 +403,15 @@ func runCmd(cfgFile *string, fl *Flag) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
+	outputCtx, outputCancel := context.WithCancel(context.Background())
+	defer func() {
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer shutdownCancel()
+		exporter.Close(shutdownCtx)
+		outputCancel()
+	}()
 	exporter.Init(
-		ctx,
+		outputCtx,
 		exporter.WithAPIServer(fl.DataKitAPIServer),
 		exporter.WithBPFTracingServer(fl.EBPFTrace.TraceServer),
 		exporter.WithSamplingRate(fl.Sampling.Rate),
@@ -520,14 +546,14 @@ func runCmd(cfgFile *string, fl *Flag) error {
 			log.Warn("ebpf-trace enabled without trace_all_proc or explicit trace allowlist; target-process attach is disabled by default for safety")
 		}
 
-		enableProtos := map[protodec.L7Protocol]struct{}{
-			protodec.ProtoHTTP: {},
-		}
+		enableProtos := map[protodec.L7Protocol]struct{}{protodec.ProtoHTTP: {}}
+		traceProtos := map[protodec.L7Protocol]struct{}{}
 		if traceAttachEnabled {
 			protoLi := netproto(fl.EBPFTrace.TraceProtoList, fl.EBPFTrace.TraceProtoBlacklist)
 			var protoStr []string
 			for _, p := range protoLi {
 				enableProtos[p] = struct{}{}
+				traceProtos[p] = struct{}{}
 				protoStr = append(protoStr, p.StringLower())
 			}
 			log.Info("trace feature enabled")
@@ -550,12 +576,12 @@ func runCmd(cfgFile *string, fl *Flag) error {
 
 		probeWatcher, err := procwatch.NewProbeWatcher(catalog)
 		if err != nil {
-			log.Error(err)
-			// feedLastErrorLoop(err, signalInterrupt)
+			log.Warnf("process tracing unavailable; continue network collection: %v", err)
+			traceAttachEnabled = false
 		} else {
 			if err := probeWatcher.Start(ctx); err != nil {
-				log.Error(err)
-				feedLastErrorLoop(err, ctx)
+				log.Warnf("process tracing unavailable; continue network collection: %v", err)
+				traceAttachEnabled = false
 			}
 			defer probeWatcher.Stop() //nolint:errcheck
 		}
@@ -568,7 +594,7 @@ func runCmd(cfgFile *string, fl *Flag) error {
 			offset = nil
 			log.Warn(err)
 		}
-		offsetPlan, err := dkoffset.ResolveKernelOffsets(offset, traceAttachEnabled && enableHTTPFlow, ipv6Disabled)
+		offsetPlan, err := dkoffset.ResolveKernelOffsets(offset, enableHTTPFlow, ipv6Disabled)
 		if err != nil {
 			return fmt.Errorf("get offset failed: %w", err)
 		}
@@ -581,46 +607,60 @@ func runCmd(cfgFile *string, fl *Flag) error {
 			log.Warn(err)
 		}
 
-		constEditor := offsetPlan.Patches
+		constEditor := append(offsetPlan.Patches, dkoffset.NetworkDiagnosticPatches(offsetPlan.Patches, !fl.EBPFNet.DiagnosticsDisabled)...)
 
 		// start conntrack
 		var ctMap *ebpf.Map
+		var ctOwnerMap, ctRevisionMap *ebpf.Map
+		var startConntrackObserver func(*networkdiag.Monitor) func()
 		if enableEbpfConntrack {
-			ctPlan, err := dkoffset.ResolveConntrackOffsets(nil)
+			ctPlan, err := dkoffset.ResolveConntrackOffsets(dkoffset.ConntrackGuessFromOffset(offset))
 			if err != nil {
 				log.Warnf("skip conntrack offsets: %v", err)
 			} else {
 				log.Debugf("%v", ctPlan.Guess)
 			}
 
-			var ctPatches []bpfutil.ConstantPatch
 			if ctPlan != nil {
-				ctPatches = ctPlan.Patches
-			}
-			ctRuntime, err := dkct.NewConntrackRuntime(ctPatches)
-			if err != nil {
-				log.Warnf("skip conntrack runtime: %v", err)
-			} else if err := ctRuntime.StartRuntime(); err != nil {
-				log.Warnf("start conntrack runtime failed, continue without conntrack: %v", err)
-				_ = ctRuntime.Shutdown()
-			} else {
-				defer ctRuntime.Shutdown() //nolint:errcheck
-				ctmap, err := ctRuntime.LookupMap("bpfmap_conntrack_tuple")
-				if err == nil {
-					ctMap = ctmap
+				dkoffset.ApplyConstantPatches(offset, ctPlan.Patches)
+				if err := dkoffset.DumpOffset(InstallDir, offset); err != nil {
+					log.Warn(err)
 				}
-				dkct.StartMapObserver(ctx, ctRuntime, time.Minute)
+				ctRuntime, err := dkct.NewConntrackRuntime(ctPlan.Patches)
+				if err != nil {
+					log.Warnf("skip conntrack runtime: %v", err)
+				} else if err := ctRuntime.StartRuntime(); err != nil {
+					log.Warnf("start conntrack runtime failed, continue without conntrack: %v", err)
+					_ = ctRuntime.Shutdown()
+				} else {
+					defer ctRuntime.Shutdown() //nolint:errcheck
+					ctmap, tupleErr := ctRuntime.LookupMap("bpfmap_conntrack_tuple")
+					var guardErr, controlErr error
+					ctOwnerMap, guardErr = ctRuntime.LookupMap("bpfmap_conntrack_owners")
+					ctRevisionMap, controlErr = ctRuntime.LookupMap("bpfmap_conntrack_revisions")
+					if err := errors.Join(tupleErr, guardErr, controlErr); err != nil {
+						log.Warnf("conntrack maps unavailable; continue without DNAT association: %v", err)
+					} else {
+						ctMap = ctmap
+						dkct.SetTupleMap(ctmap, ctOwnerMap, ctRevisionMap)
+						defer dkct.SetTupleMap(nil)
+					}
+					startConntrackObserver = func(m *networkdiag.Monitor) func() { return dkct.StartMapObserver(ctx, ctRuntime, time.Minute, m) }
+				}
 			}
 		}
 
 		var bmaps map[string]*ebpf.Map
-		if ctMap != nil {
-			bmaps = map[string]*ebpf.Map{
-				"bpfmap_conntrack_tuple": ctMap,
-			}
-		}
 
+		diagnostics := networkdiag.New(networkdiag.Config{Enabled: !fl.EBPFNet.DiagnosticsDisabled, FullMetrics: fl.EBPFNet.DiagnosticFullMetrics, MaxGroups: fl.EBPFNet.DiagnosticMaxGroups, LogBytesPerMinute: fl.EBPFNet.DiagnosticLogBytesPerMinute, LogPointsPerMinute: fl.EBPFNet.DiagnosticLogPointsPerMinute}, gTags)
+		diagnostics.Start()
+		defer diagnostics.Close()
+		diagnostics.Health(nil, map[string]bool{"dns_capture": false, "conntrack_dnat": ctMap != nil})
+		if startConntrackObserver != nil {
+			defer startConntrackObserver(diagnostics)()
+		}
 		netflowTracer := netflow.NewNetFlowTracer(catalog)
+		netflowTracer.SetDiagnostics(diagnostics)
 		if fl.NetworkPath.Enabled {
 			pathConfig := networkPathConfig(fl, gTags)
 			pathScheduler := netpath.NewScheduler(pathConfig)
@@ -628,8 +668,7 @@ func runCmd(cfgFile *string, fl *Flag) error {
 			netflowTracer.SetPathScheduler(pathScheduler)
 			log.Infof("netpath candidate reporting enabled, api=%s", pathConfig.API)
 		}
-		ebpfNetRuntime, err := netflow.StartNetFlowRuntime(constEditor, bmaps,
-			netflowTracer.ClosedEventHandler, ipv6Disabled)
+		ebpfNetRuntime, err := netflowTracer.StartRuntime(constEditor, bmaps, ipv6Disabled)
 		netflowReady := err == nil
 		if err != nil {
 			if enableEbpfBash || enableBpfNetlog {
@@ -652,48 +691,68 @@ func runCmd(cfgFile *string, fl *Flag) error {
 				log.Error(err)
 			} else {
 				dnsTracer := dnsflow.NewDNSFlowTracer()
-				go dnsTracer.Run(ctx, tp, gTags, dnsRecord)
+				dnsTracer.SetDiagnostics(diagnostics)
+				dnsDone := make(chan struct{})
+				go func() { defer close(dnsDone); dnsTracer.Run(ctx, tp, gTags, dnsRecord) }()
+				defer func() { cancel(); <-dnsDone }()
 			}
 
 			// run netflow
 			err = netflowTracer.Run(ctx, ebpfNetRuntime, gTags, interval)
 			if err != nil {
+				netflowTracer.Close()
+				if shutdownErr := ebpfNetRuntime.Shutdown(); shutdownErr != nil {
+					log.Warnf("release failed netflow runtime: %v", shutdownErr)
+				}
 				if enableEbpfBash || enableBpfNetlog {
 					log.Warnf("run ebpf-net failed, continue without netflow: %v", err)
 					netflowReady = false
 				} else {
 					return fmt.Errorf("run netflow: %w", err)
 				}
+			} else {
+				defer netflowTracer.Close()
 			}
 		}
 
-		if enableHTTPFlow && netflowReady {
-			httpPlan, err := dkoffset.ResolveHTTPFlowOffsets(offset)
-			if err != nil {
-				log.Warnf("skip httpflow runtime: %v", err)
-				enableHTTPFlow = false
-			}
-			if enableHTTPFlow {
+		diagnostics.Health(nil, map[string]bool{"httpflow": false, "httpflow_tls": false, "process_tracing": traceAttachEnabled})
+		if enableHTTPFlow {
+			startApplication := func() (*l7flow.APIFlowTracer, error) {
+				if !netflowReady {
+					return nil, fmt.Errorf("netflow runtime unavailable")
+				}
+				if offsetPlan.TCPSeqError != nil {
+					return nil, fmt.Errorf("TCP continuity offsets: %w", offsetPlan.TCPSeqError)
+				}
+				httpPlan, err := dkoffset.ResolveHTTPFlowOffsets(offset)
+				if err != nil {
+					return nil, fmt.Errorf("HTTP offsets: %w", err)
+				}
 				if httpPlan != nil {
 					constEditor = append(constEditor, httpPlan.Patches...)
 				}
-
-				// TODO: append conntrack bpf map
-				bmaps, _ := probeWatcher.SharedMaps()
-
-				tracer := l7flow.NewAPIFlowTracer(ctx,
-					l7flow.WithSelfPid(os.Getpid()),
-					l7flow.WithTags(gTags),
-					l7flow.WithConv2dd(conv2ddID),
-					l7flow.WithEnableTrace(traceAttachEnabled),
-					l7flow.WithCatalog(catalog),
-					l7flow.WithProtos(enableProtos),
-					l7flow.WithK8sNetInfo(k8sinfo),
-				)
-
-				if err := tracer.Run(ctx, constEditor, bmaps, enableHTTPFlowTLS, interval); err != nil {
-					log.Error(err)
+				if err := dkoffset.DumpOffset(InstallDir, offset); err != nil {
+					log.Warn(err)
 				}
+				bmaps, _ := probeWatcher.SharedMaps()
+				tracer := l7flow.NewAPIFlowTracer(ctx,
+					l7flow.WithSelfPid(os.Getpid()), l7flow.WithTags(gTags), l7flow.WithConv2dd(conv2ddID),
+					l7flow.WithEnableTrace(traceAttachEnabled), l7flow.WithCatalog(catalog),
+					l7flow.WithProtos(enableProtos), l7flow.WithTraceProtos(traceProtos), l7flow.WithK8sNetInfo(k8sinfo))
+				if err := tracer.Run(ctx, constEditor, bmaps, enableHTTPFlowTLS, interval); err != nil {
+					return nil, err
+				}
+				return tracer, nil
+			}
+			tracer, appErr := startApplication()
+			if appErr != nil {
+				log.Warnf("application collection unavailable; continue other plugins: %v", appErr)
+				diagnostics.Observe(networkdiag.Observation{Entity: networkdiag.Entity{Scope: "collector", Service: "httpflow"},
+					Type: "capture_unavailable", Level: "warn", Count: 1, Partial: true,
+					Sample: networkdiag.Sample{AtNS: time.Now().UnixNano(), Stage: "collection", Detail: "requested application collection could not initialize; inspect the collector startup log"}})
+			} else {
+				diagnostics.Health(nil, map[string]bool{"httpflow": true, "httpflow_tls": enableHTTPFlowTLS})
+				defer tracer.Close()
 			}
 		}
 	}
@@ -706,6 +765,7 @@ func runCmd(cfgFile *string, fl *Flag) error {
 		if err != nil {
 			return fmt.Errorf("run bash tracer: %w", err)
 		}
+		defer bashTracer.Close()
 	}
 
 	if enableBpfNetlog {
@@ -726,12 +786,17 @@ func runCmd(cfgFile *string, fl *Flag) error {
 			fnSetEndpoints = l4log.WithCtrEndpointOverride(l4log.DefaultEndpoint(rootfs))
 		}
 
-		go l4log.NetLog(ctx,
-			l4log.WithGlobalTags(gTags),
-			l4log.WithBlacklist(blacklist),
-			l4log.WithCaptureLimits(fl.BPFNetLog.FallbackSockets, fl.BPFNetLog.FallbackBlocks, fl.BPFNetLog.SharedRingBlocks),
-			fnSetEndpoints,
-		)
+		netlogDone := make(chan struct{})
+		go func() {
+			defer close(netlogDone)
+			l4log.NetLog(ctx,
+				l4log.WithGlobalTags(gTags),
+				l4log.WithBlacklist(blacklist),
+				l4log.WithCaptureLimits(fl.BPFNetLog.FallbackSockets, fl.BPFNetLog.FallbackBlocks, fl.BPFNetLog.SharedRingBlocks),
+				fnSetEndpoints,
+			)
+		}()
+		defer func() { cancel(); <-netlogDone }()
 	}
 
 	if enableEbpfBash || enableEbpfNet || enableBpfNetlog {
@@ -804,6 +869,8 @@ func openPprof(host, port string) {
 			} else {
 				addr = fmt.Sprintf(":%s", port)
 			}
+			http.HandleFunc("/debug/netflow", netflow.ServeDiagnostics)
+			http.HandleFunc("/debug/conntrack", dkct.ServeDiagnostics)
 			http.Handle("/metrics", promhttp.HandlerFor(stats.GetRegistry(), promhttp.HandlerOpts{}))
 			_ = http.ListenAndServe(addr, nil)
 		}()
@@ -913,30 +980,21 @@ func goMemoryLimitRatio() float64 {
 	return ratio
 }
 
-func feedLastErrorLoop(err error, ctx context.Context) {
-	if ctx == nil {
-		ctx = context.Background()
+func checkKernelArchitecture() error {
+	if runtime.GOARCH != "386" {
+		return nil
 	}
-	log.Error(err)
+	var uname unix.Utsname
+	if err := unix.Uname(&uname); err != nil {
+		return fmt.Errorf("read kernel architecture: %w", err)
+	}
+	machine := unix.ByteSliceToString(uname.Machine[:])
+	if !nativeI386Kernel(machine) {
+		return fmt.Errorf("linux/386 eBPF requires a 32-bit x86 kernel, got %q; use the collector matching the kernel architecture", machine)
+	}
+	return nil
+}
 
-	extLastErr := exporter.ExternalLastErr{
-		Input:      inputName,
-		ErrContent: err.Error(),
-	}
-	if err := exporter.FeedLastError(extLastErr); err != nil {
-		log.Error(err)
-	}
-
-	ticker := time.NewTicker(time.Second * 30)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ticker.C:
-			if err := exporter.FeedLastError(extLastErr); err != nil {
-				log.Error(err)
-			}
-		case <-ctx.Done():
-			return
-		}
-	}
+func nativeI386Kernel(machine string) bool {
+	return machine == "i386" || machine == "i486" || machine == "i586" || machine == "i686"
 }

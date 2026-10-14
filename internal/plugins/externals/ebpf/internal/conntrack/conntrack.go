@@ -1,8 +1,7 @@
 //go:build linux
 // +build linux
 
-// Package conntrack place probes on kernel functions
-// `__nf_conntrack_hash_insert` and `nf_ct_delete`
+// Package conntrack associates socket tuples with observed NAT lifecycles.
 package conntrack
 
 import (
@@ -11,13 +10,11 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/GuanceCloud/cliutils/logger"
-	"github.com/cilium/ebpf"
 	bpfutil "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
 	dkebpf "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/c"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
@@ -25,10 +22,9 @@ import (
 )
 
 const (
-	componentID                  = "conntrack"
-	conntrackTupleMapName        = "bpfmap_conntrack_tuple"
-	conntrackUpdateFailMapName   = "bpfmap_conntrack_update_fail"
-	conntrackDefaultObserveEvery = time.Minute
+	componentID                = "conntrack"
+	conntrackTupleMapName      = "bpfmap_conntrack_tuple"
+	conntrackUpdateFailMapName = "bpfmap_conntrack_update_fail"
 
 	conntrackTupleMapMaxEntriesEnv     = "DK_EBPF_CONNTRACK_TUPLE_MAP_MAX_ENTRIES"
 	defaultConntrackTupleMapMaxEntries = 65535
@@ -58,98 +54,14 @@ type HookSelection struct {
 }
 
 type originTupleKey struct {
-	SrcIP   [4]uint32
-	DstIP   [4]uint32
-	SrcPort uint16
-	DstPort uint16
-	NetNS   uint32
-}
-
-type replyTupleValue struct {
-	TS      uint64
-	SrcIP   [4]uint32
-	DstIP   [4]uint32
-	SrcPort uint16
-	DstPort uint16
-	NetNS   uint32
-}
-
-var (
-	tupleMapMu sync.RWMutex
-	tupleMap   *ebpf.Map
-)
-
-func StartMapObserver(ctx context.Context, runtime *bpfutil.Runtime, interval time.Duration) {
-	if runtime == nil {
-		return
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	tupleMap, err := runtime.LookupMap(conntrackTupleMapName)
-	if err != nil {
-		return
-	}
-	failMap, _ := runtime.LookupMap(conntrackUpdateFailMapName)
-	if interval <= 0 {
-		interval = conntrackDefaultObserveEvery
-	}
-
-	go func() {
-		observeConntrackMaps(tupleMap, failMap)
-
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ticker.C:
-				observeConntrackMaps(tupleMap, failMap)
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
-}
-
-func observeConntrackMaps(tupleMap, failMap *ebpf.Map) {
-	if tupleMap != nil {
-		entries, err := countTupleMapEntries(tupleMap)
-		if err != nil {
-			exporter.IncBPFMapObserveError(componentID, conntrackTupleMapName, "iterate")
-		} else {
-			exporter.ObserveBPFMap(componentID, conntrackTupleMapName, entries, tupleMap.MaxEntries())
-		}
-	}
-
-	if failMap == nil {
-		return
-	}
-	var (
-		key   uint32
-		count uint64
-	)
-	if err := failMap.Lookup(&key, &count); err != nil {
-		exporter.IncBPFMapObserveError(componentID, conntrackUpdateFailMapName, "lookup")
-		return
-	}
-	exporter.ObserveCacheEntries(componentID, "tuple_update_fail_total", uint64ToInt(count))
-}
-
-func countTupleMapEntries(mp *ebpf.Map) (uint32, error) {
-	var (
-		key   originTupleKey
-		reply replyTupleValue
-		count uint32
-	)
-
-	iter := mp.Iterate()
-	for iter.Next(&key, &reply) {
-		count++
-	}
-	if err := iter.Err(); err != nil {
-		return 0, err
-	}
-	return count, nil
+	SrcIP    [4]uint32
+	DstIP    [4]uint32
+	SrcPort  uint16
+	DstPort  uint16
+	NetNS    uint32
+	Family   uint16
+	Protocol uint8
+	Pad      uint8
 }
 
 func uint64ToInt(v uint64) int {
@@ -179,89 +91,29 @@ func conntrackTupleMapMaxEntries() uint32 {
 	return uint32(n)
 }
 
-func SetTupleMap(mp *ebpf.Map) {
-	tupleMapMu.Lock()
-	defer tupleMapMu.Unlock()
-	tupleMap = mp
-}
-
-func LookupDNATTuple(saddr, daddr [4]uint32, sport, dport, netns uint32) ([4]uint32, uint32, bool) {
-	if sport == 0 || sport > math.MaxUint16 || dport == 0 || dport > math.MaxUint16 {
-		return [4]uint32{}, 0, false
+func makeOriginTupleKey(saddr, daddr [4]uint32, sport, dport, netns, meta uint32) (originTupleKey, bool) {
+	family, protocol := uint16(unix.AF_INET), uint8(unix.IPPROTO_TCP)
+	switch meta & 0xff {
+	case 0:
+	case 1:
+		family = unix.AF_INET6
+	default:
+		return originTupleKey{}, false
 	}
-
-	key := originTupleKey{
+	switch meta & 0xff00 {
+	case 0:
+	case 0x0100:
+		protocol = unix.IPPROTO_UDP
+	default:
+		return originTupleKey{}, false
+	}
+	return originTupleKey{
 		SrcIP:   saddr,
 		DstIP:   daddr,
 		SrcPort: uint16(sport),
 		DstPort: uint16(dport),
-		NetNS:   netns,
-	}
-
-	reply, ok := lookupReplyTuple(key)
-	if !ok && key.NetNS != 0 {
-		key.NetNS = 0
-		reply, ok = lookupReplyTuple(key)
-	}
-	if !ok || reply.SrcPort == 0 || isZeroIPv46(reply.SrcIP) {
-		return [4]uint32{}, 0, false
-	}
-
-	return reply.SrcIP, uint32(reply.SrcPort), true
-}
-
-func lookupReplyTuple(key originTupleKey) (replyTupleValue, bool) {
-	tupleMapMu.RLock()
-	mp := tupleMap
-	tupleMapMu.RUnlock()
-	if mp == nil {
-		return replyTupleValue{}, false
-	}
-
-	var reply replyTupleValue
-	if err := mp.Lookup(&key, &reply); err != nil {
-		return replyTupleValue{}, false
-	}
-	return reply, true
-}
-
-func isZeroIPv46(addr [4]uint32) bool {
-	return addr[0]|addr[1]|addr[2]|addr[3] == 0
-}
-
-func DumpTupleMap(limit int) []string {
-	tupleMapMu.RLock()
-	mp := tupleMap
-	tupleMapMu.RUnlock()
-	if mp == nil || limit <= 0 {
-		return nil
-	}
-
-	lines := make([]string, 0, limit)
-	var (
-		key   originTupleKey
-		reply replyTupleValue
-	)
-
-	iter := mp.Iterate()
-	for iter.Next(&key, &reply) {
-		lines = append(lines, fmt.Sprintf(
-			"origin=%s:%d->%s:%d netns=%d reply=%s:%d->%s:%d rnetns=%d",
-			formatTupleIP(key.SrcIP), key.SrcPort,
-			formatTupleIP(key.DstIP), key.DstPort,
-			key.NetNS,
-			formatTupleIP(reply.SrcIP), reply.SrcPort,
-			formatTupleIP(reply.DstIP), reply.DstPort,
-			reply.NetNS,
-		))
-		if len(lines) >= limit {
-			break
-		}
-	}
-	if err := iter.Err(); err != nil {
-		lines = append(lines, fmt.Sprintf("iterate_error=%v", err))
-	}
-	return lines
+		NetNS:   netns, Family: family, Protocol: protocol,
+	}, true
 }
 
 func formatTupleIP(addr [4]uint32) string {
@@ -398,15 +250,20 @@ func ResolveConntrackHookSelection() (HookSelection, error) {
 		return HookSelection{}, nil
 	}
 
-	symbols, err := os.ReadFile("/proc/kallsyms")
-	if err != nil {
-		for _, symbol := range append(append([]string{}, conntrackInsertSymbols...), conntrackDeleteSymbols...) {
-			exporter.RecordKernelFunctionStatus("conntrack", conntrackProgramName(symbol), symbol, "detect_error", err.Error())
+	// Share the kernel symbol inventory with the other plugins instead of
+	// reading and splitting all of kallsyms again for four conntrack functions.
+	var symbols strings.Builder
+	for _, name := range append(append(append([]string{}, conntrackConfirmSymbols...), conntrackInsertSymbols...), conntrackDeleteSymbols...) {
+		available, err := bpfutil.HasKernelSymbol(name)
+		if err != nil {
+			exporter.RecordKernelFunctionStatus("conntrack", conntrackProgramName(name), name, "detect_error", err.Error())
+			return HookSelection{}, fmt.Errorf("read /proc/kallsyms: %w", err)
 		}
-		return HookSelection{}, fmt.Errorf("read /proc/kallsyms: %w", err)
+		if available {
+			fmt.Fprintf(&symbols, "0 T %s\n", name)
+		}
 	}
-
-	return resolveHookSelection(string(symbols)), nil
+	return nativeConntrackHooks(resolveHookSelection(symbols.String()), runtime.GOARCH), nil
 }
 
 const (
@@ -475,37 +332,44 @@ func ConntrackHooksAvailable() (bool, string, error) {
 }
 
 func NewConntrackRuntime(patches []bpfutil.ConstantPatch) (*bpfutil.Runtime, error) {
-	hooks, err := ResolveConntrackHookSelection()
-	if err != nil {
-		return nil, err
+	natHook := "nf_nat_packet"
+	if available, err := bpfutil.HasKernelSymbol("nf_nat_manip_pkt"); err == nil && available {
+		natHook = "nf_nat_manip_pkt"
 	}
-
-	insertPrograms := ConntrackInsertProgramNames(hooks.InsertSymbols)
-	if len(insertPrograms) == 0 {
-		return nil, fmt.Errorf("conntrack insert kernel symbols unavailable")
+	for _, symbol := range []string{natHook, "nf_ct_delete"} {
+		if available, err := bpfutil.HasKernelSymbol(symbol); err != nil || !available {
+			return nil, fmt.Errorf("NAT lifecycle hook %s unavailable: %v", symbol, err)
+		}
 	}
-
 	useLegacyConsts, _, err := bpfutil.UseLegacyConstObjects()
 	if err != nil {
 		return nil, err
 	}
-
-	probes := make([]*bpfutil.HookSpec, 0, len(insertPrograms)+1)
-	for _, insertProgram := range insertPrograms {
-		probes = append(probes, &bpfutil.HookSpec{
-			ID: bpfutil.HookID{
-				Program: insertProgram,
-			},
-		})
+	probes := []*bpfutil.HookSpec{
+		{ID: bpfutil.HookID{Program: "kprobe__" + natHook}},
+		{ID: bpfutil.HookID{Program: "kprobe__nf_ct_delete"}},
 	}
-	if hooks.DeleteSymbol != "" {
-		probes = append(probes, &bpfutil.HookSpec{
-			ID: bpfutil.HookID{
-				Program: "kprobe__nf_ct_delete",
-			},
-		})
+	if natHook == "nf_nat_manip_pkt" {
+		for _, symbol := range []string{"__ip_local_out", "__ip6_local_out"} {
+			if available, err := bpfutil.HasKernelSymbol(symbol); err == nil && available {
+				probes = append(probes, &bpfutil.HookSpec{ID: bpfutil.HookID{Program: "kprobe_" + symbol}})
+			}
+		}
 	}
-
+	if available, err := bpfutil.HasKernelSymbol("nf_conntrack_free"); err == nil && available {
+		probes = append(probes, &bpfutil.HookSpec{ID: bpfutil.HookID{Program: "kprobe__nf_conntrack_free"}})
+	}
+	if available, err := bpfutil.HasKernelSymbol("__kfree_skb"); err == nil && available {
+		probes = append(probes, &bpfutil.HookSpec{ID: bpfutil.HookID{Program: "kprobe___kfree_skb"}})
+	}
+	disabled := []string{}
+	if rxPatches, err := receiveTracepointPatches(); err == nil {
+		patches = append(append([]bpfutil.ConstantPatch{}, patches...), rxPatches...)
+		probes = append(probes, &bpfutil.HookSpec{ID: bpfutil.HookID{Program: "tracepoint__netif_receive_skb"}})
+	} else {
+		disabled = append(disabled, "tracepoint__netif_receive_skb")
+		log.Warnf("NAT ingress evidence unavailable: %v", err)
+	}
 	runtime := &bpfutil.Runtime{
 		Probes: probes,
 	}
@@ -514,10 +378,13 @@ func NewConntrackRuntime(patches []bpfutil.ConstantPatch) (*bpfutil.Runtime, err
 			Cur: math.MaxUint64,
 			Max: math.MaxUint64,
 		},
-		Constants:       patches,
-		LegacyConstants: useLegacyConsts,
+		Constants:        patches,
+		DisabledPrograms: disabled,
+		LegacyConstants:  useLegacyConsts,
 		MapMaxEntries: map[string]uint32{
 			conntrackTupleMapName: conntrackTupleMapMaxEntries(),
+			ownerMapName:          conntrackTupleMapMaxEntries(),
+			revisionMapName:       conntrackTupleMapMaxEntries(),
 		},
 	}
 
@@ -548,5 +415,28 @@ func NewConntrackRuntime(patches []bpfutil.ConstantPatch) (*bpfutil.Runtime, err
 			return nil, err
 		}
 	}
+	if peers, err := runtime.LookupMap("bpfmap_conntrack_peers"); err == nil {
+		if err := refreshPeers(context.Background(), peers); err != nil {
+			log.Debugf("initial NAT topology: %v", err)
+		}
+	}
 	return runtime, nil
+}
+
+func nativeConntrackHooks(hooks HookSelection, arch string) HookSelection {
+	if arch != "386" {
+		return hooks
+	}
+	native := make([]string, 0, len(hooks.InsertSymbols))
+	for _, symbol := range hooks.InsertSymbols {
+		if symbol != conntrackConfirmSymbol {
+			native = append(native, symbol)
+		}
+	}
+	hooks.InsertSymbols = native
+	hooks.InsertSymbol = ""
+	if len(native) > 0 {
+		hooks.InsertSymbol = native[0]
+	}
+	return hooks
 }

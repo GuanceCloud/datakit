@@ -85,8 +85,9 @@ func TestSchedulerRetriesFailedBatchWithoutLosingCandidates(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		attempt := attempts.Add(1)
 		requests <- payload
-		if attempts.Add(1) == 1 {
+		if attempt == 1 {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}

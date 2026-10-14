@@ -72,7 +72,9 @@ func newLeaderElection(opt *option, plugins map[string][]inputs.ElectionInput) *
 }
 
 func (x *leaderElection) Run() {
-	x.pausePlugins()
+	if x.nodeLabelChecker != nil && !x.waitForNodeLabels(datakit.Exit.Wait()) {
+		return
+	}
 	x.reportStatus(x.status.String())
 	interval := x.defaultInterval()
 	tickerInterval := x.nextCheckInterval(interval)

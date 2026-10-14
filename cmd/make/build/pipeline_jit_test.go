@@ -115,7 +115,7 @@ func writeTestPipelineJITRuntime(t *testing.T, root, goarch string, symbols []st
 	}
 	manifest, err := json.Marshal(pipelineJITManifest{
 		SchemaVersion: 1,
-		Features:      []string{"scalar-slots"}, RustToolchain: "1.97.1",
+		Features:      []string{"go-regexp", "scalar-slots"}, RustToolchain: "1.97.1",
 		SourceRevision: testPipelineJITRevision,
 		Target:         target,
 		Artifact:       pipelineJITLibraryName,
@@ -181,7 +181,7 @@ func TestStagePipelineJITRuntimeRejectsStringOnlyFake(t *testing.T) {
 	}
 	manifest, err := json.Marshal(pipelineJITManifest{
 		SchemaVersion: 1,
-		Features:      []string{"scalar-slots"}, RustToolchain: "1.97.1",
+		Features:      []string{"go-regexp", "scalar-slots"}, RustToolchain: "1.97.1",
 		SourceRevision: testPipelineJITRevision,
 		Target:         "x86_64-unknown-linux-gnu",
 		Artifact:       pipelineJITLibraryName,

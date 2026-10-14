@@ -4,7 +4,7 @@
 
 ```yaml
 PIPELINE_JIT_ENABLED: "1"
-PP_JIT_VERSION: "v0.1.1"
+PP_JIT_VERSION: "v0.1.5"
 ```
 
 升级时只修改 `PP_JIT_VERSION`。下载脚本解析两个 manifest，验证源码 SHA 格式及跨架构一致性，再自动设置打包器的 `PLATYPUS_JIT_EXPECTED_REVISION`，无需手工配置 SHA。`PLATYPUS_JIT_RUNTIME_DIR` 默认指向 checkout 下 `.cache/pipeline-jit-runtime`。不要将 Token 写入仓库：在 DK 项目 CI/CD Variables 配置 Masked 的 `PP_JIT_READ_TOKEN`，使用 Rust 项目仅含 `read_package_registry` 权限的 Deploy Token。若变量设为 Protected，发布分支也必须受保护。

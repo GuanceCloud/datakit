@@ -3,6 +3,10 @@
 
 package l4log
 
+// TCP sequence comparisons are valid within a window smaller than 2^31.
+func seqBefore(a, b uint32) bool { return int32(a-b) < 0 }
+func seqAfter(a, b uint32) bool  { return seqBefore(b, a) }
+
 type streamDelivery struct {
 	Seq     uint32
 	Flags   TCPFlag
@@ -11,6 +15,7 @@ type streamDelivery struct {
 }
 
 type streamPushResult struct {
+	NewBytes   int
 	Deliveries []streamDelivery
 	Buffered   bool
 	Retransmit bool
@@ -21,6 +26,7 @@ type streamSegment struct {
 	seq     uint32
 	dataSeq uint32
 	endSeq  uint32
+	dataEnd uint32
 	flags   TCPFlag
 	ts      int64
 	payload []byte
@@ -40,7 +46,7 @@ func newStreamReassembler(maxBuffered int, maxWindow uint32, capturePayload bool
 	if maxBuffered <= 0 {
 		maxBuffered = 8
 	}
-	if maxWindow == 0 {
+	if maxWindow == 0 || maxWindow >= 1<<31 {
 		maxWindow = 64 * 1024
 	}
 
@@ -56,7 +62,7 @@ func (sr *streamReassembler) resetTo(seg streamSegment) streamPushResult {
 	sr.nextSeq = seg.endSeq
 	sr.clearBuffered()
 
-	res := streamPushResult{Gap: true}
+	res := streamPushResult{Gap: true, NewBytes: len(seg.payload)}
 	if sr.capturePayload && len(seg.payload) > 0 {
 		res.Deliveries = append(res.Deliveries, streamDelivery{
 			Seq:     seg.dataSeq,
@@ -79,7 +85,7 @@ func (sr *streamReassembler) Push(seq uint32, flags TCPFlag, payload []byte, ts 
 		sr.initialized = true
 		sr.nextSeq = seg.endSeq
 
-		var res streamPushResult
+		res := streamPushResult{NewBytes: len(seg.payload)}
 		if sr.capturePayload && len(seg.payload) > 0 {
 			res.Deliveries = append(res.Deliveries, streamDelivery{
 				Seq:     seg.dataSeq,
@@ -91,14 +97,14 @@ func (sr *streamReassembler) Push(seq uint32, flags TCPFlag, payload []byte, ts 
 		return res
 	}
 
-	if seg.seq > sr.nextSeq {
+	if seqAfter(seg.seq, sr.nextSeq) {
 		if seg.seq-sr.nextSeq > sr.maxReorderWindow || len(sr.buffered) >= sr.maxBufferedSegments {
 			return sr.resetTo(seg)
 		}
 		if inserted := sr.insertBuffered(bufferedStreamSegment(seq, flags, payload, ts, sr.capturePayload)); !inserted {
 			return streamPushResult{Retransmit: true}
 		}
-		return streamPushResult{Buffered: true}
+		return streamPushResult{Buffered: true, NewBytes: 0}
 	}
 
 	return sr.consume(seg)
@@ -107,11 +113,21 @@ func (sr *streamReassembler) Push(seq uint32, flags TCPFlag, payload []byte, ts 
 func (sr *streamReassembler) consume(seg streamSegment) streamPushResult {
 	var res streamPushResult
 
-	if seg.endSeq <= sr.nextSeq {
+	if !seqAfter(seg.endSeq, sr.nextSeq) {
 		res.Retransmit = true
 		return res
 	}
 
+	if end := seg.dataEnd; seqAfter(end, sr.nextSeq) {
+		start := seg.dataSeq
+		if seqBefore(start, sr.nextSeq) {
+			start = sr.nextSeq
+		}
+		res.NewBytes += int(end - start)
+	}
+	if seqBefore(seg.dataSeq, sr.nextSeq) {
+		res.Retransmit = true
+	}
 	if sr.capturePayload && len(seg.payload) > 0 {
 		if tail, ok := trimPayloadToNextSeq(seg, sr.nextSeq); ok {
 			res.Deliveries = append(res.Deliveries, streamDelivery{
@@ -131,17 +147,24 @@ func (sr *streamReassembler) consume(seg streamSegment) streamPushResult {
 func (sr *streamReassembler) drain(res *streamPushResult) {
 	for len(sr.buffered) > 0 {
 		seg := sr.buffered[0]
-		if seg.seq > sr.nextSeq {
+		if seqAfter(seg.seq, sr.nextSeq) {
 			return
 		}
 
 		sr.buffered[0] = streamSegment{}
 		sr.buffered = sr.buffered[1:]
-		if seg.endSeq <= sr.nextSeq {
+		if !seqAfter(seg.endSeq, sr.nextSeq) {
 			res.Retransmit = true
 			continue
 		}
 
+		if end := seg.dataEnd; seqAfter(end, sr.nextSeq) {
+			start := seg.dataSeq
+			if seqBefore(start, sr.nextSeq) {
+				start = sr.nextSeq
+			}
+			res.NewBytes += int(end - start)
+		}
 		if sr.capturePayload && len(seg.payload) > 0 {
 			if tail, ok := trimPayloadToNextSeq(seg, sr.nextSeq); ok {
 				res.Deliveries = append(res.Deliveries, streamDelivery{
@@ -170,7 +193,7 @@ func (sr *streamReassembler) insertBuffered(seg streamSegment) bool {
 		if seg.seq == cur.seq && seg.endSeq == cur.endSeq && seg.dataSeq == cur.dataSeq {
 			return false
 		}
-		if seg.seq < cur.seq {
+		if seqBefore(seg.seq, cur.seq) {
 			sr.buffered = append(sr.buffered, streamSegment{})
 			copy(sr.buffered[i+1:], sr.buffered[i:])
 			sr.buffered[i] = seg
@@ -188,7 +211,8 @@ func newStreamSegment(seq uint32, flags TCPFlag, payload []byte, ts int64) strea
 		dataSeq++
 	}
 
-	endSeq := dataSeq + uint32(len(payload))
+	dataEnd := dataSeq + uint32(len(payload))
+	endSeq := dataEnd
 	if flags.HasFlag(TCPFIN) {
 		endSeq++
 	}
@@ -197,6 +221,7 @@ func newStreamSegment(seq uint32, flags TCPFlag, payload []byte, ts int64) strea
 		seq:     seq,
 		dataSeq: dataSeq,
 		endSeq:  endSeq,
+		dataEnd: dataEnd,
 		flags:   flags,
 		ts:      ts,
 		payload: payload,
@@ -208,10 +233,10 @@ func trimPayloadToNextSeq(seg streamSegment, nextSeq uint32) ([]byte, bool) {
 		return nil, false
 	}
 
-	if nextSeq <= seg.dataSeq {
+	if !seqAfter(nextSeq, seg.dataSeq) {
 		return seg.payload, true
 	}
-	if nextSeq >= seg.dataSeq+uint32(len(seg.payload)) {
+	if !seqBefore(nextSeq, seg.dataSeq+uint32(len(seg.payload))) {
 		return nil, false
 	}
 

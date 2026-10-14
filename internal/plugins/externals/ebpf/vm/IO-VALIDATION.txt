@@ -1,0 +1,292 @@
+eBPF I/O、文件解析及资源验证（2026-10-14）
+
+分支：3222-feat-ebpf-i686
+证据目录：/home/vico/labs/dk-ebpf-acceptance-20261013
+既有 DataKit measurement、category、field/tag 类型和单位保持兼容。
+内部 ABI 变更：sched event 40B；proc injection 40B；L7 metadata 200B。
+三种目标架构的生成布局、Go 构建和原生内核验证见下文。
+
+已实现
+1. /proc stat/cmdline/environ 有读取上限，固定 proc 目录 FD 防止 PID 复用误读；
+   原始非阻塞 FD 避免额外 Go poller 操作。失败快照不发布部分内容，
+   environ 超限只保留完整 NUL 结尾条目。失败 PID 退避缓存最多4096条。
+2. PID 目录共享枚举；namespace 代表进程复查；普通路径优先 proc root portal。
+   共享库 maps 扫描每轮16MiB、单PID4MiB、最多64个目标库；稳定进程30秒重查，
+   失败2/4/.../60秒退避。主线程退出的稀有路径最多查看64个任务目录。
+   不完整库快照保留此前完整路径与 inode，避免错误卸载或替换探针。
+3. ELF 预检限制8192 sections、4096 program headers、1MiB metadata/name tables。
+   单次 binary 累计读取128MiB；build-info4MiB；library64MiB；DWARF解压总量64MiB。
+   PCLN按64KiB窗口寻找目标；符号表只保留所需函数；不构建整个GNU版本图。
+   inode generation/Go build ID缓存复用分析；失败缓存10秒，修改文件会失效。
+   ELF读取和挂载固定同一 inode；FIFO替换、短读、超限均有边界测试。
+4. BTF只保留已解析偏移，不保留完整类型图；路径优先级、环境与文件身份参与指纹。
+   加载失败10秒后重试；实际读取128MiB，BTF sections64MiB、symbol sections32MiB。
+5. netlog 优先 inet_diag 的内核 LISTEN 过滤。proc TCP回退限制每文件16MiB、
+   最多65536条结果；已建立连接在地址解码/分配前过滤。错误端点不再触发短端口
+   解码 panic，部分地址族不会成为完整快照；过期30秒的监听信息返回unknown。
+6. TLS库路径别名按inode/rule去重；最后一个引用离开才卸载。
+   诊断状态按UID更新、卸载/取消重试时清理，最多4096条，避免永久积累错误路径。
+   静态内核能力状态另有4096条上限，动态库更新不会淘汰静态能力。
+7. kernel exec epoch 阻止丢失通知后的旧Go绑定；复用PID、线程退出与实际组退出区分。
+   进程perf读取器错误后重建rings，保留共享maps；丢失事件才触发256PID/秒的
+   绑定检查与恢复，正常采集不增加周期性可执行文件扫描。
+8. 已验证的Go x86 TLS/g.m/m.curg路径避免runtime.execute的高频uprobe。
+   Go1.15–1.26字段布局做版本检查；普通、raw syscall、cgo I/O验证保留完整64位GoID。
+   未验证的布局、较大TLS段及其他不满足条件的目标保持原有回退路径。
+9. 修复HTTP跨方向完成顺序、借用buffer生命周期、128KiB/128条延迟响应预算；
+   native128个共享socket请求的client/server共256条状态结果通过。
+   NAT保持两次实时revision检查，减少key/普通miss的逐流分配。
+10. stderr写失败、dup3失败不泄漏FD。没有新增netflow持久化目录。
+
+实测比较（各项负载和测量范围不同，不能相加或当作整机百分比）
+- 81.4MB full Go ELF，冷guest块I/O、只读ext4/virtio、8MiB/s限制：
+  process read_bytes37.11–37.12MB ->0.459–0.467MB；逻辑读取35.96MB ->0.280MB。
+  stripped：20.94MB ->0.434MB。三轮对照；没有清宿主机缓存。
+- 同一6,018,902B BTF，5个启动消费者：实际读取30.086MB ->6.027MB；
+  read/pread7363 ->1477；累计分配242.50MB ->48.53MB。属于启动分配，不是常驻RSS。
+- 1000轮/proc stat/cmdline/environ：19214 ->16211相关syscall；
+  read保持10053，fcntl3055 ->52；每轮6744B/20alloc ->6432B/14alloc；
+  无strace耗时22.7–23.6us ->21.3–21.5us。
+- 10,000已建立TCP +1监听记录：1.51–1.53ms/2.404MB/70009alloc ->
+  0.190–0.194ms/4216B/8alloc。仅是proc fallback解析，不是全部collector CPU。
+- OpenSSL3目标符号解析：52.5–52.7us/157562B/1031alloc ->
+  17.5–17.8us/28616B/11alloc。
+- 65536个真实kernel flow/fault map entries：iterator171–173ms/scan，
+  batch106–109ms/scan；两者0alloc。fake unchanged-ledger recovery分配
+  3,146,440B/65551alloc ->712B/15alloc，CPU约116–123ms基本不变。
+- i386128000次Gosched，已验证pure Go路径：旧uprobe约1.1–1.4CPU秒，
+  TLS路径通常约30–40ms（有调度竞争的较慢样本）。非I/O syscall过滤仍有开销，
+  i386128000次getpid约增加20–25ms；amd64约数ms。不是整个节点CPU改善承诺。
+- amd64 Linux6.1/noBTF/2CPU/1GiB，32并发DNAT300秒、总运行480秒：
+  9200连接、每方向58,764,032B；核心TCP/UDP/DNS/NAT/L7数据验证通过。
+  末尾RSS约153–154MiB、FD401；物理read_bytes=0，因为文件位于initramfs。
+  此结果不能代表客户磁盘等待或所有高密度节点。
+
+已完成验证
+- final3：amd64/386 internal+pkg全量单元测试；相关race；lint0issues；
+  amd64/386/arm64主程序构建通过。
+- amd64 Linux6.1、i386 Linux4.15原生：完整/去符号、普通/raw/cgo GoID；
+  exec通知完全不读取、exec后写回旧绑定仍被拒绝；丢失后重新绑定；
+  perf reader反复重启且maps身份保持；终止读取器错误自动恢复，均通过。
+- i386 Linux6.1/noBTF：实际IPv4/IPv6 TCP/UDP、DNS、TLS、共享socket HTTP、
+  NAT namespace identity/veth/followup和精确数量回归通过。
+- final3 map1024 +暂停采集12秒 +前3次上报HTTP503：完成压力/恢复和重试验证。
+- final3完整fault-injection/noBTF/NAT/L7及map1024+SIGSTOP12s+HTTP503x3均通过。
+- final3 i386/Linux4.15完整网络/L7回归通过；NAT仅在带相应模块的Linux6.1验证。
+- final4：amd64/386全量单元与三架构构建通过。NAT追加修改的race/lint、
+  final5全量amd64/386单元及fixture构建通过。
+- 90分钟及final5 8分钟运行的流量发生器因并发iptables锁冲突提前退出，
+  没有完成持续负载，不能以其低RSS/CPU证明长时间稳定性。fixture已使用-w5。
+- final4 8分钟运行发现8929连接中1条缺少NAT端点（6400B/方向）；字节与连接数
+  完整，不代表NAT元数据完整。修复并发projection/revision读时的有限重试，
+  独立修复短命namespace代表进程导致整批peer清空的问题；后者不是已证实的根因。
+  final5 12分钟持续DNAT与全部故障场景重跑通过：32并发、21764连接，
+  每方向139191552B，精确连接数/字节数/NAT端点均通过。本次未出现缺失NAT端点，
+  不以单次通过证明此前缺口的根因已经全部覆盖；final6一小时终局见追加记录。
+
+验证边界
+- O_NONBLOCK 对普通文件没有磁盘/NFS/FUSE的硬时间上限；这里限制的是读取量、
+  解压分配和重复尝试。真实块I/O仅在上述隔离guest测过。
+- 未验证TLS/Go版本/架构回退仍可能保留高频scheduler uprobe成本。
+- arm64有编译与布局验证，本轮没有原生arm64内核验收。
+- 故意map满会出现明确的admission缺口；不能把它写成无损测试。
+- 较早4h/3h/2h/90m运行被宿主等待超时截断，均没有当成成功。
+  等待窗口已扩大；最新90m已结束但fixture失败，不能当作90m压力通过。
+
+来源与测量含义
+https://docs.kernel.org/filesystems/proc.html
+https://man7.org/linux/man-pages/man2/open.2.html
+https://docs.kernel.org/bpf/btf.html
+https://go.dev/src/debug/elf/file.go
+https://go.dev/src/runtime/sys_linux_386.s
+版本对应runtime2.go源码及native日志保存在lab/logs，所有数字以对应日志为准。
+
+最终review追加：DNS容量边界（2026-10-14）
+待响应表满时原先每个新请求都扫描全表，网络故障期CPU会随请求率放大。
+满表触发的扫描现限制为每秒一次，周期超时清理照常工作、拒绝计数保持。
+65536待响应请求+10000次新请求，三轮：598.4–598.7us/次 ->482–516ns/次。
+该结果针对已满且请求被拒绝的分支；不是正常DNS流量或整机CPU改善比例。
+新分支176B/3alloc每次，旧128B/1alloc；收益主要来自消除重复全表遍历。
+过期后恢复接纳、表大小保持上限及相关race/lint已通过。logs/dns-capacity-*。
+
+最终文件打开复查（2026-10-14）
+maps、mountinfo同样以O_NONBLOCK打开并验证普通文件；proc PID/task目录要求
+O_DIRECTORY，防止路径被替换成FIFO后阻塞扫描。读量预算和扫描结果语义不变。
+无writer的FIFO替换回归、真实/proc读取、amd64/386全量单元、相关race/lint及
+amd64/386/arm64主程序构建均通过，见logs/proc-special-files-*、collector-final6-*。
+final6初次build命令误指向没有Go文件的目录，已保留失败记录；正确入口cmd/datakit-ebpf
+重建通过。这是命令问题，不是程序编译失败。12分钟guest冻结使用final5；最后这项
+打开方式的追加改动另有真实/proc和回归验证，不把final5写成final6的原生运行。
+
+追加原生验证与稳定性状态
+最终文件打开修复在真实amd64 Linux6.1、i386 Linux4.15各运行3轮通过：
+FIFO替换拒绝、真实maps/mountinfo/proc目录读取，见proc-special-native-final6-*-r2。
+首次非root QEMU启动没有KVM权限，保留失败记录；root运行通过。
+最新final6一小时32并发DNAT、NATidentity/followup、完整故障注入、L7、无BTF
+测试已结束，guest总运行3780秒，2CPU/1GiB；终局未通过，见追加记录。
+报告出现过旧阶段内容（含“改动尚未提交”“4小时长测运行中”等过期描述），
+已保留完整副本logs/IO-VALIDATION-unexpected-older-content-20261014.txt；
+这里按git提交和当前原始测试日志恢复核实后的状态，不推断覆盖来源。
+
+12分钟持续负载终局（final5，Linux6.1/noBTF/2CPU/1GiB）
+720秒、32并发DNAT：21764条连接，每方向139191552B；NATidentity/followup、
+完整网络故障注入、IPv4/IPv6 TCP/UDP/DNS、TLS、共享socket HTTP校验通过。
+perf lost/read error、tpacket drops、flow admission failure、sender error各记录均0。
+后段进程RSS约150–162MiB，FD401；约0.08CPU核。RSS不包含所有内核map内存，
+read_bytes为0源于initramfs，不能代表客户节点磁盘I/O。
+结果guests/collector-final5-soak12m-amd64-r1/result.json；资源汇总见
+logs/collector-final5-soak12m-acceptance-summary.json。原始失败样本保留。
+final6一小时终局未通过，见下文；CI状态无法通过当前工具确认。
+
+2026-10-14 续轮文件读取复查与一小时终局
+- final6 一小时完成3600秒/32并发/109448连接/每方向700371712B，VM_DONE。
+  校验在零拷贝HTTP的/zerocopy-hidden客户端缺少记录处失败；不是一小时验收通过。
+  核心TCP/UDP/NAT等在该断言之前通过，perf/tpacket等未记录丢失，不能据此忽略L7缺口。
+- 追加100轮旧代码复现同一路径客户端仅99条；完整失败样本和临时诊断源码另有备份。
+  协议识别每满8条清空记录，可确定复现响应先返回且逐字节读取、OPTIONS逐字节写入的漏采。
+  修复为保留流的起始前缀，仍受64次检测与每方向4096B前缀及全局decoder预算约束；
+  HTTP响应可以先被识别，只有后续匹配了已观测请求才产生事务。
+  未识别的流达到字节预算会停止识别，避免从中途像HTTP的body恢复配对。
+- 已识别当前事件同步Decode，不再复制整份已恢复的大body；延迟事件仍拥有独立payload。
+  512KiB body首事件、100次/轮、三轮同机基准：1072941–1073458 B/op、26 alloc/op、
+  130–173us/op ->5949–6362 B/op、19 alloc/op、2.1–2.5us/op。
+  仅表示协议识别这一次操作的累计分配及耗时；不代表全进程RSS或节点CPU下降比例。
+- namespace证据打开使用O_NONBLOCK/O_CLOEXEC，随后仍以已打开FD执行fstat和
+  NS_GET_NSTYPE，不能用普通文件冒充namespace。轻量退出确认stat同样使用原始
+  非阻塞FD；kallsyms使用普通文件验证。文件身份与数据schema不变。
+- FIFO无写端、FIFO写端保持打开、真实proc/stat/maps/mountinfo，以及实际net namespace
+  打开测试在amd64 Linux6.1和i386 Linux4.15各连续三次通过。
+  验证脚本首次误把-test.count=3当作每轮都有package级PASS行；原始日志的每个测试名
+  三次PASS已核实，guest没有重复或重新解释失败测试，详情fileio-special-native-final11-result.json。
+- 首版修复实验曾错误拒绝带大body的首事件，原生chunked HTTP断言失败；失败日志保留。
+  已改为限制检测前缀而不是拒绝完整payload，并增加8192B body字节守恒回归。
+  最新100轮主程序原生回归已通过，见后续追加。
+- 临时逐连接恢复元数据debug instrumentation已移除，避免正常部署额外格式化、锁和日志。
+  amd64/386完整internal/pkg单元、相关race及三架构构建通过；最新移除诊断后的相关
+  单元/race/lint0issues与三架构构建通过。日志file-io-final11-*、fileio-final12-*。
+
+I/O成本仍需区分
+/proc、sysfs和kallsyms主要是内核生成的虚拟文件，扫描消耗CPU、分配与syscall；
+ELF、库和BTF冷读可能触发真实存储I/O。已有inode/buildID复用、失败退避、读量与
+解压上限降低重复解析；O_NONBLOCK仍不提供普通文件/NFS/FUSE硬超时。
+启动的Kubernetes token/kubeconfig读取属于client初始化，不是每连接符号分析；
+尚未把第三方client内部文件加载改造成统一预算，不能声称所有文件读取完全有界。
+全局物理I/O速率预算与慢文件分析隔离仍未完成；现有per-file字节上限不等于磁盘时延上限。
+
+续轮最终原生回归
+final11 AMD64 Linux6.1/noBTF/完整故障注入/NATidentity/followup 与 i386 Linux4.15/noBTF
+主程序各完成100轮零拷贝HTTP精确双端计数/字节校验；shutdown尾流仍只发送一次并单独验证。
+隐藏头、下一普通请求、固定body、chunked/trailer、mapped IPv4均通过；共享socket的
+128请求/256双端事务、OpenSSL8侧、vector8侧amd64/12侧i386同样通过。
+32并发60秒背景负载：amd641824连接11600768B/方向；i3861792连接11349632B/方向。
+这些是4分钟主程序回归，不写作一小时稳定性通过；i3864.15本次没有启用NAT。
+结果guests/fileio-final11-round100-{amd64,386}-r1/result.json。
+最终临时诊断移除后的final12二进制已启动新的3600秒/32并发DNAT长测，包含100轮
+零拷贝与全部故障、NATidentity/followup/noBTF。该长测结果待终局严格验证。
+
+2026-10-14 文件失败恢复与绑定重试复查
+1. PCLN/符号读取的EIO等错误原先可能成为永久的“不支持”结果。ReadBudgetReader保留
+   首个非EOF读错误；无法完成验证时返回错误，沿用10秒inode失败缓存，不污染共享build ID。
+   已验证的symtab fallback仍可使用；正常可选EOF探测不判成文件故障。
+2. 共享build ID缓存只发布可绑定的已验证结果。损坏/缺少信息的副本只影响该inode，
+   不会让同build ID的完整副本一起变成“不支持”。两个真实Go ELF故障注入回归均先失败后通过。
+3. 绑定失败、上报队列准入和熔断冷却后增加有限重试：10/20/40/60秒，最多4096项，
+   每tick最多处理32个到期项目。最小堆只检查最早时间，不全表扫描，不重新枚举所有PID。
+   重试不持有proc FD、ELF或program句柄；成功、进程结束和关闭时清理。
+4. pending保存最新startTime/metadata代际。分析期间的新exec不会被旧pending合并丢失；
+   旧分析结束后立即交接最新目标。执行重试前再次验证代际和PID起始时间。
+   新增binary_attach_retry缓存条数与retry_budget拒绝计数；DataKit既有schema保持兼容。
+5. 4096项尚未到期、1百万次/轮、三轮amd64检查：18.87–19.07ns/op，0B/op、0alloc/op。
+   仅是调度检查，不包含到期后的ELF分析和探针挂载成本。
+6. 最终amd64 Linux6.1与i386 Linux4.15各3轮通过：真实私有BPF injection map填满后，
+   真实Go进程首次绑定失败；释放1项后，同一进程重试获得已验证GoID偏移绑定。
+   同时验证EIO恢复、同build不同副本、symtab fallback、pending exec、PID复用、FD关闭、
+   熔断恢复、丢失exec后的代际保护、perf reader恢复、4096次GoID校验和scheduler成本。
+7. 原生测试初版有两个fixture问题：用反射解码未导出的C结构字段产生panic；exec模式
+   意外再次exec后缺少第二次输入产生EOF。失败日志保留，改用公开uint64数组及保持同一
+   进程的bench模式，r3和最终final15完整三轮验证通过，未修改生产逻辑来规避这些失败。
+8. final14完整amd64/386 internal+pkg单元、race、lint0issues、三架构main构建通过。
+   final14主程序100轮HTTP零拷贝与完整网络/L7检查通过：amd641856连接11698944B/方向
+   （NAT+完整故障）；i3861824连接11500032B/方向（4.15/noBTF，无NAT）。
+   最后共享缓存只发布verified结果的单项追加改动有final15相关单元/race/lint、三架构
+   构建及两内核原生3轮覆盖；不把final14二进制写作包含最后追加改动。
+9. final12原有一小时guest仍在运行，包含HTTP漏采修复及100轮零拷贝，未包含本轮绑定重试。
+   慢普通文件/NFS/FUSE的执行隔离和硬时延上限仍未实现；不会用退避重试代替这项验证。
+证据：logs/binary-*-cache-before/after*、fileio-retry-*、fileio-final14-*、fileio-final15-*。
+
+2026-10-14 动态探针慢I/O与生命周期复查（final16/17）
+AttachHook的ELF/tracefs/挂载工作已移出Runtime.mu；同一key pending和全局8个实际
+操作槽保持所有权，取消后直到真实操作结束才释放槽位。挂载期间关闭Runtime不会等待
+该动态操作，迟到结果丢弃并detach；program FD克隆只保留到实际挂载结束，socket FD
+独立复制并由挂载所有者关闭。Map查询、取消和关闭不再被该动态文件读取串行阻塞。
+失败替换不会保留虚假的active条目；已关闭/停止的Runtime拒绝挂载与再次Start；旧挂载
+完成前禁止复用Runtime加载新collection。静态Start补充代际确认和并行Start拒绝。
+验证：全internal/pkg单元通过；bpfutil/procwatch race、相关lint0issues；三架构main构建。
+amd64 Linux6.1与i386 Linux4.15各3轮：阻塞挂载期间map查询及关闭、取消后的同key保护、
+全局8槽不因取消重置、失败替换回收；100次真实SocketFilter挂载，在关闭caller FD后
+仍可detach，最终FD数与开始一致。procwatch的真实Go uprobe/exec恢复三轮同时通过。
+证据guests/hook-fileio-final16-*、logs/hook-io-unlock-*、hook-final17-*。
+final17主程序4分钟/100轮零拷贝：amd64（6.1/noBTF/NAT完整故障）与i386（4.15/noBTF）
+均通过全部检查，60秒32并发背景：amd641856连接11761280B/方向，i3861798连接11465984B。
+这项消除动态Runtime的全局锁阻塞；ProbeWatcher.Stop仍会等分析worker，LibraryTracker
+扫描与静态启动仍有慢FS等待点。普通文件/NFS/FUSE的硬超时/进程隔离和全局物理I/O
+预算仍未完成，不能据此宣称所有采集器关闭或文件读取已有硬时延上限。
+
+2026-10-14 原有一小时长测终局（final12，包含HTTP修复，不含最后绑定/锁调整）
+严格验收失败：109677连接，每方向701835776B与fixture精确一致；1条6400B/方向连接
+缺NAT标签。perf/read/tpacket/sender/admission各计数0，原始测试gate没有放宽。
+单独诊断评估其他gate通过，包含HTTP100轮零拷贝、共享socket128请求/256侧及TLS。
+仅为定位在内存副本跳过该失败gate，原始日志和仓库validator保持原样；不算整体PASS。
+62次上报monitor样本RSS峰值179445760B（171.13MiB）；约3763.99秒proc采样计算
+CPU约0.0814核。initramfs guest不是客户原1.5GB负载，数字不能当作同负载降幅。
+证据guests/collector-final12-soak60m-round100-amd64-r1/failure-summary.json、serial.log。
+
+2026-10-14 NAT读取的确定性缺陷修复（final18/19）
+observe_nat会为每个包更新LastSeen/Version，而不改变endpoint或成员revision。原先
+两次owner读取要求整个128B结构完全一致；持续包刷新可耗尽3次重试，丢失稳定目标。
+新增endpoint专用读取：两次都没有writer、version为偶数且不倒退；允许仅Version/
+LastSeen变化，所有身份、目标、FirstSeen、invalid和epoch字段仍必须一致。成员revision
+前后校验保持，窗口freshness取较小的LastSeen，避免扩大有效观测窗口。
+清理/回收仍要求完整结构一致，不把endpoint规则用于prune，也没有增加循环或syscall。
+回归先在旧实现稳定失败（每次lookup间刷新包时间），修复后通过；目标变化、出生变化、
+invalid/epoch、writer、奇数/倒退version与stale birth均拒绝。真实内核map中连续更新
+freshness也通过，成员冲突/过期projection/有限netlink校准验证仍保持。
+原生第一轮没有加载nf_conntrack_netlink模块，两内核的netlink末项报protocol not supported；
+失败保留。第二轮在Linux6.1 AMD64/i386加载模块后全部3轮通过。i3864.15的本轮单独
+验证探针资源和procwatch，仍不宣称该旧kernel具备NAT支持。
+最终review补上同key清理窗口：取消/失败与active detach均保留key直到旧link/socket
+真实清理结束，防止新socket探针被旧SO_DETACH_BPF误卸载；新增阻塞清理回归通过。
+final19 amd64/386全internal+pkg单元、相关race、lint0issues、三架构main构建通过。
+最终原生3轮：AMD64/i386 Linux6.1各105个PASS，i3864.15 69个PASS，见final19-native-*。
+原有一小时缺1条NAT标签的原因不能仅凭此回归判定；需修复后长测确认，尚无全量长测PASS。
+证据logs/nat-freshness-regression-before.txt、nat-freshness-final18-*、final19-*；
+guests/hook-nat-final18-*-r2、final19-native-*。DataKit既有上报字段、类型和单位未变。
+final18主程序4分钟/100轮HTTP零拷贝：两架构严格验收通过；AMD64启用NAT完整故障，
+i3864.15无NAT。此二进制包含endpoint freshness修复，未包含最后同key清理窗口的追加
+改动；后者有final19全量单元/race/native三内核验证，不混写冻结版本。
+
+2026-10-14 MR4202 note144400复核（review基于06ba9a0d，当前ff717162d6起）
+五项代码问题中的pool全字段清理、TLS状态4096有界且随生命周期删除、DNS读循环每轮
+检查context，已在67ae645a/90cfa969等后续提交修复。新增同对象payload恢复/close等待
+功能回归，以及真实TPacket持续成功读取无效DNS包时取消仍退出的原生回归。
+仍存在的两项确认先失败后修复：netflow零字节/零旧计数但Extra有错误或诊断增量会被
+过滤；HTTP/2空HEADERS或空CONTINUATION完成被nil block误当成未完成，下一流永久
+missing CONTINUATION。filter现在保留TCP非零Extra；空UDP Extra不会产生空点；错误
+只上报本周期，下一周期不重放，并验证已有SRTT/连接耗时不会产生空周期重复报告。
+HTTP/2使用显式完成标志；完整及5字节分片、空直接trailers/空CONTINUATION、HPACK
+字典保留、下一stream及L7事务最终输出/不重复验证通过。
+final20两架构全internal/pkg单元、相关race与三架构main构建通过；final21在AMD64
+Linux6.1和i386 Linux4.15各3轮81个PASS，含真实持续无效DNS抓包取消。首次guest因
+合并多个testbin而超出原小内存initramfs容量，未进入测试；失败保留，测试VM改1GiB
+后全通过，生产配置未更改。目标lint含vm通过，主fixture函数拆分、timeval转换保留
+i386的64位精度并符合lint。
+CI旧pipeline317743：ebpf构建在Go包解压gzip/tar EOF失败；lint/ut在fixture fmt.Printf
+禁用检查失败。Go共享文件下载与删除已安装目录存在竞态，改私有stage、版本/架构锁、
+完整archive和版本校验、失败重试、atomic安装和复用。5项离线安装fixture回归验证
+并发仅1次下载、复用不删除有效安装、截断重试、失败/错版本不发布、坏缓存恢复。
+移除CI中env|grep OSS_的凭据值输出，未存储或复述历史凭据。
+本地完整code_lint/copyright/sample-conf通过；md_lint先发现品牌硬链接、12术语、32
+历史图片alt及1个代码span空格，均修复后442文档拼写0问题、Markdown样式通过。
+code检查首次CGO=0导致journald dlopen无法编译，按CI的CGO环境重跑通过；初次缺少
+文档CLI与后续文档失败均保留。不把各分项通过写成远端pipeline成功；远端仍需最新
+提交实际运行。证据logs/review-144400-*、guests/review-144400-final21-*-r2。

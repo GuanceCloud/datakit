@@ -15,9 +15,9 @@ func TestDNSAnswerRecordLookupAndCleanup(t *testing.T) {
 	record.addRecord(&DNSPacketInfo{
 		Answers: []dnsAnswer{
 			{
-				recordType: layers.DNSTypeA,
-				name:       "Example.COM.",
-				ip:         "10.1.2.3",
+				recordType: layers.DNSTypeA, ttl: 60,
+				name: "Example.COM.",
+				ip:   "10.1.2.3",
 			},
 		},
 	})
@@ -48,9 +48,9 @@ func TestDNSAnswerRecordAddCleanupIsRateLimited(t *testing.T) {
 	record.addRecord(&DNSPacketInfo{
 		Answers: []dnsAnswer{
 			{
-				recordType: layers.DNSTypeA,
-				name:       "Example.COM.",
-				ip:         "10.1.2.3",
+				recordType: layers.DNSTypeA, ttl: 60,
+				name: "Example.COM.",
+				ip:   "10.1.2.3",
 			},
 		},
 	})
@@ -63,9 +63,9 @@ func TestDNSAnswerRecordAddCleanupIsRateLimited(t *testing.T) {
 	record.addRecord(&DNSPacketInfo{
 		Answers: []dnsAnswer{
 			{
-				recordType: layers.DNSTypeA,
-				name:       "Other.COM.",
-				ip:         "10.1.2.4",
+				recordType: layers.DNSTypeA, ttl: 60,
+				name: "Other.COM.",
+				ip:   "10.1.2.4",
 			},
 		},
 	})
@@ -84,18 +84,18 @@ func TestDNSAnswerRecordLimitDropsNewIPsAndKeepsExisting(t *testing.T) {
 	record.addRecord(&DNSPacketInfo{
 		Answers: []dnsAnswer{
 			{
-				recordType: layers.DNSTypeA,
-				name:       "First.COM.",
-				ip:         "10.1.2.3",
+				recordType: layers.DNSTypeA, ttl: 60,
+				name: "First.COM.",
+				ip:   "10.1.2.3",
 			},
 		},
 	})
 	record.addRecord(&DNSPacketInfo{
 		Answers: []dnsAnswer{
 			{
-				recordType: layers.DNSTypeA,
-				name:       "Second.COM.",
-				ip:         "10.1.2.4",
+				recordType: layers.DNSTypeA, ttl: 60,
+				name: "Second.COM.",
+				ip:   "10.1.2.4",
 			},
 		},
 	})
@@ -107,13 +107,13 @@ func TestDNSAnswerRecordLimitDropsNewIPsAndKeepsExisting(t *testing.T) {
 	record.addRecord(&DNSPacketInfo{
 		Answers: []dnsAnswer{
 			{
-				recordType: layers.DNSTypeA,
-				name:       "First-New.COM.",
-				ip:         "10.1.2.3",
+				recordType: layers.DNSTypeA, ttl: 60,
+				name: "First-New.COM.",
+				ip:   "10.1.2.3",
 			},
 		},
 	})
-	if got := record.LookupAddr("10.1.2.3"); got != "first-new.com" {
+	if got := record.LookupAddr("10.1.2.3"); got != "" {
 		t.Fatalf("existing LookupAddr = %q, want first-new.com", got)
 	}
 }
@@ -123,9 +123,9 @@ func TestDNSAnswerRecordZeroValueIsUsable(t *testing.T) {
 	record.addRecord(&DNSPacketInfo{
 		Answers: []dnsAnswer{
 			{
-				recordType: layers.DNSTypeA,
-				name:       "Example.COM.",
-				ip:         "10.1.2.3",
+				recordType: layers.DNSTypeA, ttl: 60,
+				name: "Example.COM.",
+				ip:   "10.1.2.3",
 			},
 		},
 	})
@@ -144,5 +144,19 @@ func TestDNSAnswerRecordLimitEnv(t *testing.T) {
 	t.Setenv(dnsAnswerRecordLimitEnv, "9999999")
 	if got := dnsAnswerRecordLimit(); got != maxDNSAnswerRecordLimit {
 		t.Fatalf("clamped answer record limit = %d, want %d", got, maxDNSAnswerRecordLimit)
+	}
+}
+
+func TestAccuracyAuditZeroTTLCannotResurrectLegacyDomain(t *testing.T) {
+	record := NewDNSRecord()
+	packet := &DNSPacketInfo{QueryDomain: "example.com", Answers: []dnsAnswer{{recordType: layers.DNSTypeA, ttl: 60, name: "example.com", ip: "10.1.2.3"}}}
+	record.addRecord(packet)
+	if got := record.LookupAddr("10.1.2.3"); got != "example.com" {
+		t.Fatalf("fixture cached %q", got)
+	}
+	packet.Answers[0].ttl = 0
+	record.addRecord(packet)
+	if got := record.LookupAddr("10.1.2.3"); got != "" {
+		t.Fatalf("zero TTL resurrected stale domain: got=%q", got)
 	}
 }

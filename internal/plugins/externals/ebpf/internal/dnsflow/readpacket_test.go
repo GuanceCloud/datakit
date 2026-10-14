@@ -62,8 +62,8 @@ func TestReadPacketInfoFromDNSParser_ClonesAnswers(t *testing.T) {
 	parser.dns.Answers = []layers.DNSResourceRecord{
 		{
 			Name: []byte("mysql.default.svc.cluster.local"),
-			Type: layers.DNSTypeA,
-			IP:   net.IPv4(172, 16, 162, 15),
+			Type: layers.DNSTypeA, Class: layers.DNSClassIN,
+			IP: net.IPv4(172, 16, 162, 15),
 		},
 	}
 

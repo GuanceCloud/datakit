@@ -255,7 +255,7 @@ datakit monitor
 ```
 
 <figure markdown>
-  ![](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/datakit-crd-ingress.png){ width="800" }
+  ![Ingress data collection](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/datakit-crd-ingress.png){ width="800" }
 </figure>
 
 You can also log in to [<<<custom_key.brand_name>>> Platform](https://www.<<<custom_key.brand_main_domain>>>/){:target="_blank"}, "Indicator"-"Viewer" to view metric data

@@ -11,6 +11,7 @@ import (
 
 	bstoml "github.com/BurntSushi/toml"
 	"github.com/stretchr/testify/assert"
+
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/config"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/election"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io/dataway"
@@ -242,7 +243,7 @@ func Test_upgradeMainConfInstance(t *T.T) {
 				c := config.DefaultConfig()
 				c.Logging = &config.LoggerCfg{
 					Log:           "/some/path",
-					ErrorLog:      "/var/log/datakit/error.log",
+					ErrorLog:      c.Logging.ErrorLog,
 					GinLog:        "/some/gin/log",
 					Level:         "debug",
 					Rotate:        128,

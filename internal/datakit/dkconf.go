@@ -378,6 +378,10 @@ ulimit = 64000
   # NOTE: Empty to disable whitelist
   node_whitelist = []
 
+  # Kubernetes only: label selector for this Node, checked at startup.
+  # When both filters are set, the name whitelist and selector must match.
+  node_label_selector = ""
+
   # Optional DataKit Operator URL. Use Operator if its startup check passes,
   # otherwise DataWay/Kodo. The provider stays fixed until DataKit restarts.
   operator_url = ""

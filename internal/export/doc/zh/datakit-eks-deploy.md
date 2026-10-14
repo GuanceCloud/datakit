@@ -9,7 +9,7 @@ DataKit 为 Amazon EKS 集群提供按命名空间、集群、Pod 不同维度�
 ## 架构图 {#architecture-overview}
 
 <figure markdown>
-  ![](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/datakit-eks-architecture-overview.png){ width="800" }
+  ![架构图](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/datakit-eks-architecture-overview.png){ width="800" }
   <figcaption>架构图</figcaption>
 </figure>
 
@@ -26,7 +26,7 @@ DataKit 为 Amazon EKS 集群提供按命名空间、集群、Pod 不同维度�
     - 点击「集成」菜单，然后选择 「DataKit」页签，复制 `DK_DATAWAY` 参数 如下图：
 
 <figure markdown>
-  ![](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/datakit-eks-zh-get-datawayurl.png){ width="800" }
+  ![获取数据接入地址](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/datakit-eks-zh-get-datawayurl.png){ width="800" }
   <figcaption></figcaption>
 </figure>  
 
@@ -120,7 +120,7 @@ datakit  datakit  1  2024-01-12 14:50:07.880846 +0800 CST  deployed  datakit-1.2
 - <<<custom_key.brand_name>>>平台验证
 
 <figure markdown>
-  ![](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/datakit-eks-zh-verify.png){ width="800" }
+  ![验证](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/datakit-eks-zh-verify.png){ width="800" }
   <figcaption>验证</figcaption>
 </figure>
 
@@ -136,7 +136,7 @@ datakit  datakit  1  2024-01-12 14:50:07.880846 +0800 CST  deployed  datakit-1.2
 
 
 <figure markdown>
-  ![](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/datakit-eks-zh-get-datawayurl.png){ width="800" }
+  ![复制地址](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/datakit-eks-zh-get-datawayurl.png){ width="800" }
   <figcaption>复制地址</figcaption>
 </figure>
   
@@ -225,7 +225,7 @@ datakit  datakit  1  2024-01-12 14:50:07.880846 +0800 CST  deployed  datakit-1.2
 - <<<custom_key.brand_name>>>平台验证
 
 <figure markdown>
-  ![](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/datakit-eks-zh-verify.png){ width="800" }
+  ![验证](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/datakit-eks-zh-verify.png){ width="800" }
   <figcaption>验证</figcaption>
 </figure>
 

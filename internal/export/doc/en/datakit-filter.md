@@ -190,7 +190,7 @@ Here, `nil/null` is not case sensitive and can be written in various forms such 
 You can view the filtering using the `datakit monitor -V` command:
 
 <figure markdown>
-  ![](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/filter-monitor.png){ width="800" }
+  ![View filter filtering](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/filter-monitor.png){ width="800" }
   <figcaption>View filter filtering</figcaption>
 </figure>
 

@@ -4,6 +4,7 @@
 package protodec
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/GuanceCloud/cliutils/point"
@@ -181,12 +182,13 @@ type ProtoMeta struct {
 	InnerID    int64
 
 	// req, resp ;; sys_thread, user_thread
-	Threads [2][2]int32
+	Threads [2][2]uint64
 }
 
 type ProtoData struct {
 	Meta      ProtoMeta
 	KVs       point.KVs
+	HTTP      *HTTPTransaction
 	Cost      int64
 	Duration  int64
 	Direction comm.Direcion
@@ -196,8 +198,8 @@ type ProtoData struct {
 }
 
 type threadTrace interface {
-	Insert(d comm.Direcion, pid int32, thrID [2]int32, ts0_1 uint64) (id int64)
-	GetInnerID(pid int32, thrID [2]int32, ts uint64) int64
+	Insert(d comm.Direcion, pid int32, thrID [2]uint64, ts0_1 uint64) (id int64)
+	GetInnerID(pid int32, thrID [2]uint64, ts uint64) int64
 }
 
 type ProtoDecPipe interface {
@@ -226,4 +228,57 @@ func Init() {
 	_protoSet.RegisterDetector(ProtoPgsql, PgsqlProtoDetect)
 
 	_protoSet.RegisterAggregator(ProtoHTTP, newHTTPAggP)
+}
+
+// HTTPTransaction is the numeric/string summary consumed by aggregation.
+// Point fields are optional and created only for detailed output.
+type HTTPTransaction struct {
+	Method, Path, Host, Version string
+	Status                      int
+	ReadBytes, WrittenBytes     int64
+	GRPCStatus                  int
+	GRPCMessage                 string
+}
+
+func (h *HTTPTransaction) Fields(proto L7Protocol) point.KVs {
+	kvs := make(point.KVs, 0, 12)
+	kvs = appendKV(kvs, comm.FieldBytesRead, h.ReadBytes)
+	kvs = appendKV(kvs, comm.FieldBytesWritten, h.WrittenBytes)
+	kvs = appendKV(kvs, comm.FieldHTTPMethod, h.Method)
+	kvs = appendKV(kvs, comm.FieldHTTPRoute, h.Path)
+	if h.Host != "" {
+		kvs = appendKV(kvs, comm.FieldHTTPHost, h.Host)
+	}
+	if proto == ProtoHTTP {
+		kvs = appendKV(kvs, comm.FieldHTTPVersion, h.Version)
+	}
+	kvs = appendKV(kvs, comm.FieldHTTPStatusCode, strconv.Itoa(h.Status))
+	kvs = appendKV(kvs, comm.FieldStatus, httpCode2Status(h.Status))
+	if proto == ProtoGRPC {
+		if h.GRPCMessage != "" {
+			kvs = appendKV(kvs, comm.FieldGRPCMessage, h.GRPCMessage)
+		}
+		kvs = appendKV(kvs, comm.FieldGRPCStatusCode, strconv.Itoa(h.GRPCStatus))
+	}
+	kvs = appendKV(kvs, comm.FieldOperation, proto.String())
+	return appendKV(kvs, comm.FieldResource, h.Method+" "+h.Path)
+}
+
+func (data *ProtoData) PointFields() point.KVs {
+	if data.KVs == nil && data.HTTP != nil {
+		data.KVs = data.HTTP.Fields(data.L7Proto)
+	}
+	return data.KVs
+}
+
+// PossibleHTTPStart preserves split method, response and HTTP/2 preface
+// prefixes. It is an exclusion hint only when no other decoder is enabled.
+func PossibleHTTPStart(prefix []byte) bool {
+	for _, start := range []string{"GET ", "POST ", "PUT ", "HEAD ", "PATCH ", "DELETE ", "OPTIONS ", "CONNECT ", "TRACE ", "HTTP/", "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"} {
+		n := min(len(prefix), len(start))
+		if string(prefix[:n]) == start[:n] {
+			return true
+		}
+	}
+	return false
 }

@@ -529,7 +529,7 @@ github.com/cihub/seelog/archive
 github.com/cihub/seelog/archive/gzip
 github.com/cihub/seelog/archive/tar
 github.com/cihub/seelog/archive/zip
-# github.com/cilium/ebpf v0.11.0
+# github.com/cilium/ebpf v0.11.0 => github.com/GuanceCloud/ebpf v0.11.0-dk.1
 ## explicit; go 1.19
 github.com/cilium/ebpf
 github.com/cilium/ebpf/asm
@@ -1555,6 +1555,9 @@ github.com/pmezard/go-difflib/difflib
 # github.com/power-devops/perfstat v0.0.0-20210106213030-5aafc221ea8c
 ## explicit; go 1.14
 github.com/power-devops/perfstat
+# github.com/prometheus-community/pro-bing v0.8.0
+## explicit; go 1.24.0
+github.com/prometheus-community/pro-bing
 # github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring v0.51.2
 ## explicit; go 1.14
 github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring
@@ -2929,3 +2932,4 @@ sigs.k8s.io/yaml
 # k8s.io/sample-cli-plugin => k8s.io/sample-cli-plugin v0.25.0
 # k8s.io/sample-controller => k8s.io/sample-controller v0.25.0
 # google.golang.org/grpc => google.golang.org/grpc v1.51.0
+# github.com/cilium/ebpf => github.com/GuanceCloud/ebpf v0.11.0-dk.1

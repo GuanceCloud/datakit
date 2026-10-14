@@ -58,6 +58,8 @@ type ifaceInfomation struct {
 	routeIfIndex   int
 
 	lastTPacketStats tpacketStatsSnapshot
+	captureDone      chan struct{}
+	gatherDone       chan struct{}
 }
 
 type namespaceCaptureRuntime struct {
@@ -81,16 +83,34 @@ func (rt *namespaceCaptureRuntime) stopCapture(key [2]string) {
 	if iface.cacel != nil {
 		iface.cacel()
 	}
+	if iface.captureDone != nil {
+		<-iface.captureDone
+	}
 	if iface.conns != nil {
 		iface.conns.signalStop()
 	}
+	if iface.gatherDone != nil {
+		<-iface.gatherDone
+	}
 	delete(rt.ifaces, key)
+}
+
+func (rt *namespaceCaptureRuntime) cancelCaptures() {
+	if rt == nil {
+		return
+	}
+	for _, iface := range rt.ifaces {
+		if iface != nil && iface.cacel != nil {
+			iface.cacel()
+		}
+	}
 }
 
 func (rt *namespaceCaptureRuntime) stopAllCaptures() {
 	if rt == nil {
 		return
 	}
+	rt.cancelCaptures()
 	for key := range rt.ifaces {
 		rt.stopCapture(key)
 	}
@@ -454,19 +474,28 @@ func (m *netlogMonitor) startNamespaceCapture(nsInf *netnsInformation, idx [2]st
 	}
 	conns.trustLocal = plan.trustLocal
 
-	m.attachNamespaceCapture(nsInf.nsUID, idx, &ifaceInfomation{
+	iface := &ifaceInfomation{
 		cacel:          cacel,
 		ifaces:         idx,
 		conns:          conns,
 		h:              h,
 		sharedHostPeer: plan.mode == captureModeHostPeer,
 		routeIfIndex:   plan.routeIfIndex,
-	})
+		gatherDone:     make(chan struct{}),
+	}
+	m.attachNamespaceCapture(nsInf.nsUID, idx, iface)
 	time.Sleep(time.Millisecond * 100)
 	if plan.mode != captureModeHostPeer {
-		go conns.CapturePacket(ctx, idx[0], idx[1], nsInf.nsUID, h)
+		iface.captureDone = make(chan struct{})
+		go func() {
+			defer close(iface.captureDone)
+			conns.CapturePacket(ctx, idx[0], idx[1], nsInf.nsUID, h)
+		}()
 	}
-	go conns.Gather(ctx, nsInf.nicIPsCache)
+	go func() {
+		defer close(iface.gatherDone)
+		conns.Gather(context.Background(), nsInf.nicIPsCache)
+	}()
 
 	if !nsInf.nns.portListenWatching() {
 		go nsInf.nns.tcpPortListenWatcher(ctx, m.portListen, nsInf.snapshotPIDs)

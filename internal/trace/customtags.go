@@ -129,8 +129,8 @@ func (c *CustomTags) ddTraceMetricKey(metricKey string) string {
 }
 
 func (c *CustomTags) DDTraceRegexKey(meta map[string]string) (map[string]string, point.KVs) {
-	c.lock.Lock()
-	defer c.lock.Unlock()
+	c.lock.RLock()
+	defer c.lock.RUnlock()
 	var kvs point.KVs
 	for k, v := range meta {
 		if k == "runtime-id" {

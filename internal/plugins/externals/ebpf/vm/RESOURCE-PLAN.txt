@@ -1,0 +1,85 @@
+eBPF issue 3262 资源与采集准确性实施计划（2026-10-13）
+
+目标
+降低持续分配与瞬时峰值，避免将采集缺口解释为业务流量下降；保持 DataKit measurement、category、字段/tag 类型及单位兼容。
+分支：3222-feat-ebpf-i686。原始基线：cfac15f689f3265fa077ff67646b7f3fafb4bab2。
+
+阶段 1：正确性（已实现）
+1. 外部子进程由 exec.Cmd.Wait 单一回收；异常退出有退避重启；暂停与退出可中断启动重试。
+2. 网络事件归还对象池时整体清零，保留 payload 容量；归还后不再访问。
+3. HTTP 头部单独有界缓存，完成后释放；大 body 不会挤掉合法 header。
+4. HTTP/HTTP2 聚合独立于详细日志；Network/Metric 全量，日志与 trace 按精确比例采样。
+
+阶段 2：状态与诊断（已实现）
+TCP cached socket 身份在活体 tuple 不一致时退休并重建，防止漏掉释放/创建钩子后复用指针沿用旧端点。
+1. 流与聚合身份采用二进制 key、紧凑内部 bucket ID，不再 hex/JSON 化。
+2. 内核扫描暂存变化集并预检容量，完整扫描成功后提交；失败不推进已有水位。
+3. 最终记录交接成功后才从 map 删除。保留不可变编码重试及显式丢弃计数。
+4. ACK 只更新队列标量；诊断保留有界结构化状态与增量 tuple 索引，按查询生成展示字段。
+5. apiflow 不再加载六个无引用的 conntrack map。
+
+阶段 3：热路径（已实现；三种内核最终验收通过；4.15 连续三轮通过）
+1. 单个 per-CPU scratch 承载事件与 payload，perf 只传实际长度；旧 verifier 输出长度显式约束。已完成且字节位置可验证的 I/O，用户缓冲区读取失败用单独标记并允许抓包恢复；真实事件缺口和不可定位的明文失败仍使流失效。
+2. 回调先过滤再复制，NAT 补全在事务完成时进行；Native TCP perf 连续记录直接解析，跨环边界复用 scratch。
+3. HTTP 解码提供 typed 摘要；聚合用二进制 IP key，锁只覆盖更新；详细 Point 在采样/准入之后构造。
+4. netflow 按 64 Point 流式构造与编码，直接转移编码 buffer，减少全量 Point 峰值与一次整批复制。
+5. 默认关闭每连接 Protobuf 基础标签缓存；L4 指标按实例贡献汇总并在退出时释放。
+6. L7 队列每 worker 默认 4096 项，所有 worker 合计事件对象/payload 预算 32 MiB。该预算不包含 Go 堆管理、channel 存储、kernel map 或 RSS。
+7. 记录 TCP 当期统计贡献，NAT/角色在同一上报窗口补全时将已有计数和 RTT 样本迁移到正确桶；移除旧桶贡献后的最大值按已退休与活跃贡献重算。该独立状态只供账本持有，诊断历史不保留其指针；UDP 保持按观察时的后端分别计量。关闭记录退休前再做一次原始时间窗下的 NAT 补全，每扫描最多 1024 次；该工作也在完整扫描成功、预检容量之后统一交接。
+8. 校正真实零前缀 IPv6、mapped IPv4 的聚合身份以及 RTT sum/count 权重；TCP 代际内保留已验证 NAT 端点；NAT 修复索引发布后再次校验版本并有限重试。
+9. 排序队列增量记录对象/payload 容量；有 TCP 字节位置的连续 burst 提前排空，缺口仍保留等待窗口。仅启用 HTTP 时尽早排除确定不兼容的二进制前缀；TLS 识别、延迟明文和拆分 HTTP 前缀仍有回归覆盖。
+10. HTTP 聚合 16 个分片，整体原子切换窗口。全局新 key 数量受原 HTTP_AGG_LIMIT 限制，已有 key 在容量满时仍累加。
+11. 排除不支持的协议时，同时按 tuple 与已验证 TCP base 清掉对应抓包恢复 payload；保留 handshake 身份、关闭退休和新 generation 重新准入，避免不需要解析的业务挤占 HTTP 恢复缓存。
+12. Trace 构造前同时按条数和字节准入，当前、前一、构造中与正在交接的窗口合计默认 64 MiB；字段对象/字符串按保守估算收费，该数字不是总 RSS 上限。
+13. Bash perf 回调只做校验、提前采样和固定结构拥有的复制入队；用户名查询与 Point 构造移到有界消费者，关闭时排空已接受记录。
+14. 自身指标分开缓存条数和字节；新增 cache_bytes_total 字段及 cache.bytes 明细，既有字段类型保持一致。
+
+阶段 4：后续架构工作（部分实现，剩余事项仍需验证）
+1. L4/L7/DNS 共享抓包与初始解码，维持独立损失域；保留 loopback 和无法覆盖的 namespace fallback。
+2. 已复用进程目录快照与 namespace 代表 PID 检查，host 优先及 inode 稳定排序；按实际采集目标排序和整个进程的 ring、解析、状态、诊断与输出统一预算尚未完成。
+3. 六类 decoder 增量记账已完成；按功能裁剪仍被通用 syscall 程序引用的 TLS map 尚未完成，需要配套对象或明确引用裁剪。
+4. 补全更大规模、多业务长驻及 24 小时以上的组合插件压力场景；实际客户内核/CNI 上进行灰度。
+
+验收要求
+同一负载同时核对最终计数、角色、NAT、loss/gap、map 写入失败、队列丢弃、字段类型；并记录 RSS/活堆、B/op、allocs/op、GC、CPU 和 syscall。
+要求 amd64、i386、4.15/no-BTF 的原生验证；arm64 构建验证与原生验证区分。
+
+已得到的同机基准
+1. 10k/65k 连接稳定诊断发布：0 B/op、0 allocs/op；ACK 标量更新：0 B/op、0 allocs/op。
+2. 空 comm、无 NAT map 的 65k 不变连接完整恢复扫描：664 B/op、14 allocs/op（包含固定自身指标工作）；不代表实际 NAT 开启的所有成本。
+3. HTTP 摘要 export：496 B、5 allocs/事务；完整字段 export：1568 B、33 allocs/事务。
+4. HTTP 聚合同负载 4 worker 基准（每 worker 不同对端、复用 KVs）：基线 195.6–200.5 ns/op、16 B/op、2 allocs/op；分片版本 63.47–70.17 ns/op、0 B/op、0 allocs/op。不是整个节点 CPU 的缩减比例。
+5. 现代 perf 64 B payload：记录 2256 B -> 272 B；单 scratch 容量 2264 B/CPU，删除原 8192 B/CPU 额外 scratch。
+TCP 当期统计贡献独立结构为 352 B/活跃连接（amd64）；65,536 个约 22 MiB 原始结构容量，用于精确归属迁移。诊断不持有该结构；不包含分配器开销。
+分配量不能当作常驻 RSS，原始 clone 与完整扫描基准不能直接当作同一操作做百分比比较。
+
+配置迁移
+sampling_rate / sampling_rate_pts_per_min 现在仅约束详细 Logging/Tracing；已有 0 或未配置仍保留禁用采样的行为。
+聚合统计保持全量，已有低 sampling_rate 的配置会增加 Network 点数，需要结合真实聚合基数评估上报量。
+DKE_NETLOG_BASE_KV_CACHE 默认 false；显式 true 可恢复原缓存策略。输出 schema 不变。
+
+证据目录
+/home/vico/ebpf-refactor-validation/issue-3262/implementation/
+已完成的原生验收摘要：vm/RESOURCE-VALIDATION.txt
+原始审查与复现：/home/vico/ebpf-refactor-validation/issue-3262/data-path/
+上述临时验收目录已于 2026-10-13 在磁盘清理中删除；仓库保留本计划与 RESOURCE-VALIDATION.txt，改动源码及验收摘要另有独立磁盘备份。
+
+后续共享采集架构的实现约束（尚未实现，不能算本次已验证能力）
+
+CaptureCoordinator 统一管理 namespace/接口身份与 lease。host peer/veth 路由由现有 L4 引擎发布，必须验证方向和目标 namespace。无法验证路由、loopback、独立 CNI 接口保持 fallback；不得把 host namespace 直接当成 pod namespace。
+PacketIngress 只解析一次以太网/IP/传输头，输出包含源 namespace、ifindex、方向、TCP seq/base、时间和借用 payload 的内部 envelope。VLAN、IPv6 扩展头、VXLAN 与 TCP/UDP DNS 继续有可验证路径。borrowed 数据只能在读回调内使用；异步分发通过单次拥有的复制和引用计数 buffer，最后一个消费者释放。
+L4/L7 payload/DNS 为独立消费者，独立容量、丢弃、loss epoch 和生命周期。单个消费者队列满只使其自己的状态失效；物理 socket 丢包对同源消费者发布损失。不能让日志解析或 exporter 阻塞 packet/perf 主读取。
+ResourceBudget 统一记录可计费资源的保留、转移和释放：ring 映射容量、owned packet/IO、decoder 未完成状态、trace、诊断历史和输出 bytes。采用核心连接计数优先、payload 恢复次之、详细日志最后的准入顺序；满时保留权威水位，公开降级/丢弃，不能 LRU 淘汰连接计数。
+Kernel map 的容量、实际条数和预算估计单独展示；Go GOMEMLIMIT、保留字节及共享 cgroup 剩余内存均不能作为总 RSS 的硬保证。每一种收费对象先在生命周期单测中验证 reserve/transfer/release，再接入统一预算。
+NamespaceCatalog 复用进程发现和 generation，由活跃/需要补全的连接提出请求。固定排序和 lease，优先真实采集目标；覆盖不足公开为 capability，不能把没有响应解释为业务网络超时。
+验收再加入多 namespace 的 hostNetwork、同节点 pod、跨节点 VXLAN、替换 pod、无 host peer CNI、共享消费者限流、packet loss、慢发送和关闭尾部排空，比较原始计数及角色、请求配对和 DNS timeout 污染。
+
+2026-10-13 内存与 perf 复查补充
+已修正非 2 的幂 CPU 数下的 perf 数据页预算超额取整，并压缩 HTTP message-start 元数据。布局、独立堆实验及后续优先级见 vm/RESOURCE-MEMORY-REVIEW.txt。共享抓包、诊断存储和统一全局预算仍未完成。
+
+2026-10-13 CPU 复查补充
+已实现有界 HTTP 块扫描与 reader 复用、诊断 dirty/retired 发布、原生 batch 读取和旧核 iterator/syscall buffer 复用。精确基线、真实 kernel map 验证和剩余空间见 vm/RESOURCE-CPU-REVIEW.txt；全进程 CPU/24h 客户灰度尚未完成。
+
+2026-10-13 内存/CPU 续轮补充
+已实现六种 decoder 增量记账、framed stream 值元数据压缩与逐批尾部整理、TCP 序号修正、H2 stream 索引、packet decoder 重用、目录/namespace 发现重用，以及 BPF 重复清零和 scratch 查询删除。HTTP 重用标准 header parser，补正大小写/URI authority 并保留 Datadog 采样语义。
+详见 vm/RESOURCE-STATE-REVIEW.txt。最终源码重新通过 i386 4.15、i386 6.1、amd64 6.1 no-BTF 原生验收；arm64 仅构建通过。共享物理 ring、按 I/O 目标 lease、全局预算、TLS map 裁剪和 24h 客户灰度仍未完成。

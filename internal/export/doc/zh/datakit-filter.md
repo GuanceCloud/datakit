@@ -198,7 +198,7 @@ Filter 的主要功能就是数据筛选，其筛选依据是通过一定的筛�
 使用 `datakit monitor -V` 命令可以查看过滤情况：
 
 <figure markdown>
-  ![](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/filter-monitor.png){ width="800" }
+  ![查看 filter 过滤情况](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/filter-monitor.png){ width="800" }
   <figcaption>查看 filter 过滤情况</figcaption>
 </figure>
 

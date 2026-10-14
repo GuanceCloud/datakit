@@ -23,25 +23,6 @@ func SetLogger(nl *logger.Logger) {
 	log = nl
 }
 
-func deltaSet(oldSet, newSet map[string]struct{}) (removed map[string]struct{}, added map[string]struct{}) {
-	added = make(map[string]struct{})
-	removed = make(map[string]struct{})
-
-	for item := range newSet {
-		if _, ok := oldSet[item]; !ok {
-			added[item] = struct{}{}
-		}
-	}
-
-	for item := range oldSet {
-		if _, ok := newSet[item]; !ok {
-			removed[item] = struct{}{}
-		}
-	}
-
-	return removed, added
-}
-
 func shortID(parts ...string) string {
 	var buf bytes.Buffer
 	for _, part := range parts {
@@ -56,11 +37,13 @@ func resolveHostBinaryPath(pid int, procPath string) string {
 	if pid <= 0 || procPath == "" {
 		return ""
 	}
-	resolved := sharedResolverCache.Resolve(HostProc(strconv.Itoa(pid)), procPath)
-	if candidate := normalizeProcfsBinaryPath(resolved); candidate != "" && isRegularFile(candidate) {
+	// The proc root portal follows this process's actual mounts directly and
+	// avoids reconstructing overlay mounts for each new container binary.
+	if candidate := resolveViaProcRootPortal(HostProc(strconv.Itoa(pid), "root"), procPath); candidate != "" {
 		return candidate
 	}
-	if candidate := resolveViaProcRootPortal(HostProc(strconv.Itoa(pid), "root"), procPath); candidate != "" {
+	resolved := sharedResolverCache.Resolve(HostProc(strconv.Itoa(pid)), procPath)
+	if candidate := normalizeProcfsBinaryPath(resolved); candidate != "" && isRegularFile(candidate) {
 		return candidate
 	}
 	if rootPath, err := readProcessRootPath(pid); err == nil && rootPath != "" {
@@ -76,20 +59,10 @@ func resolveHostBinaryPathFromProcFD(dirfd int, pid int, procPath string) string
 	if pid <= 0 || procPath == "" {
 		return ""
 	}
-	resolved := sharedResolverCache.Resolve(HostProc(strconv.Itoa(pid)), procPath)
-	if candidate := normalizeProcfsBinaryPath(resolved); candidate != "" && isRegularFile(candidate) {
-		return candidate
-	}
 	if dirfd >= 0 {
-		procRootPortal := filepath.Join("/proc/self/fd", strconv.Itoa(dirfd), "root")
-		if candidate := resolveViaProcRootPortal(procRootPortal, procPath); candidate != "" {
+		portal := filepath.Join("/proc/self/fd", strconv.Itoa(dirfd), "root")
+		if candidate := resolveViaProcRootPortal(portal, procPath); candidate != "" {
 			return candidate
-		}
-		if rootPath, err := readProcessRootPathFromProcFD(dirfd, pid); err == nil && rootPath != "" {
-			candidate := normalizeProcfsBinaryPath(filepath.Join(rootPath, procPath))
-			if candidate != "" && isRegularFile(candidate) {
-				return candidate
-			}
 		}
 	}
 	return resolveHostBinaryPath(pid, procPath)
@@ -102,11 +75,8 @@ func resolveViaProcRootPortal(procRoot string, procPath string) string {
 	trimmedPath := strings.TrimPrefix(procPath, string(filepath.Separator))
 	candidate := normalizeProcfsBinaryPath(filepath.Join(procRoot, trimmedPath))
 	if candidate != "" && isRegularFile(candidate) {
-		if resolved, err := filepath.EvalSymlinks(candidate); err == nil {
-			if resolved = normalizeProcfsBinaryPath(resolved); resolved != "" {
-				return resolved
-			}
-		}
+		// proc root is a magic link into the target mount namespace. Resolving
+		// its textual symlink target would lose that namespace and use our root.
 		return candidate
 	}
 	return ""
@@ -148,4 +118,14 @@ func newCache(maxCost int64, counters int64) *ristretto.Cache {
 	}
 
 	return cache
+}
+
+// Proc portals and pinned descriptor paths are already reachable from this
+// collector. HOST_ROOT applies only to paths reconstructed in the host mounts.
+func processBinaryPath(path string) string {
+	root := filepath.Clean(HostProc()) + string(filepath.Separator)
+	if strings.HasPrefix(path, root) || strings.HasPrefix(path, "/proc/self/fd/") {
+		return path
+	}
+	return HostRoot(path)
 }

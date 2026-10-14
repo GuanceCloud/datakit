@@ -1,5 +1,36 @@
 # Changelog
 
+## 2.15.0(2026/10/14) {#cl-2.15.0}
+
+This release is an iterative release, with the following main updates:
+
+### New Features {#cl-2.15.0-new}
+
+- Added eBPF support for native Linux i386/i686 kernels, node network diagnostic metrics, and diagnostic logs (#3222, #3264)
+- Election eligibility now supports Kubernetes Node label selectors; label or rule changes require a restart (#3211)
+- Added Oracle Data Guard replication lag metrics, disabled by default (#3240)
+- Added SNMP device reachability, optional ICMP latency and packet-loss metrics, and the `datakit snmp walk` command; ICMP is disabled by default (#3245, #3248)
+- Added sampled, sanitized MongoDB execution plans, disabled by default (#3247)
+- DDTrace now supports custom latency buckets, interface-level SLO metrics, and Span Kind filtering (#3258)
+
+### Bug Fixes {#cl-2.15.0-fix}
+
+- Fixed Windows offline installation replacing files before stopping the service, false success reports, and reinstall/uninstall issues (#3254)
+- Fixed MySQL, PostgreSQL, Oracle, SQL Server, OceanBase, and Doris initializing database connections before being elected Leader (#3211, #3263)
+- Fixed non-HTTP spans contributing to DDTrace Apdex and related metrics, and reduced tag-processing lock contention (#3259)
+
+### Improvements {#cl-2.15.0-opt}
+
+- Improved Kubernetes Event collection recovery. Startup and Leader transitions replay retained events from the preceding 10 seconds, which may produce duplicates (#3256)
+- Updated Pipeline JIT to v0.1.5, improving Go regex and output compatibility (#3260)
+- Added Chinese and English guides for ingesting Google Cloud logs through Pub/Sub (!4219)
+
+### Compatibility Adjustments {#cl-2.15.0-brk}
+
+- Network diagnostics are enabled by default with `ebpf-net`, adding metric and log uploads. Logs may include processes, endpoints, and plaintext DNS query names. Set `network_diagnostics = false` to disable diagnostics (#3264)
+
+---
+
 ## 2.14.3(2026/10/09) {#cl-2.14.3}
 
 ### Bug Fixes {#cl-2.14.3-fix}

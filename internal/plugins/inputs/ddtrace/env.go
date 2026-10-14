@@ -34,6 +34,9 @@ func (ipt *Input) GetENVDoc() []*inputs.ENVInfo {
 		{FieldName: "ApmtelemetryRouteEnable", Type: doc.Boolean, Default: `true`, Desc: "Enable route `/telemetry/proxy/api/v2/apmtelemetry` and collect JVM metadata.", DescZh: "开启路由 `/telemetry/proxy/api/v2/apmtelemetry` 并接收 JVM 数据"},
 		{FieldName: "TracingMetricTagBlacklist", Type: doc.JSON, Example: "`'[\"tag_a\", \"tag_b\"]'`", Desc: "Blacklist of tags in the metric: \"tracing_metrics\"", DescZh: "指标集 tracing_metrics 中标签的黑名单"},
 		{FieldName: "TracingMetricTagWhitelist", Type: doc.JSON, Example: "`'[\"tag_c\", \"tag_d\"]'`", Desc: "Whitelist of tags in the metric: \"tracing_metrics\"", DescZh: "指标集 tracing_metrics 中标签的白名单"},
+		{FieldName: "TracingMetricLatencyBuckets", Type: doc.JSON, Example: "`'[100000, 1200000, 1800000, 3000000, 5000000]'`", Desc: "Default DDTrace latency bucket boundaries in microseconds (maximum 50)", DescZh: "DDTrace 默认延迟桶上界，单位微秒（最多 50 个）"},
+		{FieldName: "TracingMetricLatencyBucketRules", Type: doc.JSON, Example: "`'[{\"service\":\"checkout\",\"resource\":\"GET /pay\",\"buckets\":[100000,1200000]}]'`", Desc: "Exact service and resource latency bucket rules (maximum 32)", DescZh: "按 service 和 resource 精确匹配的延迟桶规则（最多 32 条）"},
+		{FieldName: "TracingMetricLatencySpanKinds", Type: doc.JSON, Example: "`'[\"server\"]'`", Desc: "Optional span.kind filter for matched interface rules", DescZh: "仅对命中接口规则的 Span 生效的 span.kind 过滤"},
 		{FieldName: "TracingMetricQPSEnable", ENVName: "TRACING_METRIC_QPS_ENABLE", Type: doc.Boolean, Default: `false`, Desc: "Collect one-second QPS from spans containing http.method or http.status_code.", DescZh: "从包含 http.method 或 http.status_code 的 span 采集秒级 QPS"},
 		{FieldName: "TracingMetricQPSTags", ENVName: "TRACING_METRIC_QPS_TAGS", Type: doc.JSON, Example: "`'[\"service\", \"env\", \"http_method\"]'`", Desc: "Tags used to group tracing QPS.", DescZh: "tracing QPS 的分组标签"},
 		{FieldName: "TracingMetricQPSMaxSeries", ENVName: "TRACING_METRIC_QPS_MAX_SERIES", Type: doc.Int, Default: `1000`, Desc: "Maximum QPS tag combinations per reporting window.", DescZh: "每个上报窗口中 QPS 标签组合的最大数量"},
@@ -74,6 +77,9 @@ func (ipt *Input) ReadEnv(envs map[string]string) {
 		"ENV_INPUT_DDTRACE_TRACING_METRIC_ENABLE",
 		"ENV_INPUT_DDTRACE_TRACING_METRIC_TAG_BLACKLIST",
 		"ENV_INPUT_DDTRACE_TRACING_METRIC_TAG_WHITELIST",
+		"ENV_INPUT_DDTRACE_TRACING_METRIC_LATENCY_BUCKETS",
+		"ENV_INPUT_DDTRACE_TRACING_METRIC_LATENCY_BUCKET_RULES",
+		"ENV_INPUT_DDTRACE_TRACING_METRIC_LATENCY_SPAN_KINDS",
 		"ENV_INPUT_DDTRACE_TRACING_METRIC_QPS_ENABLE",
 		"ENV_INPUT_DDTRACE_TRACING_METRIC_QPS_TAGS",
 		"ENV_INPUT_DDTRACE_TRACING_METRIC_QPS_MAX_SERIES",
@@ -208,6 +214,27 @@ func (ipt *Input) ReadEnv(envs map[string]string) {
 				log.Warnf("parse %s=%s failed: %s", key, value, err.Error())
 			} else {
 				ipt.TracingMetricEnable = ok
+			}
+		case "ENV_INPUT_DDTRACE_TRACING_METRIC_LATENCY_BUCKETS":
+			var buckets []float64
+			if err := json.Unmarshal([]byte(value), &buckets); err != nil {
+				log.Warnf("parse %s failed: %s", key, err)
+			} else {
+				ipt.TracingMetricLatencyBuckets = buckets
+			}
+		case "ENV_INPUT_DDTRACE_TRACING_METRIC_LATENCY_BUCKET_RULES":
+			var rules []TracingMetricLatencyBucketRule
+			if err := json.Unmarshal([]byte(value), &rules); err != nil {
+				log.Warnf("parse %s failed: %s", key, err)
+			} else {
+				ipt.TracingMetricLatencyBucketRules = rules
+			}
+		case "ENV_INPUT_DDTRACE_TRACING_METRIC_LATENCY_SPAN_KINDS":
+			var kinds []string
+			if err := json.Unmarshal([]byte(value), &kinds); err != nil {
+				log.Warnf("parse %s failed: %s", key, err)
+			} else {
+				ipt.TracingMetricLatencySpanKinds = kinds
 			}
 		case "ENV_INPUT_DDTRACE_TRACING_METRIC_QPS_ENABLE":
 			if ok, err := strconv.ParseBool(value); err != nil {

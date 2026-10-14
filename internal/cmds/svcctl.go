@@ -9,12 +9,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"os/user"
 	"runtime"
 	"time"
 
 	"github.com/kardianos/service"
+
 	cp "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/colorprint"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/config"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
@@ -116,21 +116,17 @@ func stopDatakit() error {
 		return err
 	}
 
-	// BUG: current service package can't Control service under windows, we use powershell's command instead
-	if runtime.GOOS == datakit.OSWindows {
-		cmd := exec.Command("powershell", []string{"Stop-Service", "datakit"}...)
-		return cmd.Run()
-	}
-
 	svc, err := dkservice.NewService()
 	if err != nil {
 		return err
 	}
-
 	return stopService(svc)
 }
 
 func stopService(svc service.Service) error {
+	if svc.Platform() == "windows-service" {
+		return dkservice.DefaultLifecycle().Stop(svc)
+	}
 	if svc.Platform() != "linux-systemd" {
 		status, err := svc.Status()
 		if err != nil {
@@ -162,11 +158,6 @@ func stopService(svc service.Service) error {
 }
 
 func startDatakit() error {
-	if runtime.GOOS == datakit.OSWindows {
-		cmd := exec.Command("powershell", []string{"Start-Service", "datakit"}...)
-		return cmd.Run()
-	}
-
 	svc, err := dkservice.NewService()
 	if err != nil {
 		return err
@@ -187,28 +178,15 @@ func startService(svc service.Service) error {
 		return err
 	}
 
-	if status == service.StatusRunning {
+	if status == service.StatusRunning && svc.Platform() != "windows-service" {
 		l.Info("datakit service is already running")
 		return nil
 	}
 
-	if err := service.Control(svc, "install"); err != nil {
-		l.Warnf("install service failed: %s, ignored", err)
-	}
-
-	if err := svc.Start(); err != nil {
-		return err
-	}
-
-	return nil
+	return svc.Start()
 }
 
 func RestartDatakit() error {
-	if runtime.GOOS == datakit.OSWindows {
-		cmd := exec.Command("powershell", []string{"Restart-Service", "datakit"}...)
-		return cmd.Run()
-	}
-
 	if err := isRoot(); err != nil {
 		return err
 	}
@@ -240,12 +218,8 @@ func uninstallDatakit() error {
 		return err
 	}
 
-	if err := service.Control(svc, "stop"); err != nil {
-		return err
-	}
-
 	l.Info("uninstall datakit...")
-	return service.Control(svc, "uninstall")
+	return dkservice.DefaultLifecycle().Uninstall(svc)
 }
 
 func reinstallDatakit(mc *config.Config) error {
@@ -269,9 +243,9 @@ func reinstallDatakit(mc *config.Config) error {
 	}
 
 	l.Info("re-install datakit...")
-	if err := service.Control(svc, "install"); err != nil {
+	if err := dkservice.DefaultLifecycle().Replace(svc); err != nil {
 		return err
 	}
 
-	return service.Control(svc, "start")
+	return svc.Start()
 }

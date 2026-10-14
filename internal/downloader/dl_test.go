@@ -10,6 +10,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -54,7 +56,9 @@ func TestExtractReplacesRegularFile(t *testing.T) {
 
 	info, err := os.Stat(target)
 	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o755), info.Mode().Perm())
+	if runtime.GOOS != "windows" {
+		assert.Equal(t, os.FileMode(0o755), info.Mode().Perm())
+	}
 }
 
 type errReader struct{}
@@ -64,15 +68,11 @@ func (errReader) Read(_ []byte) (int, error) {
 }
 
 func TestExtractRegularFileKeepsExistingFileOnCopyError(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("windows keeps the legacy remove-and-write behavior")
-	}
-
 	dir := t.TempDir()
 	target := filepath.Join(dir, "apm_launcher.so")
 	require.NoError(t, os.WriteFile(target, []byte("old launcher"), 0o755))
 
-	require.Error(t, extractRegularFile(errReader{}, target, 0o755))
+	require.Error(t, WriteFileAtomic(errReader{}, target, 0o755))
 
 	data, err := os.ReadFile(target)
 	require.NoError(t, err)
@@ -81,4 +81,28 @@ func TestExtractRegularFileKeepsExistingFileOnCopyError(t *testing.T) {
 	matches, err := filepath.Glob(filepath.Join(dir, ".dl.tmp.*"))
 	require.NoError(t, err)
 	assert.Empty(t, matches)
+}
+
+func TestDownloadHTTPFailureKeepsExistingFile(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "package missing", http.StatusNotFound)
+	}))
+	defer srv.Close()
+	file := filepath.Join(t.TempDir(), "datakit.tar.gz")
+	require.NoError(t, os.WriteFile(file, []byte("old package"), 0o644))
+	for _, downloadOnly := range []bool{false, true} {
+		require.ErrorContains(t, Download(srv.Client(), srv.URL, file, false, downloadOnly), "HTTP 404")
+		data, err := os.ReadFile(file)
+		require.NoError(t, err)
+		assert.Equal(t, "old package", string(data))
+	}
+}
+
+func TestDownloadOnlyCopyFailureKeepsExistingFile(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "datakit.tar.gz")
+	require.NoError(t, os.WriteFile(file, []byte("old package"), 0o644))
+	require.Error(t, doDownload(errReader{}, file))
+	data, err := os.ReadFile(file)
+	require.NoError(t, err)
+	assert.Equal(t, "old package", string(data))
 }

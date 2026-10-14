@@ -195,11 +195,17 @@ func encodeFlatPointRecords(records []FlatPointRecord, rawStrings, rawTags, rawK
 }
 
 func encodeFlatPointRecordsInto(dst []byte, records []FlatPointRecord, rawStrings, rawTags, rawKeys bool) ([]byte, error) {
+	// A warm batch already owns capacity. Avoid walking every input value
+	// again just to predict capacity; bounded writes can grow it when needed.
+	capacity := cap(dst)
+	if capacity < pointWireHeaderBytes {
+		capacity = flatPointRecordCapacity(records)
+	}
 	writer, err := newPointWriterBuffer(
 		"PPF1",
 		FlatPointABIVersion,
 		len(records),
-		flatPointRecordCapacity(records),
+		capacity,
 		dst,
 	)
 	if err != nil {
@@ -220,18 +226,23 @@ func encodeFlatPointRecordsInto(dst []byte, records []FlatPointRecord, rawString
 }
 
 func DecodeFlatPoints(input []byte) ([]Point, error) {
+	nodes := 0
+	return decodeFlatPointsWithNodes(input, &nodes)
+}
+
+// Reuse the enclosing mutation batch's budget for child Point envelopes.
+func decodeFlatPointsWithNodes(input []byte, nodes *int) ([]Point, error) {
 	count, cursor, err := pointEnvelope(input, "PPF1", FlatPointABIVersion)
 	if err != nil {
 		return nil, err
 	}
 	points := make([]Point, 0, count)
-	nodes := 0
 	for index := 0; index < count; index++ {
 		record, err := cursor.lengthPrefixed()
 		if err != nil {
 			return nil, err
 		}
-		point, err := record.point(0, &nodes)
+		point, err := record.point(0, nodes)
 		if err != nil {
 			return nil, err
 		}

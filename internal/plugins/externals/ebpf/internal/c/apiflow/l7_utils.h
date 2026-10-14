@@ -14,8 +14,7 @@
 #include <uapi/linux/udp.h>
 
 #include "../netflow/netflow_utils.h"
-#include "../conntrack/maps.h"
-#include "../process_sched/goidtid.h"
+#include "thread_identity.h"
 #include "bpfmap_l7.h"
 
 #include "bpf_helpers.h"
@@ -40,7 +39,6 @@ enum
     HTTP_METHOD_OPTIONS,
     HTTP_METHOD_PATCH,
 
-    // TODO: parse such HTTP data.
     HTTP_METHOD_CONNECT,
     HTTP_METHOD_TRACE
 };
@@ -81,7 +79,7 @@ static __always_inline __u8 get_sk_inf(void *sk, sk_inf_t *dst, __u8 force)
         if (force != 0)
         {
             sk_inf_t i = {0};
-            i.index = 1;
+            i.index = 0; // known connection gaps, not a fetched atomic ordinal
             get_uni_id(&i.uni_id);
             __u64 pid_tgid = bpf_get_current_pid_tgid();
 
@@ -91,13 +89,15 @@ static __always_inline __u8 get_sk_inf(void *sk, sk_inf_t *dst, __u8 force)
             }
 
             i.skptr = (u64)sk;
+            i.read_base = read_copied_seq(sk);
+            i.write_base = read_write_seq(sk);
             // May fail due to exceeding the upper limit of the number of elements
             bpf_map_update_elem(&mp_sk_inf, &sk, &i, BPF_NOEXIST);
 
             inf = (sk_inf_t *)bpf_map_lookup_elem(&mp_sk_inf, &sk);
             if (inf != NULL)
             {
-                __u8 val = 0;
+                id_generator_t val = {};
                 bpf_map_update_elem(&mp_protocol_filter, &sk, &val, BPF_NOEXIST);
             }
         }
@@ -106,10 +106,13 @@ static __always_inline __u8 get_sk_inf(void *sk, sk_inf_t *dst, __u8 force)
     if (inf != NULL)
     {
         __builtin_memcpy(dst, inf, sizeof(sk_inf_t));
-        __sync_fetch_and_add(&inf->index, 1);
         return 1;
     }
 
+    if (force)
+        api_count_failure(API_CONNECTIONS_FULL);
+    else
+        api_count_failure(API_CONNECTION_UNOBSERVED);
     return 0;
 }
 
@@ -119,32 +122,31 @@ static __always_inline void del_sk_inf(void *sk)
 }
 
 // args: syscall_rw_arg_t, syscall_rw_v_arg_t; dst: netwrk_data_t
-#define read_net_meta(args, pid_tgid, dst)                            \
-    do                                                                \
-    {                                                                 \
-        __u64 ts = bpf_ktime_get_ns();                                \
-        struct sock *sk = NULL;                                       \
-        if (!get_sk_with_typ(args->skt, &sk, SOCK_STREAM))            \
-        {                                                             \
-            goto cleanup;                                             \
-        };                                                            \
-        __u8 found = get_sk_inf(sk, &dst->meta.sk_inf, 1);            \
-        if (found == 0)                                               \
-        {                                                             \
-            goto cleanup;                                             \
-        }                                                             \
-        dst->meta.ts = args->ts;                                      \
-        dst->meta.ts_tail = ts;                                       \
-        dst->meta.tid_utid = pid_tgid << 32;                          \
-        dst->meta.tcp_seq = args->tcp_seq;                            \
-        dst->meta.func_id = fn;                                       \
-        dst->meta.original_size = ctx->ret;                           \
-                                                                      \
-        __u64 *goid = bpf_map_lookup_elem(&bmap_tid2goid, &pid_tgid); \
-        if (goid != NULL)                                             \
-        {                                                             \
-            dst->meta.tid_utid |= *goid;                              \
-        }                                                             \
+#define read_net_meta(args, pid_tgid, dst)                                                         \
+    do                                                                                             \
+    {                                                                                              \
+        __u64 ts = bpf_ktime_get_ns();                                                             \
+        struct sock *sk = NULL;                                                                    \
+        socket_io_order_t *ordered = bpf_map_lookup_elem(&mp_socket_io_order, &pid_tgid);          \
+        if (fn != P_USR_SSL_READ && fn != P_USR_SSL_WRITE && ordered)                              \
+            sk = (struct sock *)ordered->sk;                                                       \
+        else if (!get_sk_with_typ(args->skt, &sk, SOCK_STREAM))                                    \
+            goto cleanup;                                                                          \
+        __u8 found = get_sk_inf(sk, &dst->meta.sk_inf, 0);                                         \
+        if (ordered && (ordered->identity.ktime != dst->meta.sk_inf.uni_id.ktime ||                \
+                        ordered->identity.id != dst->meta.sk_inf.uni_id.id))                       \
+            goto cleanup;                                                                          \
+        if (found == 0)                                                                            \
+        {                                                                                          \
+            goto cleanup;                                                                          \
+        }                                                                                          \
+        dst->meta.ts = args->ts;                                                                   \
+        dst->meta.ts_tail = ts;                                                                    \
+        fill_thread_identity(&dst->meta, pid_tgid);                                                       \
+        dst->meta.tcp_seq = args->tcp_seq;                                                         \
+        dst->meta.func_id = fn;                                                                    \
+        dst->meta.original_size = ctx->ret;                                                        \
+                                                                                                   \
     } while (0)
 
 static __always_inline bool net_filtered(__u64 pid_tgid, void *sock_ptr)
@@ -155,11 +157,12 @@ static __always_inline bool net_filtered(__u64 pid_tgid, void *sock_ptr)
         return false;
     }
 
-    __u8 *val = bpf_map_lookup_elem(&mp_protocol_filter, &sock_ptr);
-    if (val != NULL && *val == 1)
-    {
+    id_generator_t *blocked = bpf_map_lookup_elem(&mp_protocol_filter, &sock_ptr);
+    sk_inf_t *inf = bpf_map_lookup_elem(&mp_sk_inf, &sock_ptr);
+    // Delayed userspace decisions at a reused address apply only to their own lifetime.
+    if (blocked && inf && blocked->ktime == inf->uni_id.ktime && blocked->id == inf->uni_id.id &&
+        blocked->cpu_id == inf->uni_id.cpu_id)
         return false;
-    }
 
     return true;
 }
@@ -251,323 +254,113 @@ struct buf_iovec
     __u8 data[BUF_IOVEC_LEN];
 };
 
+// Older verifiers have a 100k explored-instruction budget. Keep the prefix
+// bounded there; completed byte counts and explicit framing gaps stay exact.
+#ifdef DK_LEGACY_CONST_IMM
 enum
 {
-    BOUNDED_L7_CAPTURE_SIZE = 256,
+    BOUNDED_L7_CAPTURE_SIZE = 256
 };
-
-static __always_inline __u32 bounded_capture_bucket(__s64 size)
-{
-    if (size <= 0)
-    {
-        return 0;
-    }
-
-    if (size >= BOUNDED_L7_CAPTURE_SIZE)
-    {
-        return BOUNDED_L7_CAPTURE_SIZE;
-    }
-    if (size >= 192)
-    {
-        return 192;
-    }
-    if (size >= 128)
-    {
-        return 128;
-    }
-    if (size >= 96)
-    {
-        return 96;
-    }
-    if (size >= 64)
-    {
-        return 64;
-    }
-    if (size >= 52)
-    {
-        return 52;
-    }
-    if (size >= 48)
-    {
-        return 48;
-    }
-    if (size >= 32)
-    {
-        return 32;
-    }
-    if (size >= 16)
-    {
-        return 16;
-    }
-    if (size >= 8)
-    {
-        return 8;
-    }
-    if (size >= 4)
-    {
-        return 4;
-    }
-    if (size >= 2)
-    {
-        return 2;
-    }
-    return 1;
-}
-
-#ifdef DK_LEGACY_APIFLOW_MINIMAL
-static __always_inline __u32 legacy_capture_bucket(__s64 size)
-{
-    return bounded_capture_bucket(size);
-}
-#endif
-
-#define LEGACY_COPY_PAYLOAD_CASES(dst, src, capture_size, done_stmt) \
-    do                                                                \
-    {                                                                 \
-        if ((capture_size) == BOUNDED_L7_CAPTURE_SIZE)                \
-        {                                                             \
-            bpf_probe_read((dst), 256, (src));                        \
-            done_stmt;                                                \
-        }                                                             \
-        if ((capture_size) == 192)                                    \
-        {                                                             \
-            bpf_probe_read((dst), 192, (src));                        \
-            done_stmt;                                                \
-        }                                                             \
-        if ((capture_size) == 128)                                    \
-        {                                                             \
-            bpf_probe_read((dst), 128, (src));                        \
-            done_stmt;                                                \
-        }                                                             \
-        if ((capture_size) == 96)                                     \
-        {                                                             \
-            bpf_probe_read((dst), 96, (src));                         \
-            done_stmt;                                                \
-        }                                                             \
-        if ((capture_size) == 64)                                     \
-        {                                                             \
-            bpf_probe_read((dst), 64, (src));                         \
-            done_stmt;                                                \
-        }                                                             \
-        if ((capture_size) == 52)                                     \
-        {                                                             \
-            bpf_probe_read((dst), 52, (src));                         \
-            done_stmt;                                                \
-        }                                                             \
-        if ((capture_size) == 48)                                     \
-        {                                                             \
-            bpf_probe_read((dst), 48, (src));                         \
-            done_stmt;                                                \
-        }                                                             \
-        if ((capture_size) == 32)                                     \
-        {                                                             \
-            bpf_probe_read((dst), 32, (src));                         \
-            done_stmt;                                                \
-        }                                                             \
-        if ((capture_size) == 16)                                     \
-        {                                                             \
-            bpf_probe_read((dst), 16, (src));                         \
-            done_stmt;                                                \
-        }                                                             \
-        if ((capture_size) == 8)                                      \
-        {                                                             \
-            bpf_probe_read((dst), 8, (src));                          \
-            done_stmt;                                                \
-        }                                                             \
-        if ((capture_size) == 4)                                      \
-        {                                                             \
-            bpf_probe_read((dst), 4, (src));                          \
-            done_stmt;                                                \
-        }                                                             \
-        if ((capture_size) == 2)                                      \
-        {                                                             \
-            bpf_probe_read((dst), 2, (src));                          \
-            done_stmt;                                                \
-        }                                                             \
-        if ((capture_size) == 1)                                      \
-        {                                                             \
-            bpf_probe_read((dst), 1, (src));                          \
-            done_stmt;                                                \
-        }                                                             \
-    } while (0)
-
-#define LEGACY_MEMCPY_PAYLOAD_CASES(dst, src, capture_size, done_stmt) \
-    do                                                                 \
-    {                                                                  \
-        if ((capture_size) == BOUNDED_L7_CAPTURE_SIZE)                 \
-        {                                                              \
-            __builtin_memcpy((dst), (src), 256);                       \
-            done_stmt;                                                 \
-        }                                                              \
-        if ((capture_size) == 192)                                     \
-        {                                                              \
-            __builtin_memcpy((dst), (src), 192);                       \
-            done_stmt;                                                 \
-        }                                                              \
-        if ((capture_size) == 128)                                     \
-        {                                                              \
-            __builtin_memcpy((dst), (src), 128);                       \
-            done_stmt;                                                 \
-        }                                                              \
-        if ((capture_size) == 96)                                      \
-        {                                                              \
-            __builtin_memcpy((dst), (src), 96);                        \
-            done_stmt;                                                 \
-        }                                                              \
-        if ((capture_size) == 64)                                      \
-        {                                                              \
-            __builtin_memcpy((dst), (src), 64);                        \
-            done_stmt;                                                 \
-        }                                                              \
-        if ((capture_size) == 52)                                      \
-        {                                                              \
-            __builtin_memcpy((dst), (src), 52);                        \
-            done_stmt;                                                 \
-        }                                                              \
-        if ((capture_size) == 48)                                      \
-        {                                                              \
-            __builtin_memcpy((dst), (src), 48);                        \
-            done_stmt;                                                 \
-        }                                                              \
-        if ((capture_size) == 32)                                      \
-        {                                                              \
-            __builtin_memcpy((dst), (src), 32);                        \
-            done_stmt;                                                 \
-        }                                                              \
-        if ((capture_size) == 16)                                      \
-        {                                                              \
-            __builtin_memcpy((dst), (src), 16);                        \
-            done_stmt;                                                 \
-        }                                                              \
-        if ((capture_size) == 8)                                       \
-        {                                                              \
-            __builtin_memcpy((dst), (src), 8);                         \
-            done_stmt;                                                 \
-        }                                                              \
-        if ((capture_size) == 4)                                       \
-        {                                                              \
-            __builtin_memcpy((dst), (src), 4);                         \
-            done_stmt;                                                 \
-        }                                                              \
-        if ((capture_size) == 2)                                       \
-        {                                                              \
-            __builtin_memcpy((dst), (src), 2);                         \
-            done_stmt;                                                 \
-        }                                                              \
-        if ((capture_size) == 1)                                       \
-        {                                                              \
-            __builtin_memcpy((dst), (src), 1);                         \
-            done_stmt;                                                 \
-        }                                                              \
-    } while (0)
-
-#define UPLOAD_NET_EVENT_CASE(ctx, cpu, events, capture_size, size)                         \
-    do                                                                                      \
-    {                                                                                       \
-        if ((capture_size) == (size))                                                       \
-        {                                                                                   \
-            bpf_perf_event_output((ctx), &mp_upload_netwrk_events, (cpu), (events),         \
-                                  sizeof(event_rec_t) + sizeof(net_event_comm_t) + (size)); \
-            goto upload_done;                                                              \
-        }                                                                                   \
-    } while (0)
-
-static __always_inline void read_network_data_from_vec(net_data_t *dst, struct iovec *vec,
-                                                       __u64 vlen, __s64 len_or_errno)
-{
-#ifdef DK_LEGACY_APIFLOW_MINIMAL
-    (void)vec;
-    (void)vlen;
-    (void)len_or_errno;
-    dst->meta.capture_size = 0;
-    return;
 #else
-    const __s64 payload_limit = sizeof(dst->payload);
-
-    if (len_or_errno <= 0)
-    {
-        dst->meta.capture_size = 0;
-        return;
-    }
-
+enum
+{
+    BOUNDED_L7_CAPTURE_SIZE = L7_BUFFER_SIZE
+};
+#endif
+static __always_inline void zero_capture(__u8 *payload)
+{
+    volatile __u64 *words = (volatile __u64 *)payload;
 #pragma unroll
-    for (int i = 0; i < 5; i++)
-    {
-        if (i >= vlen)
-        {
-            break;
-        }
-        struct iovec v = {0};
-        bpf_probe_read(&v, sizeof(v), vec + i);
-        int iov_len = v.iov_len;
-        if (iov_len > 0)
-        {
-            __s64 capture_len = (__s64)iov_len;
-            __u32 capture_size = 0;
-            if (capture_len <= 0)
-            {
-                continue;
-            }
-            if (capture_len > len_or_errno)
-            {
-                capture_len = len_or_errno;
-            }
-            if (capture_len > payload_limit)
-            {
-                capture_len = payload_limit;
-            }
-            capture_size = bounded_capture_bucket(capture_len);
-            if (capture_size == 0)
-            {
-                continue;
-            }
-            LEGACY_COPY_PAYLOAD_CASES(dst->payload, (__u8 *)v.iov_base, capture_size,
-                                      {
-                                          dst->meta.capture_size = capture_size;
-                                          return;
-                                      });
-        }
-    }
-
-    dst->meta.capture_size = 0;
-#endif
+    for (int i = 0; i < BOUNDED_L7_CAPTURE_SIZE / 8; i++)
+        words[i] = 0;
 }
-
-static __always_inline void read_netwrk_data(net_data_t *dst, __u8 *buf, __s64 len_or_errno)
+// Fixed-size helper calls keep this valid on pre-5.3 verifiers. Read only bytes
+// actually returned by the call, including non-power-of-two short messages.
+static __always_inline int copy_user_prefix(__u8 *dst, __u32 at, void *src, __u32 length,
+                                            __u32 limit)
 {
-#ifdef DK_LEGACY_APIFLOW_MINIMAL
-    __u32 capture_size = legacy_capture_bucket(len_or_errno);
-    if (capture_size == 0)
-    {
-        dst->meta.capture_size = 0;
-        return;
+    __u32 copied = 0;
+    if (length > limit || at > limit - length)
+        return -1;
+#define API_COPY_BIT(size)                                                                         \
+    if (limit >= (size) && (length & (size)))                                                      \
+    {                                                                                              \
+        __u64 offset = (at + copied) & (limit - 1);                                                \
+        if (offset > limit - (size))                                                               \
+            return -1;                                                                             \
+        if (bpf_probe_read(dst + offset, (size), (__u8 *)src + copied) < 0)                        \
+            return -1;                                                                             \
+        copied += (size);                                                                          \
     }
-
-    LEGACY_COPY_PAYLOAD_CASES(dst->payload, buf, capture_size,
-                              {
-                                  dst->meta.capture_size = capture_size;
-                                  return;
-                              });
-    dst->meta.capture_size = 0;
-#else
-    __u32 capture_size = bounded_capture_bucket(len_or_errno);
-    if (capture_size == 0)
-    {
-        dst->meta.capture_size = 0;
-        return;
-    }
-
-    LEGACY_COPY_PAYLOAD_CASES(dst->payload, buf, capture_size,
-                              {
-                                  dst->meta.capture_size = capture_size;
-                                  return;
-                              });
-    dst->meta.capture_size = 0;
-#endif
+    API_COPY_BIT(2048)
+    API_COPY_BIT(1024)
+    API_COPY_BIT(512)
+    API_COPY_BIT(256)
+    API_COPY_BIT(128)
+    API_COPY_BIT(64)
+    API_COPY_BIT(32)
+    API_COPY_BIT(16)
+    API_COPY_BIT(8)
+    API_COPY_BIT(4)
+    API_COPY_BIT(2)
+    API_COPY_BIT(1)
+#undef API_COPY_BIT
+    return 0;
 }
 
-static __always_inline struct socket *get_socket_from_fd(
-    struct task_struct *task, int fd)
+static __always_inline void read_netwrk_data(net_data_t *dst, __u8 *buf, __s64 size)
+{
+    __u32 length = size > BOUNDED_L7_CAPTURE_SIZE ? BOUNDED_L7_CAPTURE_SIZE : size;
+    dst->meta.capture_size = 0;
+    zero_capture(dst->payload);
+    if (size <= 0)
+        return;
+    if (copy_user_prefix(dst->payload, 0, buf, length, BOUNDED_L7_CAPTURE_SIZE) < 0)
+    {
+        api_count_failure(API_USER_READ);
+        dst->meta.flags |= 8; /* completed I/O; packet recovery may supply payload */
+        return;
+    }
+    dst->meta.capture_size = length;
+}
+
+static __always_inline void read_network_data_from_vec(net_data_t *dst, struct dk_user_iovec *vec,
+                                                       __u64 vlen, __s64 size)
+{
+    __u32 at = 0;
+    zero_capture(dst->payload);
+    dst->meta.capture_size = 0;
+    if (size <= 0)
+        return;
+    __u32 wanted = size > 256 ? 256 : size;
+#pragma unroll
+    for (int i = 0; i < 8; i++)
+    {
+        if (i >= vlen || at >= wanted)
+            break;
+        struct dk_user_iovec part = {};
+        if (bpf_probe_read(&part, sizeof(part), vec + i) < 0)
+        {
+            api_count_failure(API_USER_READ);
+            dst->meta.flags |= 8; /* completed I/O; packet recovery may supply payload */
+            return;
+        }
+        __u32 n = part.iov_len > wanted - at ? wanted - at : part.iov_len;
+        if (n &&
+            copy_user_prefix(dst->payload, at, (void *)(unsigned long)part.iov_base, n, 256) < 0)
+        {
+            api_count_failure(API_USER_READ);
+            dst->meta.flags |= 8; /* completed I/O; packet recovery may supply payload */
+            return;
+        }
+        at += n;
+    }
+    dst->meta.capture_size = at;
+    if (at < wanted)
+        api_count_failure(API_VECTOR_TRUNCATED);
+}
+
+static __always_inline struct socket *get_socket_from_fd(struct task_struct *task, int fd)
 {
     if (task == NULL || fd < 0)
     {
@@ -578,10 +371,8 @@ static __always_inline struct socket *get_socket_from_fd(
     __u64 offset = 0;
     offset = load_offset_task_struct_files();
 
-    bpf_probe_read(
-        &files, sizeof(files),
-        (__u8 *)task +
-            offset); // bpf_probe_read(&files, sizeof(files), &task->files);
+    DK_READ_KERNEL_PTR(&files,
+                       (__u8 *)task + offset); // DK_READ_KERNEL_PTR(&files, &task->files);
 
     if (files == NULL)
     {
@@ -591,10 +382,8 @@ static __always_inline struct socket *get_socket_from_fd(
     struct fdtable *fdt = NULL;
     offset = load_offset_files_struct_fdt();
 
-    bpf_probe_read(
-        &fdt, sizeof(fdt),
-        (__u8 *)files +
-            offset); // bpf_probe_read(&fdt, sizeof(fdt), &files->fdt);
+    DK_READ_KERNEL_PTR(&fdt,
+                       (__u8 *)files + offset); // DK_READ_KERNEL_PTR(&fdt, &files->fdt);
 
     if (fdt == NULL)
     {
@@ -609,27 +398,24 @@ static __always_inline struct socket *get_socket_from_fd(
     }
 
     struct file **farry = NULL;
-    bpf_probe_read(&farry, sizeof(farry), &fdt->fd);
+    DK_READ_KERNEL_PTR(&farry, (__u8 *)fdt + DK_KPTR_SIZE);
     if (farry == NULL)
     {
         return NULL;
     }
 
     struct file *skfile = NULL;
-    bpf_probe_read(&skfile, sizeof(skfile), farry + fd);
+    DK_READ_KERNEL_PTR(&skfile, (__u8 *)farry + (__u64)fd * DK_KPTR_SIZE);
     if (skfile == NULL)
     {
         return NULL;
     }
 
-    // TODO: check file ops
-    // if (skfile->f_op == &socket_file_ops) {
-    //}
-
     struct socket *skt = NULL;
     offset = load_offset_file_private_data();
 
-    DK_READ_VALUE(skt, skfile, offset); // bpf_probe_read(&skt, sizeof(skt), &skfile->private_data);
+    DK_READ_KERNEL_PTR(&skt, dk_offset_ptr(skfile, offset)); // bpf_probe_read(&skt, sizeof(skt),
+                                                             // &skfile->private_data);
     if (skt == NULL)
     {
         return NULL;
@@ -638,8 +424,8 @@ static __always_inline struct socket *get_socket_from_fd(
     // check is socket
     struct file *file_addr = NULL;
     offset = load_offset_socket_file();
-    DK_READ_VALUE(file_addr, skt, offset); // bpf_probe_read(&file_addr,
-                                           // sizeof(file_addr), &skt->file);
+    DK_READ_KERNEL_PTR(&file_addr, dk_offset_ptr(skt, offset)); // bpf_probe_read(&file_addr,
+                                                                // sizeof(file_addr), &skt->file);
     if (file_addr != skfile)
     {
         return NULL;
@@ -648,9 +434,7 @@ static __always_inline struct socket *get_socket_from_fd(
     return skt;
 }
 
-static __always_inline int get_sk(struct socket *skt,
-                                  struct sock **sk,
-                                  enum sock_type *sktype)
+static __always_inline int get_sk(struct socket *skt, struct sock **sk, enum sock_type *sktype)
 {
     __u64 offset_socket_sk = load_offset_socket_sk();
     if (offset_socket_sk == 0)
@@ -659,7 +443,7 @@ static __always_inline int get_sk(struct socket *skt,
     }
 
     struct proto_ops *ops = NULL;
-    DK_READ_VALUE(ops, skt, offset_socket_sk + sizeof(void *));
+    DK_READ_KERNEL_PTR(&ops, dk_offset_ptr(skt, offset_socket_sk + DK_KPTR_SIZE));
     if (ops == NULL)
     {
         return -1;
@@ -667,17 +451,13 @@ static __always_inline int get_sk(struct socket *skt,
 
     bpf_probe_read(sktype, sizeof(short), &skt->type);
 
-    DK_READ_INTO(sk, skt, offset_socket_sk);
+    DK_READ_KERNEL_PTR(sk, dk_offset_ptr(skt, offset_socket_sk));
 
     return 0;
 }
 
-static __always_inline void init_ssl_sockfd(void *ssl_ctx, __u32 fd)
-{
-    bpf_map_update_elem(&bpfmap_ssl_ctx_sockfd, &ssl_ctx, &fd, BPF_ANY);
-}
-
-static __always_inline bool get_sk_with_typ(struct socket *skt, struct sock **sk_ptr, enum sock_type sk_type)
+static __always_inline bool get_sk_with_typ(struct socket *skt, struct sock **sk_ptr,
+                                            enum sock_type sk_type)
 {
     enum sock_type typ = 0;
     bool need_fallback = false;
@@ -710,10 +490,10 @@ static __always_inline bool get_sk_with_typ(struct socket *skt, struct sock **sk
 #pragma unroll
     for (__u32 i = 0; i < 8; i++)
     {
-        __u32 socket_sk_offset = i * sizeof(void *);
+        __u32 socket_sk_offset = i * DK_KPTR_SIZE;
         struct sock *candidate = NULL;
 
-        bpf_probe_read(&candidate, sizeof(candidate), (__u8 *)skt + socket_sk_offset);
+        DK_READ_KERNEL_PTR(&candidate, (__u8 *)skt + socket_sk_offset);
         if (candidate == NULL)
         {
             continue;
@@ -734,12 +514,15 @@ static __always_inline bool get_sk_with_typ(struct socket *skt, struct sock **sk
 static __always_inline net_data_t *get_net_data_percpu()
 {
     __s32 index = 0;
-    net_data_t *data = bpf_map_lookup_elem(&mp_network_data_per_cpu, &index);
-    if (data == NULL)
+    net_upload_t *upload = bpf_map_lookup_elem(&mp_network_data_per_cpu, &index);
+    if (upload == NULL)
     {
         return NULL;
     }
+    net_data_t *data = &upload->data;
     __builtin_memset(&data->meta, 0, sizeof(data->meta));
+    // Successful reads initialize their captured prefix. Zero-payload close,
+    // sendfile and splice events export metadata only.
     bpf_get_current_comm(&data->meta.comm, KERNEL_TASK_COMM_LEN);
 
     return data;
@@ -747,92 +530,105 @@ static __always_inline net_data_t *get_net_data_percpu()
 
 static __always_inline void try_upload_net_events(void *ctx, net_data_t *data)
 {
-    network_events_t *events = get_net_events();
-    if (events == NULL)
+    __u32 zero = 0;
+    __u64 *sequence = bpf_map_lookup_elem(&mp_event_sequence, &zero);
+    if (!sequence)
     {
+        api_failure_data(API_OUTPUT_FAILED, data);
         return;
     }
-
+    // Per-CPU probe execution is serialized. Ordinary increments work on 4.15,
+    // whereas fetched atomic increments require newer BPF instruction sets.
+    *sequence += 1;
+    data->meta.source_seq = *sequence;
+    __u64 *epoch = bpf_map_lookup_elem(&mp_apiflow_loss_epoch, &zero);
+    if (!epoch)
+    {
+        api_failure_data(API_OUTPUT_FAILED, data);
+        return;
+    }
+    data->meta.loss_epoch = *epoch;
+    data->meta.flags |= 1;
+    void *sk = (void *)data->meta.sk_inf.skptr;
+    sk_inf_t *inf = bpf_map_lookup_elem(&mp_sk_inf, &sk);
+    if (inf && inf->uni_id.ktime == data->meta.sk_inf.uni_id.ktime &&
+        inf->uni_id.id == data->meta.sk_inf.uni_id.id)
+        data->meta.sk_inf.index = inf->index;
+    // data is the embedded scratch value returned by get_net_data_percpu.
+    // Preserve that owned map-value pointer instead of looking it up again.
+    net_upload_t *upload = (net_upload_t *)((char *)data - __builtin_offsetof(net_upload_t, data));
+    __u32 size = data->meta.capture_size;
+    if (size > BOUNDED_L7_CAPTURE_SIZE)
+    {
+        api_failure_data(API_OUTPUT_FAILED, data);
+        return;
+    }
+    // Zero-payload records still carry byte counts, close and loss metadata.
+    upload->batch.num = 1;
+    upload->batch.bytes = sizeof(net_event_comm_t) + size;
+    upload->event.num = 1;
+    upload->event.bytes = size;
+    // Query CPU before computing the length: older verifiers do not preserve
+    // scalar bounds through a stack spill across this helper call.
     __u64 cpu = bpf_get_smp_processor_id();
-
-    int capture_size = data->meta.capture_size;
-    if (capture_size < 0)
-    {
-        capture_size = 0;
-    }
-    else if (capture_size > L7_BUFFER_SIZE)
-    {
-        capture_size = L7_BUFFER_SIZE;
-    }
-
-    if (data->meta.func_id != P_SYSCALL_CLOSE)
-    {
-        if (capture_size == 0)
-        {
-            return;
-        }
-
-        __u64 min_capture_size = load_apiflow_min_capture_size();
-        if (is_syscall_net_event(data->meta.func_id) &&
-            min_capture_size > 0 &&
-            (__u64)capture_size < min_capture_size)
-        {
-            return;
-        }
-    }
-
-    net_event_t *net_event = (net_event_t *)(events->payload);
-    events->rec.num = 1;
-    events->rec.bytes = sizeof(net_event_comm_t) + capture_size;
-    if (events->rec.bytes > L7_EVENT_SIZE)
-    {
-        events->rec.bytes = L7_EVENT_SIZE;
-    }
-
-    net_event->event_comm.rec.num = 1;
-    net_event->event_comm.rec.bytes = capture_size;
-    bpf_probe_read(&net_event->event_comm.meta, sizeof(data->meta), &data->meta);
-    if (capture_size > 0)
-    {
-#ifdef DK_LEGACY_APIFLOW_MINIMAL
-        LEGACY_MEMCPY_PAYLOAD_CASES(net_event->payload, data->payload, capture_size,
-                                    {
-                                        goto payload_copy_done;
-                                    });
-#else
-        LEGACY_MEMCPY_PAYLOAD_CASES(net_event->payload, data->payload, capture_size,
-                                    {
-                                        goto payload_copy_done;
-                                    });
+    __u64 output_size = sizeof(event_rec_t) + sizeof(net_event_comm_t) + size;
+#ifdef DK_LEGACY_CONST_IMM
+    // The legacy prefix is at most 256 bytes (464 including the headers).
+    // __volatile__ bypasses the kernel-header volatile(...) workaround, and
+    // memory clobber keeps the emitted mask after the CPU helper.
+    __asm__ __volatile__("%0 &= 511" : "+r"(output_size) : : "memory");
 #endif
-payload_copy_done:
-        ;
+    long result = bpf_perf_event_output(ctx, &mp_upload_netwrk_events, cpu, upload, output_size);
+    if (result < 0)
+        api_failure_data(API_OUTPUT_FAILED, data);
+}
+
+static __always_inline void mark_api_gap(struct sock *sk)
+{
+    sk_inf_t *inf = bpf_map_lookup_elem(&mp_sk_inf, &sk);
+    if (inf)
+        __sync_fetch_and_add(&inf->index, 1);
+}
+
+// Nested socket I/O discovers the fd for SSL objects created before attachment.
+// The plaintext return probe emits the record; ciphertext syscalls are
+// suppressed.
+static __always_inline bool tls_socket_io(__u64 tid, struct socket *skt, __s32 fd, struct sock *sk)
+{
+    ssl_read_args_t *args = bpf_map_lookup_elem(&bpfmap_ssl_read_args, &tid);
+    if (!args)
+        return false;
+    args->skt = skt;
+    args->tcp_seq = args->rw == MSG_READ ? read_copied_seq(sk) : read_write_seq(sk);
+    ssl_key_t key = {.ctx = (__u64)args->ctx, .pid = tid >> 32};
+    ssl_binding_t empty = {.read_fd = -1, .write_fd = -1};
+    ssl_binding_t *binding = bpf_map_lookup_elem(&bpfmap_ssl_ctx_sockfd, &key);
+    if (!binding)
+    {
+        bpf_map_update_elem(&bpfmap_ssl_ctx_sockfd, &key, &empty, BPF_NOEXIST);
+        binding = bpf_map_lookup_elem(&bpfmap_ssl_ctx_sockfd, &key);
     }
+    if (!binding)
+    {
+        api_failure_sk(API_ARGS_FULL, sk);
+        return true;
+    }
+    int side = args->rw == MSG_READ ? 0 : 1;
+    if (side == 0)
+        binding->read_fd = fd;
+    else
+        binding->write_fd = fd;
+    binding->skptr[side] = (__u64)sk;
+    sk_inf_t *inf = bpf_map_lookup_elem(&mp_sk_inf, &sk);
+    if (inf)
+        __builtin_memcpy(&binding->generation[side], &inf->uni_id, sizeof(id_generator_t));
 
-    UPLOAD_NET_EVENT_CASE(ctx, cpu, events, capture_size, 0);
-    UPLOAD_NET_EVENT_CASE(ctx, cpu, events, capture_size, 1);
-    UPLOAD_NET_EVENT_CASE(ctx, cpu, events, capture_size, 2);
-    UPLOAD_NET_EVENT_CASE(ctx, cpu, events, capture_size, 4);
-    UPLOAD_NET_EVENT_CASE(ctx, cpu, events, capture_size, 8);
-    UPLOAD_NET_EVENT_CASE(ctx, cpu, events, capture_size, 16);
-    UPLOAD_NET_EVENT_CASE(ctx, cpu, events, capture_size, 32);
-    UPLOAD_NET_EVENT_CASE(ctx, cpu, events, capture_size, 48);
-    UPLOAD_NET_EVENT_CASE(ctx, cpu, events, capture_size, 52);
-    UPLOAD_NET_EVENT_CASE(ctx, cpu, events, capture_size, 64);
-    UPLOAD_NET_EVENT_CASE(ctx, cpu, events, capture_size, 96);
-    UPLOAD_NET_EVENT_CASE(ctx, cpu, events, capture_size, 128);
-    UPLOAD_NET_EVENT_CASE(ctx, cpu, events, capture_size, 192);
-    UPLOAD_NET_EVENT_CASE(ctx, cpu, events, capture_size, BOUNDED_L7_CAPTURE_SIZE);
-
-    bpf_perf_event_output(ctx, &mp_upload_netwrk_events, cpu, events, sizeof(network_events_t));
-upload_done:
-    events->rec.bytes = 0;
-    events->rec.num = 0;
+    return true;
 }
 
 static __always_inline bool put_rw_args(tp_syscall_rw_args_t *ctx, void *bpf_map, enum MSG_RW rw)
 {
-    if ((ctx == NULL) || ctx->fd < 3)
+    if ((ctx == NULL) || ctx->fd < 0)
     {
         return false;
     }
@@ -846,10 +642,11 @@ static __always_inline bool put_rw_args(tp_syscall_rw_args_t *ctx, void *bpf_map
     }
 
     syscall_rw_arg_t arg = {
-        .buf = ctx->buf,
+        .buf = (void *)(unsigned long)ctx->buf,
         .fd = ctx->fd,
         .skt = skt,
         .ts = bpf_ktime_get_ns(),
+        ._pad0 = rw,
     };
 
     struct sock *sk = NULL;
@@ -859,10 +656,15 @@ static __always_inline bool put_rw_args(tp_syscall_rw_args_t *ctx, void *bpf_map
         return false;
     }
 
+    if (tls_socket_io(pid_tgid, skt, ctx->fd, sk))
+        return false;
     if (!net_filtered(pid_tgid, sk))
     {
         return false;
     }
+    sk_inf_t initial = {};
+    if (!get_sk_inf(sk, &initial, 0))
+        return false;
 
     switch (rw)
     {
@@ -874,17 +676,19 @@ static __always_inline bool put_rw_args(tp_syscall_rw_args_t *ctx, void *bpf_map
         break;
     }
 
-    bpf_map_update_elem(bpf_map, &pid_tgid, &arg, BPF_ANY);
-
+    if (bpf_map_update_elem(bpf_map, &pid_tgid, &arg, BPF_ANY) < 0)
+    {
+        api_failure_sk(API_ARGS_FULL, sk);
+        return false;
+    }
     return true;
 }
 
 static __always_inline syscall_rw_arg_t *get_rw_args(void *bpf_map, __u64 *key)
 {
-    syscall_rw_arg_t *arg = (syscall_rw_arg_t *)bpf_map_lookup_elem(
-        bpf_map, key);
+    syscall_rw_arg_t *arg = (syscall_rw_arg_t *)bpf_map_lookup_elem(bpf_map, key);
 
-    if (arg == NULL || arg->fd <= 2) // fd 0-2: stdin, stdout, stderr
+    if (arg == NULL || arg->fd > 0x7fffffff) // fd 0-2: stdin, stdout, stderr
     {
         return NULL;
     }
@@ -897,9 +701,10 @@ static __always_inline void del_rw_args(void *bpf_map, __u64 *key)
     bpf_map_delete_elem(bpf_map, key);
 }
 
-static __always_inline bool put_rw_v_args(tp_syscall_rw_v_args_t *ctx, void *bpf_map, enum MSG_RW rw)
+static __always_inline bool put_rw_v_args(tp_syscall_rw_v_args_t *ctx, void *bpf_map,
+                                          enum MSG_RW rw)
 {
-    if ((ctx == NULL) || ctx->fd < 3)
+    if ((ctx == NULL) || ctx->fd < 0)
     {
         return false;
     }
@@ -914,10 +719,11 @@ static __always_inline bool put_rw_v_args(tp_syscall_rw_v_args_t *ctx, void *bpf
 
     syscall_rw_v_arg_t arg = {
         .fd = ctx->fd,
-        .vec = ctx->vec,
+        .vec = (struct dk_user_iovec *)(unsigned long)ctx->vec,
         .vlen = ctx->vlen,
         .skt = skt,
         .ts = bpf_ktime_get_ns(),
+        ._pad0 = rw,
     };
 
     struct sock *sk = NULL;
@@ -927,10 +733,15 @@ static __always_inline bool put_rw_v_args(tp_syscall_rw_v_args_t *ctx, void *bpf
         return false;
     }
 
+    if (tls_socket_io(pid_tgid, skt, ctx->fd, sk))
+        return false;
     if (!net_filtered(pid_tgid, sk))
     {
         return false;
     }
+    sk_inf_t initial = {};
+    if (!get_sk_inf(sk, &initial, 0))
+        return false;
 
     switch (rw)
     {
@@ -942,17 +753,19 @@ static __always_inline bool put_rw_v_args(tp_syscall_rw_v_args_t *ctx, void *bpf
         break;
     }
 
-    bpf_map_update_elem(bpf_map, &pid_tgid, &arg, BPF_ANY);
-
+    if (bpf_map_update_elem(bpf_map, &pid_tgid, &arg, BPF_ANY) < 0)
+    {
+        api_failure_sk(API_ARGS_FULL, sk);
+        return false;
+    }
     return true;
 }
 
 static __always_inline syscall_rw_v_arg_t *get_rw_v_args(void *bpf_map, __u64 *key)
 {
-    syscall_rw_v_arg_t *arg = (syscall_rw_v_arg_t *)bpf_map_lookup_elem(
-        bpf_map, key);
+    syscall_rw_v_arg_t *arg = (syscall_rw_v_arg_t *)bpf_map_lookup_elem(bpf_map, key);
 
-    if (arg == NULL || arg->fd <= 2) // fd 0-2: stdin, stdout, stderr
+    if (arg == NULL || arg->fd > 0x7fffffff) // fd 0-2: stdin, stdout, stderr
     {
         return NULL;
     }
@@ -965,7 +778,58 @@ static __always_inline void del_rw_v_args(void *bpf_map, __u64 *key)
     bpf_map_delete_elem(bpf_map, key);
 }
 
-static __always_inline void read_rw_data(tp_syscall_exit_args_t *ctx, void *bpf_map, tp_syscalls_fn_t fn)
+// A missed return probe must not leave a permanent concurrency count.
+static __always_inline void clear_socket_order(__u64 tid)
+{
+    socket_io_order_t *order = bpf_map_lookup_elem(&mp_socket_io_order, &tid);
+    if (order && (order->flags & 2))
+    {
+        void *sk = (void *)order->sk;
+        sk_inf_t *inf = bpf_map_lookup_elem(&mp_sk_inf, &sk);
+        if (inf && inf->uni_id.ktime == order->identity.ktime &&
+            inf->uni_id.id == order->identity.id)
+        {
+            if (order->direction == MSG_READ && inf->readers)
+                __sync_fetch_and_add(&inf->readers, (__u64)-1);
+            else if (order->direction == MSG_WRITE && inf->writers)
+                __sync_fetch_and_add(&inf->writers, (__u64)-1);
+            api_failure_sk(API_STREAM_ORDER, sk);
+        }
+    }
+    bpf_map_delete_elem(&mp_socket_io_order, &tid);
+}
+
+static __always_inline bool apply_socket_order(net_data_t *data, __u64 tid)
+{
+    socket_io_order_t *order = bpf_map_lookup_elem(&mp_socket_io_order, &tid);
+    void *sk = (void *)data->meta.sk_inf.skptr;
+    sk_inf_t *inf = bpf_map_lookup_elem(&mp_sk_inf, &sk);
+    // FIN consumes a sequence number but is not an application byte. Check the
+    // whole syscall span, including repeated tcp_read_sock segments.
+    if (order && order->direction == MSG_READ &&
+        (__u32)(order->end - order->start) == (__u32)data->meta.original_size + 1 &&
+        read_tcp_state(sk) == TCP_CLOSE_WAIT)
+        order->end--;
+    if (!order || !inf || order->sk != (__u64)sk || (!(order->flags & 1) || (order->flags & 2)) ||
+        order->gap != inf->index || (__u32)(order->end - order->start) != data->meta.original_size)
+    {
+        api_failure_data(API_STREAM_ORDER, data);
+        return false;
+    }
+    // Addition is commutative across delayed syscall returns and works with
+    // pre-5.1 XADD instructions. CLOSE carries the final application byte ends.
+    if (order->direction == MSG_READ)
+        __sync_fetch_and_add(&inf->read_bytes, data->meta.original_size);
+    else
+        __sync_fetch_and_add(&inf->write_bytes, data->meta.original_size);
+    data->meta.tcp_seq = order->start;
+    data->meta.ts_tail = order->tail;
+    data->meta.flags |= 4;
+    return true;
+}
+
+static __always_inline void read_rw_data(tp_syscall_exit_args_t *ctx, void *bpf_map,
+                                         tp_syscalls_fn_t fn)
 {
     __u64 pid_tgid = bpf_get_current_pid_tgid();
 
@@ -988,7 +852,8 @@ static __always_inline void read_rw_data(tp_syscall_exit_args_t *ctx, void *bpf_
 
     read_net_meta(rw_args, pid_tgid, dst);
 
-    read_netwrk_data(dst, rw_args->buf, ctx->ret);
+    if (apply_socket_order(dst, pid_tgid))
+        read_netwrk_data(dst, rw_args->buf, ctx->ret);
 
     try_upload_net_events(ctx, dst);
 
@@ -999,9 +864,11 @@ static __always_inline void read_rw_data(tp_syscall_exit_args_t *ctx, void *bpf_
 
 cleanup:
     del_rw_args(bpf_map, &pid_tgid);
+    clear_socket_order(pid_tgid);
 }
 
-static __always_inline void read_rw_v_data(tp_syscall_exit_args_t *ctx, void *bpf_map, tp_syscalls_fn_t fn)
+static __always_inline void read_rw_v_data(tp_syscall_exit_args_t *ctx, void *bpf_map,
+                                           tp_syscalls_fn_t fn)
 {
     __u64 pid_tgid = bpf_get_current_pid_tgid();
 
@@ -1030,7 +897,8 @@ static __always_inline void read_rw_v_data(tp_syscall_exit_args_t *ctx, void *bp
 
     read_net_meta(rwv_args, pid_tgid, dst);
 
-    read_network_data_from_vec(dst, rwv_args->vec, vlen, ctx->ret);
+    if (apply_socket_order(dst, pid_tgid))
+        read_network_data_from_vec(dst, rwv_args->vec, vlen, ctx->ret);
 
     try_upload_net_events(ctx, dst);
 
@@ -1041,6 +909,7 @@ static __always_inline void read_rw_v_data(tp_syscall_exit_args_t *ctx, void *bp
 
 cleanup:
     del_rw_v_args(bpf_map, &pid_tgid);
+    clear_socket_order(pid_tgid);
 }
 
 #endif // !__L7_UTILS_

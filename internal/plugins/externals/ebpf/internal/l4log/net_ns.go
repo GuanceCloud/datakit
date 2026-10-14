@@ -6,10 +6,11 @@ package l4log
 import (
 	"bufio"
 	"context"
-	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -19,6 +20,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/procwatch"
 
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
@@ -47,6 +52,7 @@ type portListen struct {
 
 type nsPortListenIndex struct {
 	fingerprint    string
+	updatedAt      time.Time
 	entries        []*tcpPortInf
 	anyPort        map[int]struct{}
 	anyPortV6Only  map[int]struct{}
@@ -57,6 +63,7 @@ func buildPortListenIndex(entries []*tcpPortInf) *nsPortListenIndex {
 	fp := fingerprintTCPPortEntries(entries)
 	idx := &nsPortListenIndex{
 		fingerprint:    fp,
+		updatedAt:      time.Now(),
 		entries:        entries,
 		anyPort:        map[int]struct{}{},
 		anyPortV6Only:  map[int]struct{}{},
@@ -113,6 +120,7 @@ func (pr *portListen) Update(nsStr string, p []*tcpPortInf) bool {
 	}
 	fp := fingerprintTCPPortEntries(p)
 	if existing, ok := pr.portListen[nsStr]; ok && existing != nil && existing.fingerprint == fp {
+		existing.updatedAt = time.Now()
 		return false
 	}
 	pr.portListen[nsStr] = buildPortListenIndex(p)
@@ -127,7 +135,7 @@ func (pr *portListen) Query(ns string, k *PMeta, v6 bool, macEQ bool) conndirect
 		return directionUnknown
 	}
 	idx, ok := pr.portListen[ns]
-	if !ok || idx == nil {
+	if !ok || idx == nil || time.Since(idx.updatedAt) > 30*time.Second {
 		return directionUnknown
 	}
 
@@ -310,16 +318,17 @@ func newNsInf(nsstr string) *nsInfo {
 }
 
 func (inf *nsInfo) _portListen(pid int) bool {
-	var v4, v6 string
-	if pid > 0 {
-		v4 = fmt.Sprintf("/proc/%d/net/tcp", pid)
-		v6 = fmt.Sprintf("/proc/%d/net/tcp6", pid)
-	} else {
-		v4 = "/proc/net/tcp"
-		v6 = "/proc/net/tcp6"
+	if pid <= 0 {
+		pid = 1
 	}
+	return inf.portListenAt(procwatch.HostProc(strconv.Itoa(pid), "net"))
+}
+
+func (inf *nsInfo) portListenAt(pidPath string) bool {
+	v4, v6 := filepath.Join(pidPath, "tcp"), filepath.Join(pidPath, "tcp6")
 
 	inf.portInf = make([]*tcpPortInf, 0)
+	clear(inf.listen)
 	inf.err = [2]error{}
 	if v, err := parseTCPStFromFile(v4, false, true); err != nil {
 		inf.err[0] = err
@@ -351,7 +360,7 @@ func (inf *nsInfo) _portListen(pid int) bool {
 		}
 	}
 
-	return inf.err[0] == nil || inf.err[1] == nil
+	return inf.err[0] == nil && (inf.err[1] == nil || errors.Is(inf.err[1], os.ErrNotExist))
 }
 
 type netnsHandle struct {
@@ -361,7 +370,8 @@ type netnsHandle struct {
 	nsStr string
 	netns netns.NsHandle
 
-	portListenRunner int64
+	portListenRunner     atomic.Int64
+	diagUnavailableUntil time.Time
 }
 
 func newNetNsHandle(hostnet, includeLo bool, ns netns.NsHandle) *netnsHandle {
@@ -418,8 +428,17 @@ func (nns *netnsHandle) nicInfoWithVirtual(includeVirtual bool) ([]*NICInfo, err
 }
 
 func (nns *netnsHandle) tcpPortListen(pids map[int]struct{}) ([]*tcpPortInf, error) {
+	if time.Now().After(nns.diagUnavailableUntil) {
+		if result, err := nns.listenDiag(); err == nil {
+			return result, nil
+		}
+		nns.diagUnavailableUntil = time.Now().Add(time.Minute)
+	}
 	inf := newNsInf(nns.nsStr)
 
+	if !nns.hostNet && len(pids) == 0 {
+		return nil, errors.New("no process portal for listener snapshot")
+	}
 	if nns.hostNet {
 		inf._portListen(0)
 	} else {
@@ -429,13 +448,14 @@ func (nns *netnsHandle) tcpPortListen(pids map[int]struct{}) ([]*tcpPortInf, err
 			}
 		}
 	}
-	if len(inf.portInf) == 0 {
-		switch {
-		case inf.err[0] != nil:
-			return nil, inf.err[0]
-		case inf.err[1] != nil:
-			return nil, inf.err[1]
-		}
+	if inf.err[0] != nil {
+		return nil, inf.err[0]
+	}
+	// Kernels without IPv6 have no tcp6 file. Every other error, including a
+	// read budget, must retain the prior complete snapshot instead of replacing
+	// it with one address family.
+	if inf.err[1] != nil && !errors.Is(inf.err[1], os.ErrNotExist) {
+		return nil, inf.err[1]
 	}
 
 	return inf.portInf, nil
@@ -456,7 +476,7 @@ func sortedPIDs(pids map[int]struct{}) []int {
 }
 
 func (nns *netnsHandle) portListenWatching() bool {
-	return atomic.LoadInt64(&nns.portListenRunner) != 0
+	return nns.portListenRunner.Load() != 0
 }
 
 func portListenInitialDelay(ns string, hostNet bool) time.Duration {
@@ -476,10 +496,10 @@ func portListenInitialDelay(ns string, hostNet bool) time.Duration {
 }
 
 func (nns *netnsHandle) tcpPortListenWatcher(ctx context.Context, port *portListen, pidProvider func() map[int]struct{}) {
-	if !atomic.CompareAndSwapInt64(&nns.portListenRunner, 0, 1) {
+	if !nns.portListenRunner.CompareAndSwap(0, 1) {
 		return
 	}
-	defer atomic.StoreInt64(&nns.portListenRunner, 0)
+	defer nns.portListenRunner.Store(0)
 
 	ticker := time.NewTicker(time.Second * 10)
 	defer ticker.Stop()
@@ -495,7 +515,7 @@ func (nns *netnsHandle) tcpPortListenWatcher(ctx context.Context, port *portList
 	}
 
 	for {
-		if atomic.LoadInt64(&nns.portListenRunner) == 0 {
+		if nns.portListenRunner.Load() == 0 {
 			return
 		}
 		pids := map[int]struct{}{}
@@ -521,90 +541,152 @@ func (nns *netnsHandle) close() {
 	}
 }
 
-func parseTCPStFromFile(fp string, v6 bool, listenOnly bool) ([]*tcpPortInf, error) {
-	f, err := os.Open(fp) //nolint:gosec
+const procTCPReadBudget = 16 << 20
+
+func parseTCPStFromFile(fp string, v6 bool, listenOnly bool) (ports []*tcpPortInf, err error) {
+	f, err := bpfutil.OpenRegularFile(fp)
 	if err != nil {
+		exporter.ObserveFileRead("netlog", "proc_tcp", 0, "open")
 		return nil, err
 	}
+	defer f.Close() //nolint:errcheck
+	bounded := &io.LimitedReader{R: f, N: procTCPReadBudget + 1}
 	defer func() {
-		if err := f.Close(); err != nil {
-			log.Errorf("close file: %v", err)
+		reason := ""
+		if errors.Is(err, bpfutil.ErrFileReadBudget) {
+			reason = "budget"
+		} else if err != nil {
+			reason = "read"
 		}
+		exporter.ObserveFileRead("netlog", "proc_tcp", procTCPReadBudget+1-bounded.N, reason)
 	}()
-
-	var portInf []*tcpPortInf
-
-	scanner := bufio.NewScanner(f)
-
-	ln := 0
-	for scanner.Scan() {
-		ln++
-		if ln == 1 {
-			continue
-		}
-		cnt := scanner.Text()
-		if v, ok := parseTCPSt(cnt, v6, false); ok {
-			if listenOnly && v.St != string(TCPListen) {
-				continue
-			}
-			portInf = append(portInf, v)
-		} else {
-			break
-		}
+	ports, err = parseTCPStFromReader(bounded, v6, listenOnly)
+	if bounded.N == 0 {
+		return nil, bpfutil.ErrFileReadBudget
 	}
-	if err := scanner.Err(); err != nil {
-		return portInf, err
-	}
-
-	return portInf, nil
+	return ports, err
 }
 
-func parseTCPSt(s string, v6 bool, listenOnly bool) (*tcpPortInf, bool) {
-	v := strings.Split(s, " ")
-	val := [4]string{}
-	count := 0
-	for _, v := range v {
-		if v != "" && count < 4 {
-			val[count] = v
-			count++
+func parseTCPStFromReader(reader io.Reader, v6 bool, listenOnly bool) ([]*tcpPortInf, error) {
+	var ports []*tcpPortInf
+	scanner := bufio.NewScanner(reader)
+	line := 0
+	for scanner.Scan() {
+		line++
+		if line == 1 {
+			continue
+		}
+		fields, ok := tcpStateByteFields(scanner.Bytes())
+		if !ok || !tcpStateCodeValid(fields[3]) {
+			return nil, fmt.Errorf("malformed proc TCP row %d", line)
+		}
+
+		// inet_diag normally filters in the kernel. Its procfs fallback must
+		// skip established sockets before decoding IPs or allocating records.
+		if listenOnly && (fields[3][0] != '0' || fields[3][1] != 'A') {
+			continue
+		}
+		port, ok := parseTCPStFields([4]string{1: string(fields[1]), 3: string(fields[3])}, v6)
+		if !ok {
+			return nil, fmt.Errorf("malformed proc TCP endpoint on row %d", line)
+		}
+		if len(ports) >= 65536 {
+			return nil, bpfutil.ErrFileReadBudget
+		}
+		ports = append(ports, port)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	if line == 0 {
+		return nil, io.ErrUnexpectedEOF
+	}
+	return ports, nil
+}
+
+// Byte slices borrow Scanner storage only until the next Scan. Only admitted
+// listener fields are converted to strings; established rows allocate nothing.
+func tcpStateByteFields(row []byte) (fields [4][]byte, ok bool) {
+	for i := range fields {
+		for len(row) > 0 && (row[0] == ' ' || row[0] == '\t') {
+			row = row[1:]
+		}
+		end := 0
+		for end < len(row) && row[end] != ' ' && row[end] != '\t' {
+			end++
+		}
+		if end == 0 {
+			return fields, false
+		}
+		fields[i], row = row[:end], row[end:]
+	}
+	return fields, true
+}
+
+func tcpStateCodeValid(state []byte) bool {
+	if len(state) != 2 {
+		return false
+	}
+	for _, c := range state {
+		if (c < '0' || c > '9') && (c < 'A' || c > 'F') && (c < 'a' || c > 'f') {
+			return false
 		}
 	}
-	if count != 4 {
+	return true
+}
+
+// Only the first four columns affect listener classification. Avoid allocating
+// a []string for every unrelated established socket in the proc fallback.
+func tcpStateFields(row string) (fields [4]string, ok bool) {
+	for i := range fields {
+		for len(row) > 0 && (row[0] == ' ' || row[0] == '\t') {
+			row = row[1:]
+		}
+		end := 0
+		for end < len(row) && row[end] != ' ' && row[end] != '\t' {
+			end++
+		}
+		if end == 0 {
+			return fields, false
+		}
+		fields[i], row = row[:end], row[end:]
+	}
+	return fields, true
+}
+
+func parseTCPSt(row string, v6 bool, listenOnly bool) (*tcpPortInf, bool) {
+	fields, ok := tcpStateFields(row)
+	if !ok || (listenOnly && fields[3] != string(TCPListen)) {
 		return nil, false
 	}
+	return parseTCPStFields(fields, v6)
+}
 
-	tp := &tcpPortInf{}
-
-	if listenOnly && val[3] != "0A" {
+func parseTCPStFields(fields [4]string, v6 bool) (*tcpPortInf, bool) {
+	address, port, ok := strings.Cut(fields[1], ":")
+	addressSize := 8
+	if v6 {
+		addressSize = 32
+	}
+	if !ok || len(address) != addressSize || len(port) != 4 {
 		return nil, false
+	}
+	raw, err := hex.DecodeString(address)
+	if err != nil {
+		return nil, false
+	}
+	portValue, err := strconv.ParseUint(port, 16, 16)
+	if err != nil {
+		return nil, false
+	}
+	if v6 {
+		for i := 0; i < 4; i++ {
+			slices.Reverse(raw[i*4 : i*4+4])
+		}
 	} else {
-		tp.St = val[3]
+		slices.Reverse(raw)
 	}
-
-	if v := strings.Split(val[1], ":"); len(v) == 2 {
-		if v, err := hex.DecodeString(v[0]); err != nil {
-			return nil, false
-		} else {
-			if len(v) == 16 {
-				for i := 0; i < 4; i++ {
-					slices.Reverse(v[i*4 : i*4+4])
-				}
-			} else {
-				slices.Reverse(v)
-			}
-			tp.IP = net.IP(v).String()
-			tp.V6 = v6
-		}
-		if v, err := hex.DecodeString(v[1]); err != nil {
-			return nil, false
-		} else {
-			tp.Port = int(binary.BigEndian.Uint16(v))
-		}
-	} else {
-		return nil, false
-	}
-
-	return tp, true
+	return &tcpPortInf{IP: net.IP(raw).String(), Port: int(portValue), V6: v6, St: fields[3]}, true
 }
 
 func NSInode(ns netns.NsHandle) string {
@@ -631,7 +713,7 @@ func readIfLink(ifName string) (int, error) {
 	}
 
 	//nolint:gosec // ifName is validated above and cannot escape /sys/class/net.
-	cnt, err := os.ReadFile(filepath.Join("/sys/class/net", ifName, "iflink"))
+	cnt, err := bpfutil.ReadFileLimit(filepath.Join("/sys/class/net", ifName, "iflink"), 128)
 	if err != nil {
 		return 0, err
 	}

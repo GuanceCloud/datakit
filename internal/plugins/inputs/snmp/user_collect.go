@@ -354,7 +354,7 @@ func (ipt *Input) doCollectUserObject(deviceIP string, device *deviceInfo) {
 	}
 
 	tn := time.Now().UTC()
-	points, _ := device.getUserMeasurements(deviceIP, tn, true)
+	points, _, _ := device.getUserMeasurements(deviceIP, tn, true)
 
 	if len(points) == 0 {
 		return
@@ -416,7 +416,11 @@ func (ipt *Input) doCollectUserMetrics(deviceIP string, device *deviceInfo) {
 	}
 
 	tn := time.Now().UTC()
-	points, _ := device.getUserMeasurements(deviceIP, tn, false)
+	points, reachable, _ := device.getUserMeasurements(deviceIP, tn, false)
+	points = append(points, ipt.submitDeviceReachableMetric(deviceIP, device, reachable, tn))
+	if pingPoint := ipt.collectPing(deviceIP, device, tn); pingPoint != nil {
+		points = append(points, pingPoint)
+	}
 	l.Debugf("collect points: %d, ip: %s, profile name: %s", len(points), deviceIP, device.UserProfileDefinition.ProfileName)
 	deviceCollectCostVec.WithLabelValues(device.ClassName()).Observe(float64(time.Since(tn)) / float64(time.Second))
 
@@ -455,17 +459,17 @@ func (ipt *Input) AddTags(kvs point.KVs, k string, v string) point.KVs {
 	return kvs.AddTag(k, v)
 }
 
-func (di *deviceInfo) getUserMeasurements(ip string, tn time.Time, collectObject bool) ([]*point.Point, error) {
+func (di *deviceInfo) getUserMeasurements(ip string, tn time.Time, collectObject bool) ([]*point.Point, bool, error) {
 	var z snmputil.Session
 	if di.Session == z {
 		l.Error("di.Session is nil")
-		return nil, fmt.Errorf("di.Session is nil")
+		return nil, false, fmt.Errorf("di.Session is nil")
 	}
 
 	err := di.Session.Connect()
 	if err != nil {
 		l.Warnf("Connect failed: err = (%v), ip = (%s)", err, di.IP)
-		return nil, err
+		return nil, false, err
 	}
 	defer func() {
 		err := di.Session.Close()
@@ -478,11 +482,11 @@ func (di *deviceInfo) getUserMeasurements(ip string, tn time.Time, collectObject
 	_, err = di.Session.GetNext([]string{snmputil.DeviceReachableGetNextOid})
 	if err != nil {
 		l.Errorf("check %s device reachable: failed: %v", di.IP, err)
-		return nil, err
+		return nil, false, err
 	}
 
 	if collectObject {
-		return di.getUserObjectPoint(di.UserProfileDefinition.Items, di.UserProfileDefinition.StringItems, ip, tn), nil
+		return di.getUserObjectPoint(di.UserProfileDefinition.Items, di.UserProfileDefinition.StringItems, ip, tn), true, nil
 	}
 
 	var points []*point.Point
@@ -493,7 +497,7 @@ func (di *deviceInfo) getUserMeasurements(ip string, tn time.Time, collectObject
 		points = append(points, di.getUserDiscoveryPoints(item, ip, tn)...)
 	}
 
-	return points, nil
+	return points, true, nil
 }
 
 func (di *deviceInfo) getUserObjectPoint(items, stringItems []*snmputil.Item, ip string, tn time.Time) []*point.Point {
@@ -565,6 +569,10 @@ func (di *deviceInfo) getUserObjectPoint(items, stringItems []*snmputil.Item, ip
 		}
 
 		kvs = kvs.Add(fieldName, v)
+	}
+
+	if di.Ipt.devicePinger != nil && di.pingReachable != nil {
+		kvs = kvs.Set(pingReachableMetric, *di.pingReachable)
 	}
 
 	opts := point.DefaultObjectOptions()

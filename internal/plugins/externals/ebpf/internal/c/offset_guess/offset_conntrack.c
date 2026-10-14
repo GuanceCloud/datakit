@@ -40,9 +40,10 @@ static __always_inline void write_offset_ct(struct offset_conntrack *offset)
 static __always_inline void ct_get_netns(struct nf_conn *ct, struct offset_conntrack *offset)
 {
     struct net *sknet = NULL;
-    DK_READ_VALUE(sknet, ct, offset->offset_ct_net);
+    DK_READ_KERNEL_PTR(&sknet, dk_offset_ptr(ct, offset->offset_ct_net));
     int err = DK_READ_VALUE(offset->netns, sknet, offset->offset_ct_ns_common_inum);
-    if (err == -EFAULT || offset->offset_ct_ns_common_inum > 200)
+    if (err != 0 || sknet == NULL || ((__u64)sknet & (DK_KPTR_SIZE - 1)) != 0 ||
+        offset->offset_ct_ns_common_inum > 200)
     {
         offset->err = ERR_G_NS_INUM;
     }
@@ -157,6 +158,9 @@ int kprobe__nf_conntrack_hash_check_insert(struct pt_regs *ctx)
 SEC("kprobe/__nf_conntrack_confirm")
 int kprobe___nf_conntrack_confirm(struct pt_regs *ctx)
 {
+#ifdef DK_KERNEL_32BIT
+    return 0;
+#else
     struct sk_buff *skb = (struct sk_buff *)PT_REGS_PARM1(ctx);
     unsigned long nfct = 0;
     if (skb == NULL)
@@ -166,6 +170,7 @@ int kprobe___nf_conntrack_confirm(struct pt_regs *ctx)
     bpf_probe_read(&nfct, sizeof(nfct), &skb->_nfct);
     struct nf_conn *ct = (struct nf_conn *)(nfct & NFCT_PTRMASK);
     return handle_conntrack_insert(ct, bpf_get_current_pid_tgid());
+#endif
 }
 
 char _license[] SEC("license") = "GPL";

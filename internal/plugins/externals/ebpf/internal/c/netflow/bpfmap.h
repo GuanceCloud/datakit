@@ -1,414 +1,460 @@
 #ifndef __NETFLOW_BPFMAP_H
 #define __NETFLOW_BPFMAP_H
-
-#include "../conntrack/maps.h"
-
 #include "bpf_helpers.h"
 #include "conn_stats.h"
+#include "netflow_utils.h"
 
-// ------------------------------------------------------
-// ---------------------- BPF MAP -----------------------
+#define FLOW_WINDOW_NS 60000000000ULL
+#define HASH_MAP(name, key, value, capacity)                                                       \
+    struct bpf_map_def SEC("maps/" #name) name = {.type = BPF_MAP_TYPE_HASH,                       \
+                                                  .key_size = sizeof(key),                         \
+                                                  .value_size = sizeof(value),                     \
+                                                  .max_entries = capacity}
 
-struct bpf_map_def SEC("maps/bpfmap_conn_stats") bpfmap_conn_stats = {
+/* Authoritative state must never silently evict a live connection. */
+HASH_MAP(bpfmap_flows, struct flow_key, struct flow_snapshot, 65536);
+/* This is a dependent payload, not another connection tracker. Its generation
+ * and lifetime belong to bpfmap_flows; allocate memory only for admitted TCP. */
+struct bpf_map_def SEC("maps/bpfmap_flow_faults") bpfmap_flow_faults = {
     .type = BPF_MAP_TYPE_HASH,
-    .key_size = sizeof(struct connection_info),
-    .value_size = sizeof(struct connection_stats),
+    .key_size = sizeof(struct fault_key),
+    .value_size = sizeof(struct flow_faults),
     .max_entries = 65536,
+    .map_flags = BPF_F_NO_PREALLOC,
 };
-
-struct bpf_map_def SEC("maps/bpfmap_conn_tcp_stats") bpfmap_conn_tcp_stats = {
-    .type = BPF_MAP_TYPE_HASH,
-    .key_size = sizeof(struct connection_info), // pid shoud be set to 0
-    .value_size = sizeof(struct connection_tcp_stats),
-    .max_entries = 65536,
-};
-
-struct tcp_segment_counter
+HASH_MAP(bpfmap_sockets, __u64, struct socket_identity, 65536);
+struct io_call
 {
-    __u32 segs_in;
-    __u32 segs_out;
+    __u64 sk;
+    __u64 length;
+    struct connection_info conn;
+    __u32 flags;
+    __u32 tuple_valid;
 };
+HASH_MAP(bpfmap_tcp_send, __u64, struct io_call, 4096);
+HASH_MAP(bpfmap_tcp_recv, __u64, struct io_call, 4096);
+HASH_MAP(bpfmap_udp_cork, __u64, struct connection_info, 65536);
+HASH_MAP(bpfmap_udp_send, __u64, struct io_call, 4096);
+HASH_MAP(bpfmap_udp_recv, __u64, struct io_call, 4096);
+HASH_MAP(bpfmap_tcp_page, __u64, struct io_call, 4096);
+HASH_MAP(bpfmap_tcp_splice, __u64, struct io_call, 4096);
 
-struct bpf_map_def SEC("maps/bpfmap_conn_tcp_segments") bpfmap_conn_tcp_segments = {
-    .type = BPF_MAP_TYPE_HASH,
-    .key_size = sizeof(struct connection_info), // pid should be set to 0
-    .value_size = sizeof(struct tcp_segment_counter),
-    .max_entries = 65536,
+struct bpf_map_def SEC("maps/bpfmap_closed_event") bpfmap_closed_event = {
+    .type = BPF_MAP_TYPE_PERF_EVENT_ARRAY,
+    .key_size = sizeof(__u32),
+    .value_size = sizeof(__u32),
+    .max_entries = 0,
 };
-
-enum netflow_update_fail_reason
+enum
 {
-    NETFLOW_UPDATE_FAIL_CONN_STATS = 0,
-    NETFLOW_UPDATE_FAIL_TCP_STATS = 1,
-    NETFLOW_UPDATE_FAIL_TCP_SEGMENTS = 2,
-    NETFLOW_UPDATE_FAIL_MAX = 3,
+    FAIL_FLOW,
+    FAIL_SOCKET,
+    FAIL_CALL,
+    FAIL_NOTIFY,
+    FAIL_TUPLE,
+    FAIL_DIAGNOSTIC,
+    FAIL_MAX
 };
-
 struct bpf_map_def SEC("maps/bpfmap_netflow_update_fail") bpfmap_netflow_update_fail = {
     .type = BPF_MAP_TYPE_ARRAY,
     .key_size = sizeof(__u32),
     .value_size = sizeof(__u64),
-    .max_entries = NETFLOW_UPDATE_FAIL_MAX,
+    .max_entries = FAIL_MAX,
+};
+/* slot 0: packed head/transport/network offsets; slot 1: discovery cursor. */
+struct bpf_map_def SEC("maps/bpfmap_skb_layout") bpfmap_skb_layout = {
+    .type = BPF_MAP_TYPE_ARRAY,
+    .key_size = sizeof(__u32),
+    .value_size = sizeof(__u64),
+    .max_entries = 2,
 };
 
-static __always_inline void record_netflow_update_fail(__u32 reason)
+struct connect_call
 {
-    __u64 *count = bpf_map_lookup_elem(&bpfmap_netflow_update_fail, &reason);
-    if (count != NULL)
-    {
-        __sync_fetch_and_add(count, 1);
-    }
+    __u64 sk;
+    __u64 start;
+    struct connection_info conn;
+};
+HASH_MAP(bpfmap_connect_call, __u64, struct connect_call, 4096);
+HASH_MAP(bpfmap_connect_failures, __u64, struct connect_failure, 8192);
+HASH_MAP(bpfmap_udp_errors, __u64, struct connect_failure, 4096);
+HASH_MAP(bpfmap_listener_stats, struct connection_info, struct listener_stats, 2048);
+enum
+{
+    OBS_UDP_ERRQUEUE,
+    OBS_UDP_UNBOUND_ERROR,
+    OBS_LISTENER_SYN,
+    OBS_LISTENER_CHILD_FAILED,
+    OBS_CONNECT_FAILURE,
+    OBS_UDP_HARD_ERROR_BASE,
+    OBS_MAX = OBS_UDP_HARD_ERROR_BASE + 8
+};
+struct bpf_map_def SEC("maps/bpfmap_net_observations") bpfmap_net_observations = {
+    .type = BPF_MAP_TYPE_ARRAY,
+    .key_size = 4,
+    .value_size = 8,
+    .max_entries = OBS_MAX,
+};
+static __always_inline void net_observation(__u32 reason)
+{
+    __u64 *n = bpf_map_lookup_elem(&bpfmap_net_observations, &reason);
+    if (n)
+        __sync_fetch_and_add(n, 1);
+}
+static __always_inline void record_failure(__u32 reason)
+{
+    __u64 *n = bpf_map_lookup_elem(&bpfmap_netflow_update_fail, &reason);
+    if (n)
+        __sync_fetch_and_add(n, 1);
+}
+// Concurrent writers increment a count and generation around every mutable
+// snapshot. Userspace accepts two copies only when both are idle and unchanged.
+// No BPF spin lock or fetched atomic instruction is required on 4.15.
+static __always_inline void flow_begin(struct flow_snapshot *flow)
+{
+    __sync_fetch_and_add(&flow->writers, 1);
+    __sync_fetch_and_add(&flow->version, 1);
+}
+static __always_inline void flow_end(struct flow_snapshot *flow)
+{
+    __sync_fetch_and_add(&flow->version, 1);
+    __sync_fetch_and_add(&flow->writers, (__u64)-1);
+}
+/* TCP endpoints are immutable within an allocation. A missed allocation or
+ * destroy hook must not attach a reused pointer to its previous cached tuple. */
+static __always_inline int same_socket_tuple(struct connection_info *a, struct connection_info *b)
+{
+    return a->netns == b->netns && a->meta == b->meta && a->sport == b->sport &&
+           a->dport == b->dport && a->saddr[0] == b->saddr[0] && a->saddr[1] == b->saddr[1] &&
+           a->saddr[2] == b->saddr[2] && a->saddr[3] == b->saddr[3] && a->daddr[0] == b->daddr[0] &&
+           a->daddr[1] == b->daddr[1] && a->daddr[2] == b->daddr[2] && a->daddr[3] == b->daddr[3];
 }
 
-struct bpf_map_def SEC("maps/bpfmap_closed_event") bpfmap_closed_event = {
-    .type = BPF_MAP_TYPE_PERF_EVENT_ARRAY,
-    .key_size = sizeof(__u32),   // smp_processor_id
-    .value_size = sizeof(__u32), // perf file fd
-    .max_entries = 0,
-};
-
-struct inet_bind_tmp
+static __always_inline struct socket_identity *socket_identity_seed(struct sock *sk,
+                                                                    struct connection_info *conn,
+                                                                    __u32 direction,
+                                                                    struct socket_identity *initial,
+                                                                    struct flow_key *scratch)
 {
-    __u32 netns;
-    __u16 port;
-};
-
-// Temporarily store the pid_tgid(key, u64) and bind info(value) when inet_bind(v4/v6) is called.
-struct bpf_map_def SEC("maps/bpfmap_tmp_inetbind") bpfmap_tmp_inetbind = {
-    .type = BPF_BEST_EFFORT_LRU_HASH,
-    .key_size = sizeof(__u64),
-    .value_size = sizeof(struct inet_bind_tmp),
-    .max_entries = 1024,
-};
-
-// map key: struct port_bind
-// map value: PORT_CLOSED or PORT_LISTENING
-struct bpf_map_def SEC("maps/bpfmap_port_bind") bpfmap_port_bind = {
-    .type = BPF_MAP_TYPE_HASH,
-    .key_size = sizeof(struct port_bind),
-    .value_size = sizeof(__u8),
-    .max_entries = 65536,
-};
-
-// User-space procfs listener seed map. Keep it separate from bpfmap_port_bind
-// so kernel probes and procfs scans never race on the same key/value.
-struct bpf_map_def SEC("maps/bpfmap_port_bind_proc") bpfmap_port_bind_proc = {
-    .type = BPF_MAP_TYPE_HASH,
-    .key_size = sizeof(struct port_bind),
-    .value_size = sizeof(__u8),
-    .max_entries = 65536,
-};
-
-struct bpf_map_def SEC("maps/bpfmap_udp_port_bind") bpfmap_udp_port_bind = {
-    .type = BPF_MAP_TYPE_HASH,
-    .key_size = sizeof(struct port_bind),
-    .value_size = sizeof(__u8),
-    .max_entries = 65536,
-};
-
-struct udp_revcmsg_tmp
-{
-    struct connection_info conn_info;
-};
-
-struct bpf_map_def SEC("maps/bpf_map_tmp_udprecvmsg") bpf_map_tmp_udprecvmsg = {
-    .type = BPF_BEST_EFFORT_LRU_HASH,
-    .key_size = sizeof(__u64),
-    .value_size = sizeof(struct udp_revcmsg_tmp),
-    .max_entries = 1024,
-};
-
-// Temporarily store the pid_tgid(key, u64) and sockfd(value, u32) when sockfd_lookup_light is called.
-struct bpf_map_def SEC("maps/bpfmap_tmp_sockfdlookuplight") bpfmap_tmp_sockfdlookuplight = {
-    .type = BPF_BEST_EFFORT_LRU_HASH,
-    .key_size = sizeof(__u64),
-    .value_size = sizeof(__u32),
-    .max_entries = 1024,
-};
-
-// key: struct pid_fd, value: struct sock pointer
-struct bpf_map_def SEC("maps/bpfmap_sockfd") bpfmap_sockfd = {
-    .type = BPF_BEST_EFFORT_LRU_HASH,
-    .key_size = sizeof(struct pid_fd),
-    .value_size = sizeof(struct sock *),
-    .max_entries = 65536,
-};
-
-struct bpf_map_def SEC("maps/bpfmap_sockfd_inverted") bpfmap_sockfd_inverted = {
-    .type = BPF_BEST_EFFORT_LRU_HASH,
-    .key_size = sizeof(struct sock *),
-    .value_size = sizeof(struct pid_fd),
-    .max_entries = 65536,
-};
-
-// key: pid_tgid, value: connection_info snapshot
-struct bpf_map_def SEC("maps/bpfmap_tmp_sendfile") bpfmap_tmp_sendfile = {
-    .type = BPF_BEST_EFFORT_LRU_HASH,
-    .key_size = sizeof(__u64),
-    .value_size = sizeof(struct connection_info),
-    .max_entries = 1024,
-};
-
-// key conn_info remove pid
-static __always_inline void update_tcp_stats(struct connection_info conn_info, struct connection_tcp_stats stats)
-{
-    // value copy
-
-    // query stats without the PID from the tuple
-    conn_info.pid = 0;
-
-    struct connection_tcp_stats empty = {};
-    // initialize-if-no-exist the connetion state, and load it
-    bpf_map_update_elem(&bpfmap_conn_tcp_stats, &conn_info, &empty, BPF_NOEXIST);
-    struct connection_tcp_stats *val = bpf_map_lookup_elem(&bpfmap_conn_tcp_stats, &conn_info);
-
-    if (val == NULL)
+    __u64 ptr = (__u64)sk;
+    struct socket_identity *id = bpf_map_lookup_elem(&bpfmap_sockets, &ptr);
+    if (id && (conn->meta & CONN_L4_MASK) == CONN_L4_TCP && !same_socket_tuple(&id->conn, conn))
     {
-        record_netflow_update_fail(NETFLOW_UPDATE_FAIL_TCP_STATS);
-        return;
-    }
-
-    if (stats.rtt > 0)
-    {
-        val->rtt = stats.rtt;
-        val->rtt_var = stats.rtt_var;
-    }
-
-    if (stats.retransmits > 0)
-    {
-        __sync_fetch_and_add(&val->retransmits, stats.retransmits);
-    }
-
-    if (stats.state_transitions > 0)
-    {
-        __u16 prev = val->state_transitions;
-        val->state_transitions |= stats.state_transitions;
-
-        if ((stats.state_transitions & (1 << TCP_CLOSE)) != 0)
+        __builtin_memset(scratch, 0, sizeof(*scratch));
+        scratch->socket = ptr;
+        scratch->birth = id->birth;
+        scratch->conn = id->conn;
+        struct flow_snapshot *old = bpf_map_lookup_elem(&bpfmap_flows, scratch);
+        if (old)
         {
-            __u16 handshake = (1 << TCP_SYN_SENT) | (1 << TCP_SYN_RECV) | (1 << TCP_NEW_SYN_RECV);
-            if ((prev & handshake) != 0 && (prev & (1 << TCP_ESTABLISHED)) == 0)
-            {
-                __sync_fetch_and_add(&val->connect_failures, 1);
-            }
+            flow_begin(old);
+            old->lifecycle |= 3;
+            old->destroy = bpf_ktime_get_ns();
+            flow_end(old);
         }
+        bpf_map_delete_elem(&bpfmap_sockets, &ptr);
+        id = NULL;
     }
 
-    if (stats.connect_attempts > 0)
+    if (!id)
     {
-        __sync_fetch_and_add(&val->connect_attempts, stats.connect_attempts);
+        __builtin_memset(initial, 0, sizeof(*initial));
+        initial->birth = bpf_ktime_get_ns();
+        initial->conn = *conn;
+        initial->direction = direction;
+        if (direction == CONN_DIRECTION_UNKNOWN && (conn->meta & CONN_L4_MASK) == CONN_L4_TCP)
+            read_tcp_segment_counts(sk, &initial->packets_in_base, &initial->packets_out_base);
+        bpf_map_update_elem(&bpfmap_sockets, &ptr, initial, BPF_NOEXIST);
+        id = bpf_map_lookup_elem(&bpfmap_sockets, &ptr);
     }
-
-    if (stats.close_wait > 0)
+    if (!id)
     {
-        __sync_fetch_and_add(&val->close_wait, stats.close_wait);
+        record_failure(FAIL_SOCKET);
+        return NULL;
     }
-
-    if (stats.last_ack > 0)
-    {
-        __sync_fetch_and_add(&val->last_ack, stats.last_ack);
-    }
-
-    if (stats.time_wait > 0)
-    {
-        __sync_fetch_and_add(&val->time_wait, stats.time_wait);
-    }
+    if (direction == CONN_DIRECTION_INCOMING || direction == CONN_DIRECTION_OUTGOING)
+        id->direction = direction;
+    return id;
 }
-
-static __always_inline int update_tcp_retransmit(struct connection_info conn, int segs)
+static __always_inline struct socket_identity *socket_identity(struct sock *sk,
+                                                               struct connection_info *conn,
+                                                               __u32 direction)
 {
-    __u64 pid_tgid = 0;
-    conn.pid = 0;
-    struct connection_tcp_stats tcpstats = {
-        .retransmits = segs,
-        .rtt = 0,
-        .rtt_var = 0,
-    };
-    update_tcp_stats(conn, tcpstats);
-    return 0;
+    struct socket_identity initial;
+    struct flow_key scratch;
+    return socket_identity_seed(sk, conn, direction, &initial, &scratch);
 }
-
-static __always_inline void read_tcp_segment_delta(struct connection_info conn, __u32 cur_in, __u32 cur_out,
-                                                   __u32 *delta_in, __u32 *delta_out)
+static __always_inline struct flow_snapshot *flow_for(struct sock *sk, struct connection_info *conn,
+                                                      __u32 direction, struct flow_key *key)
 {
-    if (delta_in == NULL || delta_out == NULL)
-    {
-        return;
-    }
-
-    *delta_in = 0;
-    *delta_out = 0;
-
-    conn.pid = 0;
-
-    struct tcp_segment_counter zero = {};
-    bpf_map_update_elem(&bpfmap_conn_tcp_segments, &conn, &zero, BPF_NOEXIST);
-
-    struct tcp_segment_counter *prev = bpf_map_lookup_elem(&bpfmap_conn_tcp_segments, &conn);
-    if (prev == NULL)
-    {
-        record_netflow_update_fail(NETFLOW_UPDATE_FAIL_TCP_SEGMENTS);
-        return;
-    }
-
-    if (cur_in >= prev->segs_in)
-    {
-        *delta_in = cur_in - prev->segs_in;
-    }
-    if (cur_out >= prev->segs_out)
-    {
-        *delta_out = cur_out - prev->segs_out;
-    }
-
-    prev->segs_in = cur_in;
-    prev->segs_out = cur_out;
-}
-
-static __always_inline void send_conn_closed_event(struct pt_regs *ctx, struct connection_closed_info event, __u64 cpu)
-{
-    bpf_perf_event_output(ctx, &bpfmap_closed_event, cpu, &event, sizeof(event));
-}
-
-static __always_inline int fill_conn_stats(struct connection_stats *dst, struct connection_info *conn, size_t sent_bytes, size_t recv_bytes,
-                                           u64 ts, int direction, __u32 packets_out, __u32 packets_in)
-{
-    if (dst == NULL)
-    {
-        return -1;
-    }
-
-    if (sent_bytes > 0)
-    {
-        __sync_fetch_and_add(&dst->sent_bytes, sent_bytes);
-    }
-    if (recv_bytes > 0)
-    {
-        __sync_fetch_and_add(&dst->recv_bytes, recv_bytes);
-    }
-    if (packets_out > 0)
-    {
-        __sync_fetch_and_add(&dst->sent_packets, packets_out);
-    }
-    if (packets_in > 0)
-    {
-        __sync_fetch_and_add(&dst->recv_packets, packets_in);
-    }
+    /* Explicitly share the stack seeds. Old verifiers require stack values,
+     * while separate inlined initializers would exceed the 512-byte limit. */
+    union {
+        struct socket_identity socket;
+        struct flow_snapshot flow;
+        struct flow_faults faults;
+    } seed;
+    struct socket_identity *id = socket_identity_seed(sk, conn, direction, &seed.socket, key);
+    if (!id)
+        return NULL;
+    key->socket = (__u64)sk;
+    key->birth = id->birth;
+    key->conn = *conn;
+    key->conn.pid = id->conn.pid; /* owner, independent of the I/O actor */
     if ((conn->meta & CONN_L4_MASK) == CONN_L4_TCP)
-    { // tcp three-way handshake
-        if (recv_bytes == 0 && sent_bytes > 0)
-        {
-            dst->flags = (dst->flags & ~CONN_SYNC_SENT_MASK) | CONN_SYNC_SENT;
-        }
-        else if (sent_bytes == 0 && recv_bytes > 0)
-        {
-            dst->flags = (dst->flags & ~CONN_SYNC_RCVD_MASK) | CONN_SYNC_RCVD;
-        }
-        else if (sent_bytes > 0 && recv_bytes > 0)
-        {
-            dst->flags = (dst->flags & ~CONN_ESTABLISHED_MASK) | CONN_ESTABLISHED;
-        }
-    }
-
-    if (ts > 0)
     {
-        dst->timestamp = ts;
-    }
-
-    // direction
-    if (direction == CONN_DIRECTION_AUTO)
-    {
-        struct port_bind bind = {};
-        __u8 *port_state = NULL;
-        bind.port = conn->sport;
-        if ((conn->meta & CONN_L4_MASK) == CONN_L4_TCP)
-        {
-            bind.netns = conn->netns;
-            port_state = bpf_map_lookup_elem(&bpfmap_port_bind, &bind);
-            if (port_state == NULL || *port_state == PORT_CLOSED)
-            {
-                port_state = bpf_map_lookup_elem(&bpfmap_port_bind_proc, &bind);
-            }
-        }
-        else
-        {
-            bind.netns = conn->netns;
-            port_state = bpf_map_lookup_elem(&bpfmap_udp_port_bind, &bind);
-        }
-        dst->direction = (port_state != NULL && *port_state != PORT_CLOSED) ? CONN_DIRECTION_INCOMING : CONN_DIRECTION_OUTGOING;
+        key->conn = id->conn;
     }
     else
     {
-        dst->direction = direction;
+        key->epoch = bpf_ktime_get_ns() / FLOW_WINDOW_NS;
     }
-
-    return 0;
-}
-
-// param direction: connetction direction, automatic judgment | incoming | outgoing | unknown
-// param count_typpe: packet count type, 1: init, 2:increment
-static __always_inline int update_conn_stats(struct connection_info *conn, size_t sent_bytes, size_t recv_bytes, u64 ts, int direction,
-                                             __u32 packets_out, __u32 packets_in)
-{
-    struct connection_stats *val = NULL;
-    __u32 nat_daddr[4] = {};
-    __u16 nat_dport = 0;
-
-    do_dnapt(conn, nat_daddr, &nat_dport);
-
-    // initialize-if-no-exist the connection stat, and load it
-    struct connection_stats empty = {0};
-    bpf_map_update_elem(&bpfmap_conn_stats, conn, &empty, BPF_NOEXIST);
-    val = bpf_map_lookup_elem(&bpfmap_conn_stats, conn);
-    if (fill_conn_stats(val, conn, sent_bytes, recv_bytes, ts, direction, packets_out, packets_in) != 0)
+    struct flow_snapshot *flow = bpf_map_lookup_elem(&bpfmap_flows, key);
+    int created = 0;
+    if (!flow)
     {
-        record_netflow_update_fail(NETFLOW_UPDATE_FAIL_CONN_STATS);
+        /* Linux 4.15 requires a stack value for bpf_map_update_elem. Enrich
+         * after insertion to keep temporary metadata out of this live range. */
+        __builtin_memset(&seed.flow, 0, sizeof(seed.flow));
+        // Publish initialization as an active writer. A userspace scan must
+        // not accept an empty role/counter snapshot before enrichment ends.
+        seed.flow.writers = 1;
+        seed.flow.version = 1;
+        created = bpf_map_update_elem(&bpfmap_flows, key, &seed.flow, BPF_NOEXIST) == 0;
+        flow = bpf_map_lookup_elem(&bpfmap_flows, key);
+    }
+    if (!flow)
+    {
+        record_failure(FAIL_FLOW);
+        return NULL;
+    }
+    if ((key->conn.meta & CONN_L4_MASK) == CONN_L4_TCP)
+    {
+        struct fault_key fault_key = {key->socket, key->birth};
+        if (!bpf_map_lookup_elem(&bpfmap_flow_faults, &fault_key))
+        {
+            __builtin_memset(&seed.faults, 0, sizeof(seed.faults));
+            if (bpf_map_update_elem(&bpfmap_flow_faults, &fault_key, &seed.faults, BPF_NOEXIST) <
+                    0 &&
+                !bpf_map_lookup_elem(&bpfmap_flow_faults, &fault_key))
+                record_failure(FAIL_DIAGNOSTIC);
+        }
+    }
+    if (!created)
+        flow_begin(flow);
+    if (created)
+    {
+        flow->last_actor = bpf_get_current_pid_tgid() >> 32;
+        flow->stats.timestamp = bpf_ktime_get_ns();
+        if (key->conn.pid == (bpf_get_current_pid_tgid() >> 32))
+            bpf_get_current_comm(flow->stats.cmd, sizeof(flow->stats.cmd));
+    }
+    flow->stats.direction = id->direction;
+    flow_end(flow);
+    return flow;
+}
+static __always_inline struct flow_snapshot *existing_tcp(struct sock *sk, struct flow_key *key)
+{
+    __u64 ptr = (__u64)sk;
+    struct socket_identity *id = bpf_map_lookup_elem(&bpfmap_sockets, &ptr);
+    if (!id || (id->conn.meta & CONN_L4_MASK) != CONN_L4_TCP)
+        return NULL;
+    key->socket = ptr;
+    key->birth = id->birth;
+    key->conn = id->conn;
+    return bpf_map_lookup_elem(&bpfmap_flows, key);
+}
+static __always_inline int hard_error_bucket(__s32 error)
+{
+    switch (-error)
+    {
+    case EAGAIN:
+    case EINTR:
+    case EINPROGRESS:
+    case EALREADY:
+    case ERESTARTSYS:
+    case ERESTARTNOINTR:
+    case ERESTARTNOHAND:
+    case ERESTART_RESTARTBLOCK:
         return -1;
+    case ECONNREFUSED:
+        return 0;
+    case ETIMEDOUT:
+        return 1;
+    case ENETUNREACH:
+    case EHOSTUNREACH:
+    case ENETDOWN:
+    case EHOSTDOWN:
+        return 2;
+    case ENOBUFS:
+    case ENOMEM:
+    case EADDRNOTAVAIL:
+    case EADDRINUSE:
+        return 3;
+    case EACCES:
+    case EPERM:
+        return 4;
+    case EMSGSIZE:
+        return 5;
+    case ECONNRESET:
+    case EPIPE:
+    case ENOTCONN:
+    case ECONNABORTED:
+        return 6;
+    default:
+        return 7;
     }
-    if (val != NULL)
-    {
-        __builtin_memcpy(val->nat_daddr, nat_daddr, sizeof(nat_daddr));
-        val->nat_dport = nat_dport;
-    }
-    return 0;
 }
-
-// Remove conn from bpfmap_conn_stats.
-// In addition if it is a TCP conn, remove it from bpfmap_conn_tcp_stats.
-static __always_inline void remove_from_conn_map(struct connection_info conn_info, struct connection_closed_info *event)
+static __always_inline struct flow_faults *socket_faults(struct sock *sk)
 {
-    event->conn_info = conn_info;
-
-    __u32 tcp_or_udp = conn_info.meta & CONN_L4_MASK;
-    struct connection_tcp_stats *tcp_sts = NULL;
-
-    if (tcp_or_udp == CONN_L4_TCP)
-    {
-        __u32 pid = conn_info.pid;
-        conn_info.pid = 0;
-        tcp_sts = bpf_map_lookup_elem(&bpfmap_conn_tcp_stats, &conn_info);
-        if (tcp_sts != NULL)
-        {
-            event->conn_tcp_stats = *tcp_sts;
-        }
-        event->conn_tcp_stats.state_transitions |= (1 << TCP_CLOSE);
-        bpf_map_delete_elem(&bpfmap_conn_tcp_stats, &conn_info);
-        bpf_map_delete_elem(&bpfmap_conn_tcp_segments, &conn_info);
-        conn_info.pid = pid;
-    }
-
-    update_conn_stats(&conn_info, 0, 0, 0, CONN_DIRECTION_AUTO, 0, 0);
-    struct connection_stats *conn_sts = bpf_map_lookup_elem(&bpfmap_conn_stats, &conn_info);
-    if (conn_sts != NULL)
-    {
-        event->conn_stats = *conn_sts;
-    }
-    else
-    {
-        __u64 ts = bpf_ktime_get_ns();
-        fill_conn_stats(&event->conn_stats, &conn_info, 0, 0, ts, CONN_DIRECTION_AUTO, 0, 0);
-    }
-
-    bpf_map_delete_elem(&bpfmap_conn_stats, &conn_info);
+    __u64 ptr = (__u64)sk;
+    struct socket_identity *id = bpf_map_lookup_elem(&bpfmap_sockets, &ptr);
+    if (!id)
+        return NULL;
+    struct fault_key key = {ptr, id->birth};
+    return bpf_map_lookup_elem(&bpfmap_flow_faults, &key);
 }
-
-#endif // !__BPFMAP_H
+static __always_inline void observe_hard_error(struct sock *sk, __s32 error, int receive)
+{
+    int bucket = hard_error_bucket(error);
+    if (bucket < 0 || error >= 0)
+        return;
+    struct flow_faults *faults = socket_faults(sk);
+    if (!faults)
+        return;
+    __sync_fetch_and_add(&faults->errors[bucket], 1);
+    if (receive)
+        __sync_fetch_and_add(&faults->recv_errors, 1);
+    else
+        __sync_fetch_and_add(&faults->send_errors, 1);
+    faults->last_error = error;
+    faults->last_error_at = bpf_ktime_get_ns();
+}
+static __always_inline void sample_faults(struct sock *sk, struct flow_snapshot *flow, int force)
+{
+    struct flow_faults *faults = socket_faults(sk);
+    if (!faults)
+        return;
+    __u64 now = bpf_ktime_get_ns();
+    if (!force && now - faults->sampled_at < 1000000000ULL)
+        return;
+    faults->sampled_at = now;
+    __u64 err_offset = 0;
+    LOAD_OFFSET(offset_sk_err, err_offset);
+    if (err_offset)
+    {
+        __s32 error = 0;
+        if (!bpf_probe_read(&error, sizeof(error), (__u8 *)sk + err_offset) && error > 0)
+        {
+            if (!(faults->flags & 2) || faults->socket_error != -error)
+                faults->socket_error_at = now;
+            faults->socket_error = -error;
+            faults->flags |= 2;
+        }
+    }
+    faults->flags &= ~4U;
+    __u64 rtt_offset = load_offset_rtt(), var_offset = load_offset_rtt_var();
+    __u32 rtt = 0, var = 0;
+    if (rtt_offset && var_offset && !bpf_probe_read(&rtt, 4, (__u8 *)sk + rtt_offset) &&
+        !bpf_probe_read(&var, 4, (__u8 *)sk + var_offset))
+    {
+        flow->tcp.rtt = rtt >> 3;
+        flow->tcp.rtt_var = var >> 2;
+        faults->flags |= 4;
+    }
+    int was_valid = faults->flags & 1;
+    faults->flags &= ~1U;
+    faults->unacked_bytes = 0;
+    faults->unsent_bytes = 0;
+    faults->unread_bytes = 0;
+    faults->send_window = 0;
+    /* tcp_disconnect can advance write_seq for socket reuse. After CLOSE,
+     * sequence differences no longer represent queued data. */
+    __u32 state = read_tcp_state(sk);
+    if (state == TCP_CLOSE || state == TCP_LISTEN || state == TCP_TIME_WAIT ||
+        state == TCP_NEW_SYN_RECV)
+        return;
+    __u64 una_offset = 0, nxt_offset = 0, rcv_offset = 0, wnd_offset = 0;
+    LOAD_OFFSET(offset_tcp_snd_una, una_offset);
+    LOAD_OFFSET(offset_tcp_snd_nxt, nxt_offset);
+    LOAD_OFFSET(offset_tcp_rcv_nxt, rcv_offset);
+    LOAD_OFFSET(offset_tcp_snd_wnd, wnd_offset);
+    if (!una_offset || !nxt_offset || !rcv_offset || !wnd_offset || !load_offset_write_seq() ||
+        !load_offset_copied_seq())
+        return;
+    __u32 una = 0, nxt = 0, rcv = 0, wnd = 0;
+    if (bpf_probe_read(&una, 4, (__u8 *)sk + una_offset) ||
+        bpf_probe_read(&nxt, 4, (__u8 *)sk + nxt_offset) ||
+        bpf_probe_read(&rcv, 4, (__u8 *)sk + rcv_offset) ||
+        bpf_probe_read(&wnd, 4, (__u8 *)sk + wnd_offset))
+        return;
+    if (!was_valid || una != faults->snd_una)
+        faults->ack_progress_at = now;
+    faults->snd_una = una;
+    __u32 write = 0, copied = 0;
+    if (bpf_probe_read(&write, 4, (__u8 *)sk + load_offset_write_seq()) ||
+        bpf_probe_read(&copied, 4, (__u8 *)sk + load_offset_copied_seq()))
+        return;
+    __u32 unacked = nxt - una, unsent = write - nxt;
+    __u32 unread = rcv - copied;
+    /* A racing or pre-establishment sequence snapshot is unavailable, not huge. */
+    if (unacked > 0x7fffffffU || unsent > 0x7fffffffU || unread > 0x7fffffffU)
+        return;
+    faults->unacked_bytes = unacked;
+    faults->unsent_bytes = unsent;
+    faults->unread_bytes = unread;
+    faults->send_window = wnd;
+    faults->flags |= 1;
+}
+static __always_inline void sample_tcp(struct sock *sk, struct flow_snapshot *flow)
+{
+    sample_faults(sk, flow, 0);
+    // A completed I/O is not handshake evidence under TCP Fast Open.
+    if (read_tcp_state(sk) == TCP_ESTABLISHED)
+        flow->tcp.state_transitions |= 1 << TCP_ESTABLISHED;
+    __u32 in = 0, out = 0;
+    read_tcp_segment_counts(sk, &in, &out);
+    /* No shared read/subtract/write delta in BPF. Userspace maintains independent
+     * high watermarks, tolerating concurrent and out-of-order samples. */
+    __u64 ptr = (__u64)sk;
+    struct socket_identity *id = bpf_map_lookup_elem(&bpfmap_sockets, &ptr);
+    /* A socket first seen through I/O can predate this attachment. Count
+     * segments since its first instrumented entry, not its previous lifetime. */
+    flow->stats.recv_packets = (__u32)(in - (id ? id->packets_in_base : 0));
+    flow->stats.sent_packets = (__u32)(out - (id ? id->packets_out_base : 0));
+    struct connection_tcp_stats rtt = {};
+    read_tcp_rtt(sk, &rtt);
+    if (rtt.rtt)
+    {
+        flow->tcp.rtt = rtt.rtt;
+        flow->tcp.rtt_var = rtt.rtt_var;
+    }
+    flow->stats.timestamp = bpf_ktime_get_ns();
+}
+static __always_inline void notify(struct pt_regs *ctx, struct flow_key *key)
+{
+    if (bpf_perf_event_output(ctx, &bpfmap_closed_event, BPF_F_CURRENT_CPU, key, sizeof(*key)) < 0)
+        record_failure(FAIL_NOTIFY);
+}
+static __always_inline void save_call(void *map, struct sock *sk, __u32 flags, __u64 length)
+{
+    __u64 tid = bpf_get_current_pid_tgid();
+    struct io_call call = {};
+    call.sk = (__u64)sk;
+    call.flags = flags;
+    call.length = length;
+    if (bpf_map_update_elem(map, &tid, &call, BPF_ANY))
+        record_failure(FAIL_CALL);
+}
+static __always_inline void save_tcp_call(void *map, struct sock *sk, __u32 flags)
+{
+    __u64 ptr = (__u64)sk;
+    if (!bpf_map_lookup_elem(&bpfmap_sockets, &ptr))
+    {
+        struct connection_info conn = {};
+        if (!read_connection_info(sk, &conn, bpf_get_current_pid_tgid(), CONN_L4_TCP))
+            socket_identity(sk, &conn, CONN_DIRECTION_UNKNOWN);
+    }
+    save_call(map, sk, flags, 0);
+}
+#endif

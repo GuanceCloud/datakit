@@ -93,6 +93,7 @@ var externals = []*dkexternal{
 		osarchs: map[string]bool{
 			"linux/amd64": true,
 			"linux/arm64": true,
+			"linux/386":   true,
 		},
 
 		buildArgs: nil,
@@ -439,6 +440,11 @@ func ebpfKernelArg(name, goarch string) string {
 		return ""
 	}
 
+	// The BPF compiler needs a 64-bit data layout. The kernel ABI is selected
+	// independently by the eBPF Makefile for i386.
+	if goarch == "386" {
+		goarch = "amd64"
+	}
 	return " DK_BPF_KERNEL_SRC_PATH=" + shQuote("/usr/src/linux-headers-"+goarch)
 }
 

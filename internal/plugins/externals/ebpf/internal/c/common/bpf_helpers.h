@@ -39,6 +39,9 @@ static int (*bpf_map_delete_elem)(void *map, const void *key) =
 	(void *)BPF_FUNC_map_delete_elem;
 static int (*bpf_probe_read)(void *dst, int size, const void *unsafe_ptr) =
 	(void *)BPF_FUNC_probe_read;
+static int (*bpf_probe_read_str)(void *dst, __u32 size, const void *src) =
+	(void *)BPF_FUNC_probe_read_str;
+#include "kernel_abi.h"
 /*
  * Keep low-kernel compatibility (such as Ubuntu 18.04 / 4.15):
  * some loaders/kernels cannot resolve bpf_probe_read_user() references.
@@ -173,7 +176,9 @@ static int (*bpf_l4_csum_replace)(void *ctx, int off, int from, int to, int flag
 		p;                                                           \
 	})
 
-#if defined(__x86_64__)
+#if defined(DK_KERNEL_32BIT)
+/* Register and stack accessors are defined in kernel_abi.h. */
+#elif defined(__x86_64__)
 
 // https://go.googlesource.com/go/+/refs/heads/master/src/cmd/compile/abi-internal.md#amd64-architecture
 #define PT_GO_REGS_PARAM1(x) ((x)->ax)
@@ -233,9 +238,10 @@ static int (*bpf_l4_csum_replace)(void *ctx, int off, int from, int to, int flag
 
 #endif
 
-#define BPF_KPROBE_READ_RET_IP(ip, ctx) ({ bpf_probe_read(&(ip), sizeof(ip), (void *)PT_REGS_RET(ctx)); })
-#define BPF_KRETPROBE_READ_RET_IP(ip, ctx) ({ bpf_probe_read(&(ip), sizeof(ip), \
-															 (void *)(PT_REGS_FP(ctx) + sizeof(ip))); })
+#define BPF_KPROBE_READ_RET_IP(ip, ctx)                                        \
+    DK_READ_KERNEL_PTR(&(ip), (void *)PT_REGS_RET(ctx))
+#define BPF_KRETPROBE_READ_RET_IP(ip, ctx)                                     \
+    DK_READ_KERNEL_PTR(&(ip), (void *)(PT_REGS_FP(ctx) + DK_KPTR_SIZE))
 #endif
 
 #endif

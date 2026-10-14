@@ -8,6 +8,7 @@ package installer
 
 import (
 	"crypto/tls"
+	"fmt"
 	"net/url"
 	"runtime"
 	"time"
@@ -61,7 +62,7 @@ func (args *InstallerArgs) DownloadFiles(to string) error {
 	}
 
 	// We will not upgrade dk-upgrader default when upgrading Datakit except for setting flagUpgradeManagerService flag
-	if !args.FlagDKUpgrade || (args.FlagDKUpgrade && args.FlagUpgraderEnabled == 1) || args.FlagDownloadOnly {
+	if !args.FlagDKUpgrade || args.FlagUpgraderEnabled != 0 || args.FlagDownloadOnly {
 		toUpgrader := to
 		if !args.FlagDownloadOnly {
 			toUpgrader = upgrader.InstallDir
@@ -69,7 +70,7 @@ func (args *InstallerArgs) DownloadFiles(to string) error {
 		dl.CurDownloading = upgrader.BuildBinName
 		cp.Infof("Downloading %s => %s\n", args.DistDkUpgraderURL, toUpgrader)
 		if err := dl.Download(cli, args.DistDkUpgraderURL, toUpgrader, true, args.FlagDownloadOnly); err != nil {
-			l.Warnf("unable to download %s from [%s]: %s", upgrader.BuildBinName, args.DistDkUpgraderURL, err)
+			return fmt.Errorf("download %s: %w", upgrader.BuildBinName, err)
 		}
 	}
 

@@ -145,7 +145,7 @@ func NewServiceOnConfigure(scfg *service.Config) (service.Service, error) {
 
 	l.Infof("service platform: %s", svc.Platform())
 
-	return svc, nil
+	return WithPlatformLifecycle(svc, scfg.Name), nil
 }
 
 func NewService(opts ...ServiceOption) (service.Service, error) {

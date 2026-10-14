@@ -22,6 +22,11 @@ var (
 	podAnnotationPromInflightScrapes prometheus.Gauge
 	podAnnotationPromScrapesTotal    *prometheus.CounterVec
 	objectChangeCountVec             *prometheus.CounterVec
+	eventOperations                  *prometheus.CounterVec
+	eventProgress                    *prometheus.GaugeVec
+	eventPhase                       prometheus.Gauge
+	eventPending                     prometheus.Gauge
+	eventFailures                    prometheus.Gauge
 	informerStartsVec                *prometheus.CounterVec
 	informerUnsyncedVec              *prometheus.GaugeVec
 )
@@ -149,7 +154,29 @@ func setupMetrics() {
 		Help: "Number of informers still awaiting initial synchronization in the active scope; zero after retirement.",
 	}, []string{"scope"})
 
+	eventOperations = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "datakit", Subsystem: "input_container", Name: "kubernetes_event_operations_total",
+		Help: "Event LIST, WATCH, Feed and cache operations by bounded reason and result; excludes event contents and resource identifiers.",
+	}, []string{"operation", "reason", "result"})
+	eventProgress = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: "datakit", Subsystem: "input_container", Name: "kubernetes_event_last_progress_timestamp_seconds",
+		Help: "Last successful event stage in the current leader term; zero before progress. A quiet stream is not itself a failure.",
+	}, []string{"stage"})
+	eventPhase = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: "datakit", Subsystem: "input_container", Name: "kubernetes_event_phase",
+		Help: "Event collector phase: 0 stopped, 1 listing, 2 watching, 3 feeding, 4 retry backoff.",
+	})
+	eventPending = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: "datakit", Subsystem: "input_container", Name: "kubernetes_event_pending",
+		Help: "Source events awaiting Feed completion (zero or one); excludes the current LIST page and transport buffers.",
+	})
+	eventFailures = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: "datakit", Subsystem: "input_container", Name: "kubernetes_event_consecutive_failures",
+		Help: "Consecutive event retries since watch progress or a normal long-lived watch completion.",
+	})
+
 	metrics.MustRegister(
+		eventOperations, eventProgress, eventPhase, eventPending, eventFailures,
 		informerStartsVec,
 		informerUnsyncedVec,
 		collectCostVec,

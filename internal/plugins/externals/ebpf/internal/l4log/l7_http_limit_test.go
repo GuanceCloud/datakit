@@ -4,6 +4,7 @@
 package l4log
 
 import (
+	"bytes"
 	"strconv"
 	"testing"
 )
@@ -72,5 +73,33 @@ func TestHTTPPendingPacketLimitEnv(t *testing.T) {
 	t.Setenv(httpPendingPacketLimitEnv, strconv.Itoa(maxHTTPPendingPackets+1))
 	if got := httpPendingPacketLimit(); got != maxHTTPPendingPackets {
 		t.Fatalf("clamped pending packet limit = %d, want %d", got, maxHTTPPendingPackets)
+	}
+}
+
+func TestHTTPHeaderWithLargeBody(t *testing.T) {
+	for _, split := range []int{0, 7, 43} {
+		a := httpHeaderAssembler{maxPending: 16 << 10}
+		header := []byte("POST /upload HTTP/1.1\r\nHost: example.com\r\nContent-Length: 60000\r\n\r\n")
+		payload := append(append([]byte(nil), header...), bytes.Repeat([]byte("x"), 60000)...)
+		if split != 0 {
+			if events := a.Feed(streamDelivery{Payload: payload[:split], Seq: 10, TS: 1}); len(events) != 0 {
+				t.Fatal("partial header produced an event")
+			}
+		}
+		events := a.Feed(streamDelivery{Payload: payload[split:], Seq: 10 + uint32(split), TS: 1})
+		if len(events) != 1 || events[0].path != "/upload" || events[0].seq != 10 {
+			t.Fatalf("split %d: valid header was lost: %+v", split, events)
+		}
+		if cap(a.pending) != 0 || a.active {
+			t.Fatalf("completed header retained storage: cap=%d", cap(a.pending))
+		}
+	}
+}
+
+func TestHTTPOversizedHeaderDoesNotRetainBody(t *testing.T) {
+	a := httpHeaderAssembler{maxPending: 128}
+	payload := append([]byte("GET / HTTP/1.1\r\nLong: "), bytes.Repeat([]byte("x"), 60000)...)
+	if events := a.Feed(streamDelivery{Payload: payload}); len(events) != 0 || cap(a.pending) != 0 {
+		t.Fatalf("oversized header retained storage: events=%d cap=%d", len(events), cap(a.pending))
 	}
 }

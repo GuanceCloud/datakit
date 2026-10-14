@@ -488,7 +488,7 @@ Generating report in profile001.pdf
 In the same way, you can view the total allocated memory pprof file `allocs`. The effect of PDF is roughly as follows:
 
 <figure markdown>
-  ![](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/datakit-pprof-pdf.png){ width="800" }
+  ![DataKit profiling report](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/datakit-pprof-pdf.png){ width="800" }
 </figure>
 
 For more ways to use pprof, see [here](https://www.freecodecamp.org/news/how-i-investigated-memory-leaks-in-go-using-pprof-on-a-large-codebase-4bec4325e192/){:target="_blank"}.

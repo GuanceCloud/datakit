@@ -103,7 +103,9 @@ func (ipt *Input) Run() {
 	l.Infof("%s input started", inputName)
 
 	for {
-		if err := ipt.initDB(); err != nil {
+		if ipt.pause.Load() {
+			l.Debug("not leader, database initialization skipped")
+		} else if err := ipt.initDB(); err != nil {
 			l.Errorf("init doris db failed: %s", err.Error())
 		} else {
 			break

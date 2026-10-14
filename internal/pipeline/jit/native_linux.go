@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"runtime"
 	"sort"
 	"sync"
@@ -96,6 +97,7 @@ var (
 )
 
 type nativeRuntime struct {
+	nativeInto            func(uintptr, *byte, uintptr, *processOptions, *nativeBuffer, uintptr, *byte, uintptr) int32
 	cancelPoolMu          sync.Mutex
 	cancelPool            []*nativeCancellation
 	staticCancellableInto func(uintptr, *byte, uintptr, *processOptions, *nativeBuffer, uintptr, *byte, uintptr) int32
@@ -202,6 +204,9 @@ func openRuntime(path string, host *HostCompat) (Runtime, error) {
 		return nil, err
 	}
 	registerOptional(&native.indexedInto, handle, "pp_jit_process_indexed_into_v1")
+	if os.Getenv("PLATYPUS_JIT_NATIVE_RESULTS") == "1" {
+		registerOptional(&native.nativeInto, handle, "pp_jit_process_native_batch_flat_into_v1")
+	}
 	if hasStaticDesc != hasStaticRun {
 		native.staticDesc = nil
 		native.staticRun = nil
@@ -499,7 +504,7 @@ func (n *nativeRuntime) staticOutputSchema(handle uintptr) (*StaticOutputSchema,
 	if err := json.Unmarshal(detail, &descriptor); err != nil {
 		return nil, fmt.Errorf("decode JIT static output schema: %w", err)
 	}
-	if descriptor.Version != 1 {
+	if descriptor.Version != 1 && descriptor.Version != 2 {
 		return nil, fmt.Errorf("unsupported JIT static output schema version %d", descriptor.Version)
 	}
 	if descriptor.Mode == "none" {
@@ -529,9 +534,10 @@ func (n *nativeRuntime) staticOutputSchema(handle uintptr) (*StaticOutputSchema,
 		seen[key] = struct{}{}
 	}
 	schema := &StaticOutputSchema{
-		Dynamic:    descriptor.Mode == "dynamic",
-		SourceHash: descriptor.SourceHash,
-		Keys:       append([]string(nil), descriptor.Slots...),
+		ErrorDropState: descriptor.Version == 2,
+		Dynamic:        descriptor.Mode == "dynamic",
+		SourceHash:     descriptor.SourceHash,
+		Keys:           append([]string(nil), descriptor.Slots...),
 	}
 	copy(schema.Hash[:], hash)
 	return schema, nil
@@ -583,6 +589,34 @@ func (p *nativeProgram) ProcessIndexed(input []byte) (Batch, error) {
 	return p.ProcessIndexedInto(input, nil)
 }
 
+const (
+	minNativeOutputScratch = 4096
+	maxNativeOutputScratch = 1 << 16 // maximum caller buffer in the existing into ABI
+)
+
+// The caller owns Batch exclusively through native execution, decoding and
+// result consumption. Native output can use the whole retained buffer.
+func nativeOutputScratch(batch *Batch) []byte {
+	if cap(batch.inline) < minNativeOutputScratch {
+		batch.inline = make([]byte, minNativeOutputScratch)
+	}
+	return batch.inline[:cap(batch.inline)]
+}
+
+// Learn only from successful heap-owned output. Growing here cannot invalidate
+// the current result: it resides in native memory and is decoded before freeing.
+// Unusually large results continue using the bounded native allocation path.
+func retainNativeOutputCapacity(batch *Batch, length uintptr) {
+	if length <= uintptr(cap(batch.inline)) || length > maxNativeOutputScratch {
+		return
+	}
+	size := minNativeOutputScratch
+	for uintptr(size) < length {
+		size *= 2
+	}
+	batch.inline = make([]byte, size)
+}
+
 // ProcessIndexedInto borrows caller-owned result scratch for this synchronous
 // call. Ordinary ProcessIndexed results retain their independent ownership.
 func (p *nativeProgram) ProcessIndexedInto(input []byte, scratch *Batch) (result Batch, processErr error) {
@@ -601,11 +635,13 @@ func (p *nativeProgram) ProcessIndexedInto(input []byte, scratch *Batch) (result
 	options.StructSize = uint32(unsafe.Sizeof(processOptions{}))
 	var status int32
 	var inline []byte
-	if p.static != nil && p.runtime.staticInto != nil && scratch != nil {
-		if cap(scratch.inline) < 4096 {
-			scratch.inline = make([]byte, 4096)
+	if p.runtime.nativeInto != nil {
+		if scratch != nil {
+			inline = nativeOutputScratch(scratch)
 		}
-		inline = scratch.inline[:4096]
+		status = p.runtime.nativeInto(p.handle, bytesPointer(input), uintptr(len(input)), options, output, 0, bytesPointer(inline), uintptr(len(inline)))
+	} else if p.static != nil && p.runtime.staticInto != nil && scratch != nil {
+		inline = nativeOutputScratch(scratch)
 		status = p.runtime.staticInto(p.handle, bytesPointer(input), uintptr(len(input)), options, output, bytesPointer(inline), uintptr(len(inline)))
 	} else if p.static != nil && p.runtime.staticRun != nil {
 		status = p.runtime.staticRun(p.handle, bytesPointer(input), uintptr(len(input)), options, output)
@@ -616,16 +652,16 @@ func (p *nativeProgram) ProcessIndexedInto(input []byte, scratch *Batch) (result
 		}
 		options.OutputCodec = PayloadMutationDelta
 		if p.runtime.indexedInto != nil && scratch != nil {
-			if cap(scratch.inline) < 4096 {
-				scratch.inline = make([]byte, 4096)
-			}
-			inline = scratch.inline[:4096]
+			inline = nativeOutputScratch(scratch)
 			status = p.runtime.indexedInto(p.handle, CodecFlatPoint, bytesPointer(input), uintptr(len(input)), options, output, 0, bytesPointer(inline), uintptr(len(inline)))
 		} else {
 			status = p.runtime.process(p.handle, CodecFlatPoint, bytesPointer(input), uintptr(len(input)), options, output)
 		}
 	}
 	runtime.KeepAlive(input)
+	if status == 0 && scratch != nil && len(inline) != 0 && output.Pointer != bytesPointer(inline) {
+		retainNativeOutputCapacity(scratch, output.Length)
+	}
 	if len(inline) != 0 && output.Pointer == bytesPointer(inline) {
 		if output.Length > uintptr(len(inline)) || output.Capacity != uintptr(len(inline)) {
 			return Batch{}, errors.New("invalid JIT inline result buffer")
@@ -636,7 +672,9 @@ func (p *nativeProgram) ProcessIndexedInto(input []byte, scratch *Batch) (result
 		}
 		var batch Batch
 		var err error
-		if p.static != nil {
+		if p.runtime.nativeInto != nil {
+			batch, err = decodeNativeBatchInto(view, scratch)
+		} else if p.static != nil {
 			batch, err = decodeStaticBatchInto(view, *p.static, scratch)
 		} else {
 			batch, err = decodeIndexedInto(view, scratch)
@@ -650,6 +688,14 @@ func (p *nativeProgram) ProcessIndexedInto(input []byte, scratch *Batch) (result
 			return Batch{}, err
 		}
 		return Batch{}, nativeError("process indexed batch", status, encoded)
+	}
+	if p.runtime.nativeInto != nil {
+		defer p.runtime.free(output.Pointer, output.Length, output.Capacity)
+		view, err := nativeBufferView(*output)
+		if err != nil {
+			return Batch{}, err
+		}
+		return decodeNativeBatchInto(view, scratch)
 	}
 	if p.static != nil {
 		return p.runtime.decodeStaticAndFreeInto(*output, *p.static, scratch)
@@ -727,14 +773,13 @@ func (p *nativeProgram) ProcessIndexedContextInto(ctx context.Context, input []b
 	}
 	static := p.static != nil
 	var inline []byte
-	if scratch != nil && (static || n.indexedInto != nil) {
-		if cap(scratch.inline) < 4096 {
-			scratch.inline = make([]byte, 4096)
-		}
-		inline = scratch.inline[:4096]
+	if scratch != nil && (static || n.indexedInto != nil || n.nativeInto != nil) {
+		inline = nativeOutputScratch(scratch)
 	}
 	var status int32
-	if static {
+	if n.nativeInto != nil {
+		status = n.nativeInto(p.handle, bytesPointer(input), uintptr(len(input)), options, output, token, bytesPointer(inline), uintptr(len(inline)))
+	} else if static {
 		status = n.staticCancellableInto(p.handle, bytesPointer(input), uintptr(len(input)), options, output, token, bytesPointer(inline), uintptr(len(inline)))
 	} else {
 		options.Flags |= 4
@@ -751,6 +796,9 @@ func (p *nativeProgram) ProcessIndexedContextInto(ctx context.Context, input []b
 		}
 	}
 	runtime.KeepAlive(input)
+	if status == 0 && scratch != nil && len(inline) != 0 && output.Pointer != bytesPointer(inline) {
+		retainNativeOutputCapacity(scratch, output.Length)
+	}
 	borrowed := len(inline) != 0 && output.Pointer == bytesPointer(inline)
 	var view []byte
 	var err error
@@ -767,7 +815,7 @@ func (p *nativeProgram) ProcessIndexedContextInto(ctx context.Context, input []b
 		if err != nil {
 			return Batch{}, err
 		}
-		if !static && status == 0 {
+		if !static && n.nativeInto == nil && status == 0 {
 			if scratch != nil {
 				scratch.encoded = append(scratch.encoded[:0], view...)
 				view = scratch.encoded
@@ -779,7 +827,9 @@ func (p *nativeProgram) ProcessIndexedContextInto(ctx context.Context, input []b
 	if status != 0 {
 		return Batch{}, nativeError("process controlled batch", status, view)
 	}
-	if static {
+	if n.nativeInto != nil {
+		result, err = decodeNativeBatchInto(view, scratch)
+	} else if static {
 		result, err = decodeStaticBatchInto(view, *p.static, scratch)
 	} else {
 		result, err = decodeIndexedInto(view, scratch)
@@ -1187,12 +1237,11 @@ func (registration *nativeHostRegistration) close() {
 	hostCompatHosts.Delete(registration.token)
 }
 
-// Rust owns every pointer passed to this callback, so checkptr cannot associate
-// the integer C ABI addresses with Go allocations.
-//
-//go:nocheckptr
-func invokeHostCompatCallback(userData, operation, requestID, recordIndex, inputPointer, inputLength,
-	outputPointer, outputCapacity, outputLengthPointer uintptr,
+// Rust owns the buffers and length pointer for the duration of this synchronous
+// callback. The host must not retain slices backed by these buffers.
+func invokeHostCompatCallback(userData, operation, requestID, recordIndex uintptr,
+	inputPointer *byte, inputLength uintptr, outputPointer *byte, outputCapacity uintptr,
+	outputLengthPointer *uintptr,
 ) int32 {
 	_ = requestID
 	value, hostFound := hostCompatHosts.Load(userData)
@@ -1202,10 +1251,10 @@ func invokeHostCompatCallback(userData, operation, requestID, recordIndex, input
 		// sizing call followed by a buffer retry is two callback invocations.
 		registration.host.observeInvoke(uint32(operation), recordIndex)
 	}
-	if outputLengthPointer == 0 || inputLength > hostCompatMaximumPayload || inputLength != 0 && inputPointer == 0 {
+	if outputLengthPointer == nil || inputLength > hostCompatMaximumPayload || inputLength != 0 && inputPointer == nil {
 		return hostCompatCallbackInvalidArgument
 	}
-	*(*uintptr)(unsafe.Pointer(outputLengthPointer)) = 0
+	*outputLengthPointer = 0
 	if !hostFound {
 		return hostCompatCallbackHostError
 	}
@@ -1214,7 +1263,7 @@ func invokeHostCompatCallback(userData, operation, requestID, recordIndex, input
 	}
 	var input []byte
 	if inputLength != 0 {
-		input = unsafe.Slice((*byte)(unsafe.Pointer(inputPointer)), inputLength)
+		input = unsafe.Slice(inputPointer, inputLength)
 	}
 	output, err := registration.host.invoke(uint32(operation), input)
 	if err != nil {
@@ -1223,15 +1272,15 @@ func invokeHostCompatCallback(userData, operation, requestID, recordIndex, input
 		}
 		return hostCompatCallbackHostError
 	}
-	*(*uintptr)(unsafe.Pointer(outputLengthPointer)) = uintptr(len(output))
+	*outputLengthPointer = uintptr(len(output))
 	if uintptr(len(output)) > outputCapacity {
 		return hostCompatCallbackBufferTooSmall
 	}
 	if len(output) != 0 {
-		if outputPointer == 0 {
+		if outputPointer == nil {
 			return hostCompatCallbackInvalidArgument
 		}
-		copy(unsafe.Slice((*byte)(unsafe.Pointer(outputPointer)), len(output)), output)
+		copy(unsafe.Slice(outputPointer, len(output)), output)
 	}
 	return hostCompatCallbackOK
 }

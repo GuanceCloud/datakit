@@ -5,8 +5,23 @@
 
 package bashhistory
 
+import "unsafe"
+
 type BashEventC struct {
 	pid_tgid uint64
 	uid_gid  uint64
 	line     [128]uint8
 }
+
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [144 - unsafe.Sizeof(BashEventC{})]byte
+	_ [unsafe.Sizeof(BashEventC{}) - 144]byte
+	_ [0 - unsafe.Offsetof(BashEventC{}.pid_tgid)]byte
+	_ [unsafe.Offsetof(BashEventC{}.pid_tgid) - 0]byte
+	_ [8 - unsafe.Offsetof(BashEventC{}.uid_gid)]byte
+	_ [unsafe.Offsetof(BashEventC{}.uid_gid) - 8]byte
+	_ [16 - unsafe.Offsetof(BashEventC{}.line)]byte
+	_ [unsafe.Offsetof(BashEventC{}.line) - 16]byte
+)

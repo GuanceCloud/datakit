@@ -204,11 +204,21 @@ func TestDeleteProcInjectHandlesNilRuntime(t *testing.T) {
 }
 
 func TestStartNilRuntimeWithTraceCatalog(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
 	watcher := &ProbeWatcher{
 		catalog: &Catalog{allowTrace: true},
 	}
-	if err := watcher.Start(context.Background()); err != nil {
+	t.Cleanup(func() {
+		if err := watcher.Stop(); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := watcher.Start(ctx); err != nil {
 		t.Fatalf("start with nil runtime should be safe: %v", err)
+	}
+	if watcher.started || watcher.metadataExec != nil || watcher.stopLoop != nil {
+		t.Fatal("uninitialized catalog started background exec monitoring")
 	}
 }
 
@@ -243,7 +253,7 @@ func TestHandleEventExecQueuesAttach(t *testing.T) {
 
 	watcher := &ProbeWatcher{
 		attachCh:      make(chan attachRequest, procwatchAttachQueueSize),
-		pendingAttach: make(map[int]struct{}),
+		pendingAttach: make(map[int]attachRequest),
 	}
 
 	data := make([]byte, schedEventSize)
@@ -271,10 +281,10 @@ func TestEnqueueAttachSkipsProcFDWhenBacklogHigh(t *testing.T) {
 
 	watcher := &ProbeWatcher{
 		attachCh:      make(chan attachRequest, procwatchAttachQueueSize),
-		pendingAttach: make(map[int]struct{}),
+		pendingAttach: make(map[int]attachRequest),
 	}
 	for i := 1; i <= procwatchAttachProcFDBudget; i++ {
-		watcher.pendingAttach[i] = struct{}{}
+		watcher.pendingAttach[i] = attachRequest{pid: i, procDirFD: -1}
 	}
 
 	watcher.enqueueAttach(1234)
@@ -294,7 +304,7 @@ func TestHandleEventExecQueuesUrgentAttachForWhitelistedName(t *testing.T) {
 	watcher := &ProbeWatcher{
 		catalog:       NewCatalog(context.Background(), WithTracing(true), WithNameWhitelist([]string{"app"})),
 		attachCh:      make(chan attachRequest, procwatchAttachQueueSize),
-		pendingAttach: make(map[int]struct{}),
+		pendingAttach: make(map[int]attachRequest),
 	}
 
 	data := make([]byte, schedEventSize)
@@ -319,7 +329,7 @@ func TestHandleEventForkQueuesAttach(t *testing.T) {
 
 	watcher := &ProbeWatcher{
 		attachCh:      make(chan attachRequest, procwatchAttachQueueSize),
-		pendingAttach: make(map[int]struct{}),
+		pendingAttach: make(map[int]attachRequest),
 	}
 
 	data := make([]byte, schedEventSize)
@@ -342,7 +352,7 @@ func TestHandleEventForkQueuesAttach(t *testing.T) {
 func TestHandleEventExitDoesNotQueueAttach(t *testing.T) {
 	watcher := &ProbeWatcher{
 		attachCh:      make(chan attachRequest, procwatchAttachQueueSize),
-		pendingAttach: make(map[int]struct{}),
+		pendingAttach: make(map[int]attachRequest),
 	}
 
 	data := make([]byte, schedEventSize)
@@ -364,7 +374,7 @@ func TestEnqueueAttachDeduplicatesPID(t *testing.T) {
 
 	watcher := &ProbeWatcher{
 		attachCh:      make(chan attachRequest, procwatchAttachQueueSize),
-		pendingAttach: make(map[int]struct{}),
+		pendingAttach: make(map[int]attachRequest),
 	}
 
 	watcher.enqueueAttach(1234)
@@ -394,7 +404,7 @@ func TestBootstrapExistingProcessesQueuesPIDs(t *testing.T) {
 
 	watcher := &ProbeWatcher{
 		attachCh:      make(chan attachRequest, procwatchAttachQueueSize),
-		pendingAttach: make(map[int]struct{}),
+		pendingAttach: make(map[int]attachRequest),
 	}
 
 	watcher.bootstrapExistingProcesses([]int{101, 102, 101})
@@ -407,10 +417,10 @@ func TestBootstrapExistingProcessesQueuesPIDs(t *testing.T) {
 func TestEnqueueAttachTripsFuseOnBacklog(t *testing.T) {
 	watcher := &ProbeWatcher{
 		attachCh:      make(chan attachRequest, procwatchAttachQueueSize),
-		pendingAttach: make(map[int]struct{}),
+		pendingAttach: make(map[int]attachRequest),
 	}
 	for i := 0; i < procwatchAttachFuseBacklog; i++ {
-		watcher.pendingAttach[i] = struct{}{}
+		watcher.pendingAttach[i] = attachRequest{pid: i, procDirFD: -1}
 	}
 
 	watcher.enqueueAttach(9999)
@@ -428,7 +438,7 @@ func TestDropAttachBacklogClosesQueuedRequests(t *testing.T) {
 	queueFD := testPipeFD(t)
 	watcher := &ProbeWatcher{
 		attachCh: make(chan attachRequest, 2),
-		pendingAttach: map[int]struct{}{
+		pendingAttach: map[int]attachRequest{
 			1: {},
 			2: {},
 		},
@@ -455,7 +465,7 @@ func TestProbeWatcherStopDrainsQueuedAttachRequests(t *testing.T) {
 	fd := testPipeFD(t)
 	watcher := &ProbeWatcher{
 		attachCh: make(chan attachRequest, 1),
-		pendingAttach: map[int]struct{}{
+		pendingAttach: map[int]attachRequest{
 			1: {},
 		},
 	}
@@ -547,7 +557,7 @@ func TestAttachProcessSkipsRequestWhenProcFDIsDead(t *testing.T) {
 
 func TestAttachFuseActive(t *testing.T) {
 	watcher := &ProbeWatcher{
-		pendingAttach: make(map[int]struct{}),
+		pendingAttach: make(map[int]attachRequest),
 	}
 	if watcher.attachFuseActive() {
 		t.Fatal("expected inactive fuse by default")
@@ -588,5 +598,12 @@ func TestResolveBinaryAttachInfoUsesCache(t *testing.T) {
 	}
 	if first != second {
 		t.Fatal("expected second resolve to reuse cached result pointer")
+	}
+}
+
+func TestUnavailableWatcherHasNoSharedMaps(t *testing.T) {
+	var watcher *ProbeWatcher
+	if maps, available := watcher.SharedMaps(); available || maps != nil {
+		t.Fatal("unavailable watcher reported maps")
 	}
 }

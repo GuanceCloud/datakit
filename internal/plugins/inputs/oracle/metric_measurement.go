@@ -30,8 +30,8 @@ type oracleMeasurement struct{}
 func (m *oracleMeasurement) Info() *inputs.MeasurementInfo {
 	return &inputs.MeasurementInfo{
 		Name:   measurementOracle,
-		Desc:   "Metric set including Oracle process, tablespace, ASM diskgroup, system, locked session, waiting event, and DBM (metric/session/connection) statistics, unified in v2",
-		DescZh: "指标集包含 Oracle process、tablespace、ASM diskgroup、system、locked session、waiting event 和 DBM (metric/session/connection) 相关指标，v2 版本统一",
+		Desc:   "Metric set including Oracle process, tablespace, ASM diskgroup, system, Data Guard, locked session, waiting event, and DBM (metric/session/connection) statistics, unified in v2",
+		DescZh: "指标集包含 Oracle process、tablespace、ASM diskgroup、system、Data Guard、locked session、waiting event 和 DBM (metric/session/connection) 相关指标，v2 版本统一",
 		Cat:    point.Metric,
 		Tags:   m.getTags(),
 		Fields: m.getFields(),
@@ -147,6 +147,7 @@ func (m *oracleMeasurement) getFields() map[string]interface{} {
 		m.getTablespaceFields(),
 		m.getASMDiskgroupFields(),
 		m.getSystemFields(),
+		m.getDataGuardFields(),
 		m.getLockedSessionFields(),
 		m.getWaitingEventFields(),
 		m.getDbmMetricFields(),
@@ -913,4 +914,27 @@ func mergeMaps(fieldMaps ...map[string]interface{}) map[string]interface{} {
 		}
 	}
 	return result
+}
+
+func (m *oracleMeasurement) getDataGuardFields() map[string]interface{} {
+	return map[string]interface{}{
+		"transport_lag_seconds": &inputs.FieldInfo{
+			DataType: inputs.Float,
+			Type:     inputs.Gauge,
+			Unit:     inputs.DurationSecond,
+			Desc:     "Redo transport lag in seconds.",
+		},
+		"apply_lag_seconds": &inputs.FieldInfo{
+			DataType: inputs.Float,
+			Type:     inputs.Gauge,
+			Unit:     inputs.DurationSecond,
+			Desc:     "Standby data lag in seconds, including redo transport and apply delays.",
+		},
+		"apply_finish_time_seconds": &inputs.FieldInfo{
+			DataType: inputs.Float,
+			Type:     inputs.Gauge,
+			Unit:     inputs.DurationSecond,
+			Desc:     "Estimated seconds needed to apply received but unapplied redo. If a redo gap exists, the estimate covers only redo before the earliest gap.",
+		},
+	}
 }

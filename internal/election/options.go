@@ -5,7 +5,14 @@
 
 package election
 
-import "time"
+import (
+	"context"
+	"time"
+)
+
+// NodeLabelChecker returns whether this node matches the configured selector.
+// An error means the labels are unknown and the check must be retried.
+type NodeLabelChecker func(context.Context) (bool, error)
 
 type Clock interface {
 	Now() time.Time
@@ -16,12 +23,13 @@ type realClock struct{}
 func (realClock) Now() time.Time { return time.Now() }
 
 type option struct {
-	enabled       bool
-	namespace, id string
-	nodeWhitelist []string
-	puller        Puller
-	provider      Provider
-	clock         Clock
+	enabled          bool
+	namespace, id    string
+	nodeWhitelist    []string
+	nodeLabelChecker NodeLabelChecker
+	puller           Puller
+	provider         Provider
+	clock            Clock
 }
 
 type ElectionOption func(opt *option)
@@ -35,6 +43,12 @@ func WithElectionEnabled(on bool) ElectionOption {
 func WithElectionWhitelist(whitelist []string) ElectionOption {
 	return func(opt *option) {
 		opt.nodeWhitelist = whitelist
+	}
+}
+
+func WithNodeLabelChecker(check NodeLabelChecker) ElectionOption {
+	return func(opt *option) {
+		opt.nodeLabelChecker = check
 	}
 }
 

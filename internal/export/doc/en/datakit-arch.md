@@ -10,7 +10,7 @@ DataKit is an important data collection component in <<<custom_key.brand_name>>>
 The DataKit network model is mainly divided into three layers, which can be simply summarized as user environment, DataWay and <<<custom_key.brand_name>>> center, as shown in the following figure:
 
 <figure markdown>
-  ![](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/dk-network-arch.png){ width="800" }
+  ![DataKit Basic Network Model](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/dk-network-arch.png){ width="800" }
   <figcaption> DataKit Basic Network Model </figcaption>
 </figure>
 
@@ -33,7 +33,7 @@ The maximum amount of this disk can also be configured to protect the disk on Da
 The internal architecture of DataKit is relatively simple, as shown in the following figure:
 
 <figure markdown>
-  ![](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/dk-internal-arch.png){ width="800" }
+  ![DataKit Internal Architecture](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/dk-internal-arch.png){ width="800" }
   <figcaption> DataKit Internal Architecture </figcaption>
 </figure>
 

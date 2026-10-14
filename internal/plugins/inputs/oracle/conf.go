@@ -85,6 +85,14 @@ const (
     # Collection interval for ASM diskgroup metrics (default: 600s)
     interval = "600s"
 
+  ## Data Guard transport lag, apply lag and estimated apply finish time in seconds.
+  ## Configure host, port and service to connect to the physical standby.
+  ## For a CDB, service must connect to CDB$ROOT rather than a PDB.
+  [inputs.oracle.dataguard]
+    enabled = false
+    # Collection interval (default: 10s).
+    interval = "10s"
+
   ## Database Monitoring (DBM) configuration
   ## DBM provides deep visibility into database performance by collecting query metrics, activity, and execution plans
   [inputs.oracle.dbm]

@@ -162,6 +162,10 @@ func (c *Core) gc(du time.Duration) {
 
 // startElection starts the election process.
 func (c *Core) startElection() error {
+	checkNodeLabels, err := c.cfg.ElectionNodeLabelChecker()
+	if err != nil {
+		return err
+	}
 	provider, puller, err := c.selectElectionPuller()
 	if err != nil {
 		return err
@@ -170,6 +174,7 @@ func (c *Core) startElection() error {
 	electionsOpts := []election.ElectionOption{
 		election.WithElectionEnabled(c.cfg.Election.Enable),
 		election.WithElectionWhitelist(c.cfg.Election.NodeWhitelist),
+		election.WithNodeLabelChecker(checkNodeLabels),
 		election.WithID(datakit.DKHost),
 		election.WithNamespace(c.cfg.Election.Namespace),
 		election.WithPuller(provider, puller),

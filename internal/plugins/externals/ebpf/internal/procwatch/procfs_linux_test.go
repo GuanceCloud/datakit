@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -49,34 +50,34 @@ func TestIsRegularFile(t *testing.T) {
 }
 
 func TestReadLimitedProcFileRejectsOversizedInput(t *testing.T) {
-	data, err := readLimitedProcFile(strings.NewReader("abcd"), 4)
-	if err != nil {
-		t.Fatalf("unexpected read error: %v", err)
+	path := filepath.Join(t.TempDir(), "stat")
+	if err := os.WriteFile(path, []byte("abcd"), 0600); err != nil {
+		t.Fatal(err)
 	}
-	if string(data) != "abcd" {
-		t.Fatalf("read data = %q, want abcd", data)
+	data, err := readProcFile(path, 4)
+	if err != nil || string(data) != "abcd" {
+		t.Fatalf("exact boundary: %q, %v", data, err)
 	}
-
-	if _, err := readLimitedProcFile(strings.NewReader("abcde"), 4); err == nil {
-		t.Fatal("expected oversized proc file to be rejected")
+	if _, err := readProcFile(path, 3); err == nil {
+		t.Fatal("oversized proc file accepted")
 	}
 }
 
 func TestReadTruncatedProcFileKeepsPrefix(t *testing.T) {
-	data, err := readTruncatedProcFile(strings.NewReader("A=1\x00B=2345"), 8)
-	if err != nil {
-		t.Fatalf("unexpected read error: %v", err)
+	path := filepath.Join(t.TempDir(), "environ")
+	if err := os.WriteFile(path, []byte("A=1\x00B=2345"), 0600); err != nil {
+		t.Fatal(err)
 	}
-	if string(data) != "A=1\x00" {
-		t.Fatalf("read data = %q, want first complete env entry", data)
+	data, err := readProcFileTruncated(path, 8)
+	if err != nil || string(data) != "A=1\x00" {
+		t.Fatalf("complete entries: %q, %v", data, err)
 	}
-
-	data, err = readTruncatedProcFile(strings.NewReader("A=1"), 8)
-	if err != nil {
-		t.Fatalf("unexpected read error: %v", err)
+	if err := os.WriteFile(path, []byte("A=1"), 0600); err != nil {
+		t.Fatal(err)
 	}
-	if string(data) != "A=1" {
-		t.Fatalf("read data = %q, want full untruncated data", data)
+	data, err = readProcFileTruncated(path, 8)
+	if err != nil || string(data) != "A=1" {
+		t.Fatalf("short input: %q, %v", data, err)
 	}
 }
 
@@ -344,8 +345,16 @@ func TestResolveHostBinaryPathUsesProcRootFirst(t *testing.T) {
 	}
 
 	got := resolveHostBinaryPath(pid, "/usr/bin/app")
-	if got != binPath {
-		t.Fatalf("resolveHostBinaryPath() = %q, want %q", got, binPath)
+	actual, err := os.Stat(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected, err := os.Stat(binPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(actual, expected) {
+		t.Fatalf("proc root resolved another inode: %s", got)
 	}
 }
 
@@ -363,8 +372,16 @@ func TestResolveHostBinaryPathUsesProcRootPortal(t *testing.T) {
 	}
 
 	got := resolveHostBinaryPath(pid, "/usr/bin/app")
-	if got != binPath {
-		t.Fatalf("resolveHostBinaryPath() = %q, want %q", got, binPath)
+	actual, err := os.Stat(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected, err := os.Stat(binPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(actual, expected) {
+		t.Fatalf("proc root resolved another inode: %s", got)
 	}
 }
 
@@ -539,5 +556,99 @@ func TestMaybeCleanupLockedDropsExpiredNamespaceEntries(t *testing.T) {
 	}
 	if _, ok := cache.lastAccess[ns]; ok {
 		t.Fatal("expected expired namespace access record to be removed")
+	}
+}
+
+func TestMapsReadBudgetCountsActualBytesAndRejectsLongLine(t *testing.T) {
+	path := t.TempDir()
+	maps := "00400000-00452000 r--p 00000000 00:00 0 /tmp/liba.so\n"
+	if err := os.WriteFile(filepath.Join(path, "maps"), []byte(maps), 0600); err != nil {
+		t.Fatal(err)
+	}
+	remaining := int64(2*len(maps) + 1)
+	for n := 0; n < 2; n++ {
+		libs, err := readSharedLibrariesBudget(path, regexp.MustCompile(`\.so$`), &remaining)
+		if err != nil || len(libs) != 1 {
+			t.Fatal(libs, err)
+		}
+	}
+	if remaining != 1 {
+		t.Fatal("budget did not account actual bytes", remaining)
+	}
+	if _, err := readSharedLibrariesBudget(path, nil, &remaining); err == nil {
+		t.Fatal("exhausted global budget opened another process")
+	}
+	if err := os.WriteFile(filepath.Join(path, "maps"), []byte(maps+strings.Repeat("x", procMapsReadBudget)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readSharedLibraries(path, nil); err == nil {
+		t.Fatal("oversized single maps line was silently accepted")
+	}
+}
+
+func TestIncompleteMapsCannotReplaceCachedLibrarySet(t *testing.T) {
+	t.Setenv(procMapsScanLineLimitEnv, "1")
+	path := t.TempDir()
+	maps := "00400000-00452000 r--p 00000000 00:00 0 /tmp/liba.so\n00600000-00652000 r--p 00000000 00:00 0 /tmp/libb.so\n"
+	if err := os.WriteFile(filepath.Join(path, "maps"), []byte(maps), 0600); err != nil {
+		t.Fatal(err)
+	}
+	libs, err := readSharedLibraries(path, nil)
+	if err == nil || len(libs) != 1 {
+		t.Fatal("partial scan incorrectly marked authoritative", libs, err)
+	}
+}
+
+func TestMountInfoBudgetIncludesDiscardedLongLines(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mountinfo")
+	raw := "36 25 0:32 / / rw,relatime - ext4 /dev/test rw\n" + strings.Repeat("x", (4<<20)+1)
+	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readMounts(path); got != nil {
+		t.Fatal("oversized mountinfo was accepted as complete")
+	}
+}
+
+func TestDeletedLibraryMappingCannotResolveToReplacementPath(t *testing.T) {
+	dir := t.TempDir()
+	maps := "00400000-00452000 r--p 00000000 00:00 123 /tmp/libssl.so (deleted)\n"
+	if err := os.WriteFile(filepath.Join(dir, "maps"), []byte(maps), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readSharedLibraries(dir, regexp.MustCompile(`libssl`)); err == nil {
+		t.Fatal("deleted mapped inode was resolved to a replacement library")
+	}
+}
+
+func TestLeaderExitRequiresLastThread(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOST_PROC", root)
+	pid := 12345
+	directory := filepath.Join(root, strconv.Itoa(pid))
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(state, threads string) {
+		fields := make([]string, 18)
+		for i := range fields {
+			fields[i] = "0"
+		}
+		fields[0], fields[17] = state, threads
+		if err := os.WriteFile(filepath.Join(directory, "stat"), []byte("12345 (app) "+strings.Join(fields, " ")), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("S", "1")
+	if processExitConfirmed(pid) {
+		t.Fatal("live process retired")
+	}
+	write("Z", "2")
+	if processExitConfirmed(pid) {
+		t.Fatal("zombie leader retired live worker")
+	}
+	write("Z", "1")
+	if !processExitConfirmed(pid) {
+		t.Fatal("last thread exit was not confirmed")
 	}
 }

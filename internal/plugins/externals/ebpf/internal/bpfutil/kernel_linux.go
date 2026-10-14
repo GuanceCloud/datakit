@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -190,21 +191,28 @@ func HasKernelSymbol(name string) (bool, error) {
 
 func readKernelSymbols(f *os.File) (map[string]struct{}, error) {
 	symbols := map[string]struct{}{}
-	scanner := bufio.NewScanner(f)
+	bounded := &io.LimitedReader{R: f, N: (64 << 20) + 1}
+	scanner := bufio.NewScanner(bounded)
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
 		if len(fields) >= 3 {
 			symbols[fields[2]] = struct{}{}
+			if len(symbols) > 1<<20 {
+				return nil, ErrFileReadBudget
+			}
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("scan /proc/kallsyms: %w", err)
 	}
+	if bounded.N == 0 {
+		return nil, ErrFileReadBudget
+	}
 	return symbols, nil
 }
 
 func openKernelSymbols() (*os.File, error) {
-	f, err := os.Open("/proc/kallsyms")
+	f, err := OpenRegularFile("/proc/kallsyms")
 	if err == nil {
 		return f, nil
 	}
@@ -214,7 +222,7 @@ func openKernelSymbols() (*os.File, error) {
 	if mountErr := EnsureProcFSMounted(); mountErr != nil {
 		return nil, fmt.Errorf("open /proc/kallsyms: %w (mount procfs: %v)", err, mountErr)
 	}
-	f, err = os.Open("/proc/kallsyms")
+	f, err = OpenRegularFile("/proc/kallsyms")
 	if err != nil {
 		return nil, fmt.Errorf("open /proc/kallsyms after mounting procfs: %w", err)
 	}

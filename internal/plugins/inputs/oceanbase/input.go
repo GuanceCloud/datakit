@@ -292,7 +292,9 @@ func (ipt *Input) Init() {
 
 	// Try until init OK.
 	for {
-		if err := ipt.initCfg(); err != nil {
+		if ipt.pause.Load() {
+			l.Debug("not leader, database initialization skipped")
+		} else if err := ipt.initCfg(); err != nil {
 			l.Warnf("init config error: %s", err.Error())
 			ipt.feeder.FeedLastError(err.Error(),
 				metrics.WithLastErrorInput(inputName),

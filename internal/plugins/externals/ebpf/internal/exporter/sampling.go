@@ -2,6 +2,7 @@ package exporter
 
 import (
 	"context"
+	"math"
 	"strconv"
 	"sync"
 	"time"
@@ -12,6 +13,7 @@ import (
 
 type sampling struct {
 	rate         map[string]float64
+	credit       map[string]float64
 	ptsPerMinute map[string]float64
 
 	sync.RWMutex
@@ -22,7 +24,7 @@ func newSampling(ctx context.Context, c *cfg) *sampling {
 	case c.samplingRate != "":
 		r, rmp := parseRate(
 			c.samplingRate, 0.3)
-		log.Infof("set samping rate %.2f", r)
+		log.Infof("set sampling rate %.2f", r)
 		return &sampling{
 			rate:         rmp,
 			ptsPerMinute: map[string]float64{},
@@ -30,7 +32,7 @@ func newSampling(ctx context.Context, c *cfg) *sampling {
 	case c.samplingRatePtsPerMin != "":
 		r, rmp := parseRate(
 			c.samplingRatePtsPerMin, 1500)
-		log.Infof("set samping rate %.2f pts/min", r)
+		log.Infof("set sampling rate %.2f pts/min", r)
 
 		s := &sampling{
 			rate:         map[string]float64{},
@@ -54,26 +56,62 @@ func parseRate(r string, defaultVal float64) (float64, map[string]float64) {
 		v = defaultVal
 	}
 	ret := map[string]float64{}
-	for _, c := range point.AllCategories() {
+	for _, c := range []point.Category{point.Logging, point.Tracing} {
 		ret[c.String()] = v
 	}
 	return v, ret
 }
 
+// Aggregated counters and health measurements are never sampled. The existing
+// sampling settings control detailed logging and tracing only. Credits survive
+// batch boundaries, so fractional rates do not round up to a larger stride.
 func (s *sampling) sampling(cat string, pts []*point.Point) []*point.Point {
-	s.RLock()
-	defer s.RUnlock()
-
-	if v, ok := s.rate[cat]; ok && v > 0 {
-		result := make([]*point.Point, 0, int(float64(len(pts))*v)+1)
-		if n := int(1 / v); n > 1 {
-			for i := 0; i < len(pts); i += n {
-				result = append(result, pts[i])
-			}
-			return result
+	if cat != point.Logging.String() && cat != point.Tracing.String() {
+		return pts
+	}
+	s.Lock()
+	defer s.Unlock()
+	kept := 0
+	for _, pt := range pts {
+		if s.acceptLocked(cat) {
+			pts[kept] = pt
+			kept++
 		}
 	}
-	return pts
+	for i := kept; i < len(pts); i++ {
+		pts[i] = nil
+	}
+	return pts[:kept]
+}
+
+func (s *sampling) acceptLocked(cat string) bool {
+	rate := s.rate[cat]
+	if rate <= 0 || rate >= 1 || math.IsNaN(rate) {
+		return true
+	}
+	if s.credit == nil {
+		s.credit = make(map[string]float64)
+	}
+	credit := s.credit[cat] + rate
+	accept := credit >= 1-1e-12
+	if accept {
+		credit = max(0, credit-1)
+	}
+	s.credit[cat] = credit
+	return accept
+}
+
+// SelectDetail applies sampling before allocating log/span Point fields.
+// Accepted data must be fed with FeedSelectedPoint to avoid a second sample.
+func SelectDetail(name string, cat point.Category) bool {
+	ePtsVec.WithLabelValues(name, cat.String()).Inc()
+	if globalSender == nil || globalSender.sampling == nil || (cat != point.Logging && cat != point.Tracing) {
+		return true
+	}
+	s := globalSender.sampling
+	s.Lock()
+	defer s.Unlock()
+	return s.acceptLocked(cat.String())
 }
 
 func (s *sampling) autoRate(ctx context.Context) {
@@ -117,9 +155,6 @@ func calRate(prv, cur, limit map[string]float64) map[string]float64 {
 				r := limit / count
 				if r > 0.99 {
 					r = 1
-				}
-				if r < 0.01 {
-					r = 0.01
 				}
 				rate[c] = r
 			}

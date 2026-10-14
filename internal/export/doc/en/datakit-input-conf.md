@@ -176,7 +176,7 @@ Since DataKit is mostly developed using Golang, the regular wild match used in t
 We recommend an [online tool to debug our regular wildcard](https://regex101.com/){:target="_blank"}. As shown in the following figure:
 
 <figure markdown>
-  ![](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/debug-golang-regexp.png){ width="800" }
+  ![Debugging regular expressions in Go](https://static.<<<custom_key.brand_main_domain>>>/images/datakit/debug-golang-regexp.png){ width="800" }
 </figure>
 
 In addition, since Toml is used in the configuration of DataKit, it is recommended that you fill in the regular form by using `'''Here is a specific regular expression'''` (that is, three English single quotation marks are used on both sides of the regular form), so as to avoid some complicated escapes.

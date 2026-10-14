@@ -107,6 +107,12 @@ func (m *netlogMonitor) Run(ctx context.Context, containerCtr []containerRuntime
 		m.CmpAndAddNIC(netnsInfo)
 		select {
 		case <-ctx.Done():
+			for _, rt := range m.captures {
+				rt.cancelCaptures()
+			}
+			if m.hostRuntime != nil {
+				m.hostRuntime.stopSharedCapture()
+			}
 			for nsUID, infom := range m.netnsInfo {
 				m.stopAllNamespaceCaptures(nsUID)
 				infom.Close()

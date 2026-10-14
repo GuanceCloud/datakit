@@ -558,6 +558,45 @@ func (*mongodbDBMActivityMeasurement) Info() *inputs.MeasurementInfo {
 
 type mongodbDBMQueryObjectMeasurement struct{}
 
+type mongodbDBMPlanMeasurement struct{}
+
+func (*mongodbDBMPlanMeasurement) Info() *inputs.MeasurementInfo {
+	return &inputs.MeasurementInfo{
+		Name:   mongodbDBMPlanName,
+		Cat:    point.Object,
+		Desc:   "MongoDB execution plans collected with explain queryPlanner for queries sampled from Activity and Slow Operations, with obfuscated predicates.",
+		DescZh: "从 Activity 和慢查询采样查询，通过 explain queryPlanner 获取执行计划，并对查询条件脱敏。",
+		Tags: map[string]interface{}{
+			"name":                  inputs.NewTagInfo("Object identity built from server, optional database_instance, and a hash of query_signature:plan_signature. When query_signature is absent, a query signature is derived from the namespace and normalized_query_hash."),
+			"mongod_host":           inputs.NewTagInfo("MongoDB server host."),
+			"server":                inputs.NewTagInfo("MongoDB server address."),
+			"database_instance":     inputs.NewTagInfo("MongoDB instance identifier."),
+			"database_type":         inputs.NewTagInfo("Database type. The value is `MongoDB`."),
+			"database_name":         inputs.NewTagInfo("Database containing the sampled query."),
+			"collection":            inputs.NewTagInfo("Collection containing the sampled query."),
+			"plan_type":             inputs.NewTagInfo("Execution plan format. The value is `JSON`."),
+			"plan_signature":        inputs.NewTagInfo("Hash of the canonical obfuscated execution plan."),
+			"query_signature":       inputs.NewTagInfo("Query Metrics signature, when the sampled operation has a query_shape_hash."),
+			"normalized_query_hash": inputs.NewTagInfo("Hash of the obfuscated command, linking the plan to activity or slow query logs."),
+			"plan_source":           inputs.NewTagInfo("Sampling source: activity or slow_query."),
+		},
+		Fields: map[string]interface{}{
+			"message": &inputs.FieldInfo{
+				DataType: inputs.String,
+				Type:     inputs.String,
+				Unit:     inputs.NoUnit,
+				Desc:     "Obfuscated execution plan in JSON format.",
+			},
+			"statement": &inputs.FieldInfo{
+				DataType: inputs.String,
+				Type:     inputs.String,
+				Unit:     inputs.NoUnit,
+				Desc:     "Obfuscated command associated with the execution plan.",
+			},
+		},
+	}
+}
+
 func (*mongodbDBMQueryObjectMeasurement) Info() *inputs.MeasurementInfo {
 	return &inputs.MeasurementInfo{
 		Name:   mongodbDBMQueryObjectName,

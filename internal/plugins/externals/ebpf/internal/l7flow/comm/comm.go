@@ -8,8 +8,14 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
+	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unsafe"
+
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
+	"golang.org/x/sys/unix"
 
 	"github.com/GuanceCloud/cliutils/logger"
 	expRand "golang.org/x/exp/rand"
@@ -145,6 +151,9 @@ type ConnectionInfo struct {
 	Netns uint32    `json:"netns"`
 	Meta  uint32    `json:"meta"`
 
+	BirthMonoNS    uint64 `json:"-"`
+	ObservedMonoNS uint64 `json:"-"`
+
 	NATDaddr [4]uint32 `json:"nat_daddr"`
 	NATDport uint32    `json:"nat_dport"`
 
@@ -194,17 +203,37 @@ func FnInOut(fn FnID) NICDirection {
 }
 
 type NetwrkData struct {
-	Conn        ConnectionInfo `json:"conn"`
-	CaptureSize int            `json:"act_size"`
-	FnCallSize  int            `json:"fn_call_size"`
-	TCPSeq      uint32         `json:"tcp_seq"`
-	Thread      [2]int32       `json:"thread"`
-	TS          uint64         `json:"ts"`
-	TSTail      uint64         `json:"ts_tail"`
-	Index       uint64         `json:"index"`
-	Fn          FnID           `json:"fn_id"`
-	Payload     []byte         `json:"payload"`
-	SockPtr     uint64
+	Conn            ConnectionInfo `json:"conn"`
+	CaptureSize     int            `json:"act_size"`
+	FnCallSize      int            `json:"fn_call_size"`
+	TCPSeq          uint32         `json:"tcp_seq"`
+	Thread          [2]uint64      `json:"thread"`
+	TS              uint64         `json:"ts"`
+	TSTail          uint64         `json:"ts_tail"`
+	Index           uint64         `json:"index"`
+	Fn              FnID           `json:"fn_id"`
+	Payload         []byte         `json:"payload"`
+	SockPtr         uint64
+	Gap             bool      `json:"-"`
+	Timeline        bool      `json:"-"`
+	WireSeq         bool      `json:"-"`
+	WireBase        [2]uint32 `json:"-"`
+	SourceCPU       int       `json:"-"`
+	SourceSeq       uint64    `json:"-"`
+	GapCount        uint64    `json:"-"`
+	LossEpoch       uint64    `json:"-"`
+	PayloadWait     time.Time `json:"-"`
+	PayloadResolved bool      `json:"-"`
+	WireClose       bool      `json:"-"`
+	CloseEnd        [2]uint32 `json:"-"`
+}
+
+// IOBytes is the completed I/O size, distinct from the bounded parse prefix.
+func (d *NetwrkData) IOBytes() int {
+	if d.FnCallSize > 0 {
+		return d.FnCallSize
+	}
+	return len(d.Payload)
 }
 
 func (d NetwrkData) String() string {
@@ -261,138 +290,198 @@ func nextInnerID() int64 {
 type ThrEntry struct {
 	ts      uint64
 	innerID int64
+}
+type threadKey struct {
+	pid  uint32
+	tid  uint32
+	goid uint64
+}
 
-	prv *ThrEntry
+func makeThreadKey(pid int32, ids [2]uint64) threadKey {
+	key := threadKey{pid: uint32(pid)}
+	if ids[1] != 0 {
+		key.goid = ids[1]
+	} else {
+		key.tid = uint32(ids[0])
+	}
+	return key
+}
+
+const threadTraceKeyLimit = 131072
+const threadTraceRecordLimit = 524288
+const threadTraceHistoryLimit = 4096
+const threadTraceRetention = uint64(10 * time.Minute)
+
+// The common timestamp-ordered append overwrites one ring slot at the history
+// limit. Old lookups use binary search; delayed inserts shift only this bounded
+// thread's history. It avoids copying a full hot history on every request.
+type threadHistory struct {
+	values       []ThrEntry
+	start, count int
+}
+
+func (h *threadHistory) at(index int) ThrEntry { return h.values[(h.start+index)%len(h.values)] }
+func (h *threadHistory) set(index int, value ThrEntry) {
+	h.values[(h.start+index)%len(h.values)] = value
+}
+func (h *threadHistory) resize(size int) {
+	values := make([]ThrEntry, size)
+	for index := 0; index < h.count; index++ {
+		values[index] = h.at(index)
+	}
+	h.values = values
+	h.start = 0
 }
 
 type ThreadTrace struct {
 	sync.RWMutex
-
-	// only for incoming requests
-	Threads map[uint64]*ThrEntry
-
-	lastTS uint64
-
-	delCount int
+	Threads                      map[threadKey]*threadHistory
+	lastTS                       uint64
+	records, slots, delCount     int
+	misses                       atomic.Uint64
+	historyDrops, admissionDrops uint64
+}
+type ThreadTraceStats struct {
+	Keys, Records int
+	Bytes         int64
 }
 
-func (thrTr *ThreadTrace) Insert(d Direcion, pid int32, thrID2 [2]int32, ts0_1 uint64) (id int64) {
-	switch d { //nolint:exhaustive
-	case DIn:
-	default:
+func (t *ThreadTrace) Stats() ThreadTraceStats {
+	t.RLock()
+	defer t.RUnlock()
+	bytes := int64(t.slots)*int64(unsafe.Sizeof(ThrEntry{})) + int64(len(t.Threads))*int64(unsafe.Sizeof(threadKey{})+unsafe.Sizeof(threadHistory{})+unsafe.Sizeof(&threadHistory{}))
+	return ThreadTraceStats{len(t.Threads), t.records, bytes}
+}
+
+func (t *ThreadTrace) Insert(d Direcion, pid int32, ids [2]uint64, ts uint64) int64 {
+	if d != DIn {
 		return -1
 	}
-
-	var thrID int32
-	if thrID2[1] != 0 {
-		thrID = thrID2[1]
-	} else {
-		thrID = thrID2[0]
+	id := nextInnerID()
+	if pid <= 0 || (ids[0] == 0 && ids[1] == 0) {
+		return id
 	}
-
-	ptid := uint64(pid)<<32 | uint64(thrID)
-
-	thrTr.Lock()
-	defer thrTr.Unlock()
-
-	if thrTr.lastTS < ts0_1 {
-		thrTr.lastTS = ts0_1
+	key := makeThreadKey(pid, ids)
+	t.Lock()
+	defer t.Unlock()
+	if ts > t.lastTS {
+		t.lastTS = ts
 	}
-
-	if thrTr.Threads == nil {
-		thrTr.Threads = make(map[uint64]*ThrEntry)
+	if t.Threads == nil {
+		t.Threads = make(map[threadKey]*threadHistory)
 	}
-
-	id = nextInnerID()
-	insertEntry := &ThrEntry{
-		ts:      ts0_1,
-		innerID: id,
-	}
-
-	if tailTr, ok := thrTr.Threads[ptid]; ok {
-		if ts0_1 >= tailTr.ts {
-			insertEntry.prv = tailTr
-			thrTr.Threads[ptid] = insertEntry
-			return
+	history := t.Threads[key]
+	if history == nil {
+		if len(t.Threads) >= threadTraceKeyLimit || t.records >= threadTraceRecordLimit {
+			t.admissionDrops++
+			return id
 		}
-
-		for cur := tailTr; cur != nil; cur = cur.prv {
-			prv := cur.prv
-			if prv != nil && ts0_1 < prv.ts {
-				continue
-			}
-			insertEntry.prv = prv
-			cur.prv = insertEntry
-			return
-		}
-	} else {
-		thrTr.Threads[ptid] = insertEntry
+		history = &threadHistory{}
 	}
+	at := history.count
+	if history.count > 0 && ts < history.at(history.count-1).ts {
+		at = sort.Search(history.count, func(index int) bool { return history.at(index).ts > ts })
+	}
+	if history.count >= threadTraceHistoryLimit || t.records >= threadTraceRecordLimit {
+		if at == 0 {
+			t.historyDrops++
+			return id
+		}
+		history.start = (history.start + 1) % len(history.values)
+		history.count--
+		at--
+		t.records--
+		t.historyDrops++
+	}
+	if history.count == len(history.values) {
+		old := len(history.values)
+		history.resize(min(threadTraceHistoryLimit, max(1, old*2)))
+		t.slots += len(history.values) - old
+	}
+	for index := history.count; index > at; index-- {
+		history.set(index, history.at(index-1))
+	}
+	history.set(at, ThrEntry{ts: ts, innerID: id})
+	history.count++
+	t.records++
+	t.Threads[key] = history
 	return id
 }
-
-func (thrTr *ThreadTrace) GetInnerID(pid int32, thrID2 [2]int32, ts uint64) int64 {
-	thrTr.RLock()
-	defer thrTr.RUnlock()
-
-	var thrID int32
-	if thrID2[1] != 0 {
-		thrID = thrID2[1]
-	} else {
-		thrID = thrID2[0]
-	}
-	ptid := uint64(pid)<<32 | uint64(thrID)
-
-	if tailTr, ok := thrTr.Threads[ptid]; ok {
-		if ts >= tailTr.ts {
-			return tailTr.innerID
+func (t *ThreadTrace) GetInnerID(pid int32, ids [2]uint64, ts uint64) int64 {
+	t.RLock()
+	history := t.Threads[makeThreadKey(pid, ids)]
+	if history != nil && history.count > 0 {
+		last := history.at(history.count - 1)
+		if ts >= last.ts {
+			t.RUnlock()
+			return last.innerID
 		}
-
-		for cur := tailTr; cur != nil; cur = cur.prv {
-			prv := cur.prv
-			if prv != nil && ts >= prv.ts {
-				return prv.innerID
-			}
+		at := sort.Search(history.count, func(index int) bool { return history.at(index).ts > ts })
+		if at > 0 {
+			id := history.at(at - 1).innerID
+			t.RUnlock()
+			return id
 		}
 	}
+	t.RUnlock()
+	t.misses.Add(1)
 	return nextInnerID()
 }
-
-func (thrTr *ThreadTrace) Cleanup() {
-	thrTr.Lock()
-	defer thrTr.Unlock()
-
-	lastTS := thrTr.lastTS
-	var del []uint64
-	for k, v := range thrTr.Threads {
-		if v == nil {
-			continue
-		} else if lastTS-v.ts > uint64(time.Minute*10) {
-			del = append(del, k)
+func (t *ThreadTrace) Cleanup() {
+	var clock unix.Timespec
+	now := uint64(0)
+	if unix.ClockGettime(unix.CLOCK_MONOTONIC, &clock) == nil {
+		now = uint64(clock.Nano())
+	}
+	t.cleanupAt(now)
+	exporter.AddThreadCorrelationMisses("l7flow", t.misses.Swap(0))
+	t.Lock()
+	history, admission := t.historyDrops, t.admissionDrops
+	t.historyDrops, t.admissionDrops = 0, 0
+	t.Unlock()
+	exporter.AddCacheEvictions("l7flow", "thread_correlation", "history", int(history))
+	exporter.AddCacheEvictions("l7flow", "thread_correlation", "admission", int(admission))
+}
+func (t *ThreadTrace) cleanupAt(now uint64) {
+	t.Lock()
+	defer t.Unlock()
+	now = max(now, t.lastTS)
+	if now <= threadTraceRetention {
+		return
+	}
+	cutoff := now - threadTraceRetention
+	expired := 0
+	for key, history := range t.Threads {
+		at := sort.Search(history.count, func(index int) bool { return history.at(index).ts >= cutoff })
+		if at == 0 {
 			continue
 		}
-
-		for ptr := v; ptr != nil && ptr.prv != nil; ptr = ptr.prv {
-			ts := ptr.prv.ts
-			if (lastTS > ts) && (lastTS-ts > uint64(time.Minute*10)) {
-				ptr.prv = nil
-				break
+		t.records -= at
+		expired += at
+		if at == history.count {
+			t.slots -= len(history.values)
+			delete(t.Threads, key)
+			t.delCount++
+		} else {
+			history.start = (history.start + at) % len(history.values)
+			history.count -= at
+			if len(history.values) > 4*history.count && len(history.values) > 64 {
+				old := len(history.values)
+				history.resize(history.count)
+				t.slots += len(history.values) - old
 			}
 		}
 	}
-
-	for _, k := range del {
-		delete(thrTr.Threads, k)
+	if expired > 0 {
+		exporter.AddCacheEvictions("l7flow", "thread_correlation", "expired", expired)
 	}
-
-	thrTr.delCount += len(del)
-	if thrTr.delCount > 1e3 && thrTr.delCount >= len(thrTr.Threads) {
-		mp := make(map[uint64]*ThrEntry)
-		for k, v := range thrTr.Threads {
-			mp[k] = v
+	if t.delCount > 1000 && t.delCount >= len(t.Threads) {
+		compact := make(map[threadKey]*threadHistory, len(t.Threads))
+		for key, history := range t.Threads {
+			compact[key] = history
 		}
-		thrTr.Threads = mp
-		thrTr.delCount = 0
+		t.Threads = compact
+		t.delCount = 0
 	}
 }
 

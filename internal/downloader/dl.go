@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	humanize "github.com/dustin/go-humanize"
@@ -88,7 +87,7 @@ func Extract(r io.Reader, to string) error {
 			}
 
 		case tar.TypeReg:
-			if err := extractRegularFile(tr, target, os.FileMode(hdr.Mode)); err != nil {
+			if err := WriteFileAtomic(tr, target, os.FileMode(hdr.Mode)); err != nil {
 				return err
 			}
 
@@ -98,29 +97,13 @@ func Extract(r io.Reader, to string) error {
 	}
 }
 
-func extractRegularFile(r io.Reader, target string, mode os.FileMode) error {
+// WriteFileAtomic completes a temporary file before replacing the destination.
+// A read failure or a Windows file lock leaves the existing file intact.
+func WriteFileAtomic(r io.Reader, target string, mode os.FileMode) error {
 	target = filepath.Clean(target)
 
 	if err := os.MkdirAll(filepath.Dir(target), os.ModePerm); err != nil {
 		return fmt.Errorf("MkdirAll: %w", err)
-	}
-
-	if runtime.GOOS == "windows" {
-		_ = os.Remove(target)
-		f, err := os.OpenFile(target, os.O_CREATE|os.O_RDWR|os.O_TRUNC, mode) //nolint:gosec
-		if err != nil {
-			return fmt.Errorf("OpenFile: %w", err)
-		}
-
-		if _, err := io.Copy(f, r); err != nil { //nolint:gosec
-			_ = f.Close()
-			return fmt.Errorf("io.Copy: %w", err)
-		}
-
-		if err := f.Close(); err != nil {
-			return fmt.Errorf("on Close(): %w", err)
-		}
-		return nil
 	}
 
 	f, err := os.CreateTemp(filepath.Dir(target), ".dl.tmp.")
@@ -146,7 +129,7 @@ func extractRegularFile(r io.Reader, target string, mode os.FileMode) error {
 		return fmt.Errorf("on Close(): %w", err)
 	}
 
-	if err := os.Rename(tmpName, target); err != nil {
+	if err := replaceFile(tmpName, target); err != nil {
 		return fmt.Errorf("rename: %w", err)
 	}
 	return nil
@@ -166,6 +149,9 @@ func Download(cli *http.Client, from, to string, progress, downloadOnly bool) er
 	}
 
 	defer resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("download %s: HTTP %s", from, resp.Status)
+	}
 	progbar := &WriteCounter{
 		Total: uint64(resp.ContentLength),
 	}
@@ -185,24 +171,5 @@ func Download(cli *http.Client, from, to string, progress, downloadOnly bool) er
 }
 
 func doDownload(r io.Reader, to string) error {
-	to = filepath.Clean(to)
-
-	if _, err := os.Stat(filepath.Dir(to)); err != nil {
-		if err := os.MkdirAll(filepath.Dir(to), os.ModePerm); err != nil {
-			return fmt.Errorf("MkdirAll: %w", err)
-		}
-	}
-
-	_ = os.Remove(filepath.Clean(to))
-	f, err := os.OpenFile(filepath.Clean(to),
-		os.O_CREATE|os.O_RDWR|os.O_TRUNC, os.ModePerm)
-	if err != nil {
-		return err
-	}
-
-	if _, err := io.Copy(f, r); err != nil { //nolint:gosec
-		return err
-	}
-
-	return f.Close()
+	return WriteFileAtomic(r, to, os.ModePerm)
 }
