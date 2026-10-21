@@ -1,10 +1,11 @@
 ---
 title: 'Kubernetes Logs'
 summary: 'Collect container and Kubernetes log'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'LOG'
   - 'CONTAINER'
   - 'KUBERNETES'
+  - 'LOG'
 __int_icon:    'icon/kubernetes/'  
 ---
 

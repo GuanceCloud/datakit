@@ -117,3 +117,5 @@ DK_PROFILE_VERSION=v0.1.0 DK_PROFILE_ENV=testing ./profiling.sh
 Type `./profiling.sh -h` for more detail.
 
 3. Go to the page [https://console.<<<custom_key.brand_main_domain>>>/tracing/profile](https://console.<<<custom_key.brand_main_domain>>>/tracing/profile) to see profiling detail, it may take a minute or so to load.
+
+![Notice](../../docs/assets/announcement.svg) DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. Guance supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

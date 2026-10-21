@@ -1,9 +1,10 @@
 ---
 title     : 'Kubernetes Prometheus Discovery'
 summary   : 'Auto discovery and collecting Prometheus exported metrics among Kubernetes'
-tags      :
-  - 'PROMETHEUS'
+tagsGroup: 'Infrastructure'
+tags:
   - 'KUBERNETES'
+  - 'METRICS'
 __int_icon: 'icon/kubernetes'
 ---
 

@@ -2,9 +2,11 @@
 title     : 'OpenTelemetry'
 summary   : 'Receive OpenTelemetry Metrics, Logs, and APM Data'
 __int_icon: 'icon/opentelemetry'
-tags      :
-  - 'OTEL'
-  - 'Distributed Tracing'
+tagsGroup: 'Observability Tools'
+tags:
+  - 'METRICS'
+  - 'LOG'
+  - 'TRACING'
 dashboard :
   - desc  : 'OpenTelemetry JVM Monitoring View'
     path  : 'dashboard/en/opentelemetry'
@@ -52,6 +54,8 @@ This document explains how to collect OTEL data on DataKit and what you should c
 <!-- markdownlint-enable MD046 -->
 
 The `customer_tags` field supports regular-expression matching. Use a fixed prefix `reg:` for regex values, for example `reg:key_*`.
+
+Trace attributes are extracted by default. Up to 500 distinct attribute keys are extracted per span across resource, scope, span, and event attributes. Extra attributes remain in `message`. Set `customer_tags_all = false` to use the public mappings plus `customer_tags` instead. Extracted keys replace `.` with `_`.
 
 ### Notes {#attentions}
 
@@ -152,6 +156,7 @@ From DataKit [1.22.0](../datakit/changelog.md#cl-1.22.0), fixed tags are extract
 | Attributes | Tags | Description |
 |:---|:---|:---|
 | `http.url` | `http_url` | Full request URL |
+| `http.host` | `http_hostname` | Request hostname |
 | `http.hostname` | `http_hostname` | Request hostname |
 | `http.route` | `http_route` | HTTP route |
 | `http.status_code` | `http_status_code` | HTTP status code |
@@ -275,3 +280,5 @@ For HTTP protocol in OTEL V2, use `-Dotel.exporter.otlp.protocol=http/protobuf` 
 `-Dotel.exporter.otlp.logs.endpoint=http://<DataKit Addr>:9529/otel/v1/logs`.
 
 Default maximum `message` field size is 500KB. Can not parts above the limit are truncated.
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

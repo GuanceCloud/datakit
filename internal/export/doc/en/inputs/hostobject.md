@@ -1,8 +1,10 @@
 ---
 title     : 'Host Object'
 summary   : 'Collect Basic Host Information'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'HOST'
+  - 'OPERATING SYSTEM'
+  - 'INFRASTRUCTURE'
 __int_icon      : 'icon/hostobject'
 dashboard :
   - desc  : 'N/A'

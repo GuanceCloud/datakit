@@ -2,10 +2,9 @@
 title     : 'PinPoint Golang'
 summary   : 'Tracing Golang applications with PinPoint'
 __int_icon: 'icon/pinpoint'
-tags      :
-  - 'PINPOINT'
-  - 'GOLANG'
-  - 'APM'
+tagsGroup: 'Observability Tools'
+tags:
+  - 'LANGUAGE'
   - 'TRACING'
 ---
 

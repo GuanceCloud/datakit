@@ -1,10 +1,9 @@
 ---
 title     : 'DDTrace NodeJS'
 summary   : 'Tracing NodeJS applications with DDTrace'
-tags      :
-  - 'DDTRACE'
-  - 'NODEJS'
-  - 'APM'
+tagsGroup: 'Observability Tools'
+tags:
+  - 'LANGUAGE'
   - 'TRACING'
 __int_icon: 'icon/ddtrace'
 ---
@@ -119,3 +118,5 @@ Set these variables before the Node.js process starts. For the complete list and
 - **DD_TRACE_ENABLED**
 
     Controls automatic instrumentation and trace generation. During troubleshooting, make sure it is not set to `false`.
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

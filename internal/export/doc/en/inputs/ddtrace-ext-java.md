@@ -2,10 +2,9 @@
 title     : 'DDTrace Java Extensions'
 summary   : 'Extended capabilities and safe configuration for the <<<custom_key.brand_name>>> DDTrace Java Agent'
 __int_icon: 'icon/ddtrace'
-tags      :
-  - 'DDTRACE'
-  - 'JAVA'
-  - 'APM'
+tagsGroup: 'Observability Tools'
+tags:
+  - 'LANGUAGE'
   - 'TRACING'
 ---
 
@@ -241,3 +240,5 @@ Use the [DataKit Operator](../operator-ddtrace.md) for Kubernetes bulk injection
 1. Temporarily enable `DD_TRACE_STARTUP_LOGS=true` and confirm that the Agent loaded without compatibility warnings.
 1. Enable one extension at a time, send a minimal test request, and check the expected span/tag before enabling another feature.
 1. For any content or parameter collection, review the resulting data for sensitive values, acceptable span volume, and correct path-list matching.
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

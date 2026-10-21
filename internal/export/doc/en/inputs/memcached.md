@@ -1,9 +1,11 @@
 ---
 title     : 'Memcached'
 summary   : 'Collect memcached metrics data'
+tagsGroup: 'Data Layer'
 tags:
   - 'CACHING'
   - 'MIDDLEWARE'
+  - 'METRICS'
 __int_icon      : 'icon/memcached'
 dashboard :
   - desc  : 'Memcached'

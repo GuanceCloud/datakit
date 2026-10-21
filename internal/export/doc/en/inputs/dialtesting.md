@@ -2,9 +2,11 @@
 title     : 'Dialtesting'
 summary   : 'Obtain network performance through network dialing test'
 __int_icon      : 'icon/dialtesting'
+tagsGroup: 'Observability Tools'
 tags:
-  - 'TESTING'
   - 'NETWORK'
+  - 'SYNTHETIC MONITORING'
+  - 'LOG'
 dashboard :
   - desc  : 'N/A'
     path  : '-'

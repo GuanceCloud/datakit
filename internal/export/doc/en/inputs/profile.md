@@ -1,7 +1,9 @@
 ---
 title     : 'Profiling'
 summary   : 'Collect application runtime performance data'
+tagsGroup: 'Observability Tools'
 tags:
+  - 'METRICS'
   - 'PROFILE'
 __int_icon: 'icon/profiling'
 dashboard :

@@ -1,8 +1,8 @@
 ---
 title     : 'Kubernetes CRD Extended Collection'
 summary   : 'Create DataKit CRD to collect'
-tags      :
-  - 'PROMETHEUS'
+tagsGroup: 'Infrastructure'
+tags:
   - 'KUBERNETES'
 __int_icon: 'icon/kubernetes'
 ---

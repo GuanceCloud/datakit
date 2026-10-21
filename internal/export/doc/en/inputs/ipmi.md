@@ -1,8 +1,11 @@
 ---
 title     : 'IPMI'
 summary   : 'Collect IPMI metrics'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'IPMI'
+  - 'OPERATING SYSTEM'
+  - 'INFRASTRUCTURE'
+  - 'METRICS'
 __int_icon      : 'icon/ipmi'
 dashboard :
   - desc  : 'N/A'

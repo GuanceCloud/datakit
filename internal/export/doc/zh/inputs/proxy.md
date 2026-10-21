@@ -1,8 +1,9 @@
 ---
 title     : 'Proxy'
 summary   : '代理 DataKit 的 HTTP 请求'
+tagsGroup: '可观测工具'
 tags:
-  - 'PROXY'
+  - 'Web'
 __int_icon: 'icon/proxy'
 dashboard :
   - desc  : '暂无'

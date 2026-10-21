@@ -1,8 +1,10 @@
 ---
 title     : 'DB2'
 summary   : 'Collect IBM DB2 metrics'
+tagsGroup: 'Data Layer'
 tags:
   - 'DATABASE'
+  - 'METRICS'
 __int_icon      : 'icon/db2'
 dashboard :
   - desc  : 'IBM Db2'

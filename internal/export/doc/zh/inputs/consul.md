@@ -2,8 +2,11 @@
 title     : 'Consul'
 summary   : '采集 Consul 的指标数据'
 __int_icon      : 'icon/consul'
+tagsGroup: '应用与中间件'
 tags:
   - '中间件'
+  - '指标'
+  - '日志'
 dashboard :
   - desc  : 'Consul'
     path  : 'dashboard/zh/consul'

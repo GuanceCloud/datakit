@@ -505,7 +505,7 @@ In Kubernetes, you can inject APM through the [DataKit Operator](operator-ddtrac
 | `DK_PROXY_TYPE`                  | -                           | Proxy type. The options are: `datakit` or `nginx`, both lowercase                                                                                                                           |
 | `DK_NGINX_IP`                    | -                           | Proxy server IP address (only need to fill in IP but not port). With the highest priority, this is mutually exclusive with the above "HTTP_PROXY" and "HTTPS_PROXY" and will override both. |
 | `DK_INSTALL_LOG`                 | -                           | Set the setup log path, default to *install.log* in the current directory, if set to `stdout`, output to the command line terminal.                                                         |
-| `HTTPS_PROXY`                    | `IP:Port`                   | Installed through the DataKit agent                                                                                                                                                         |
+| `HTTPS_PROXY`                    | `IP:Port`                   | Install through a DataKit proxy using the [complete proxy installation command](datakit-offline-install.md#install-via-proxy).                                                               |
 | `DK_INSTALL_RUM_SYMBOL_TOOLS`    | `on`                        | Install source map tools for RUM, support from DataKit [1.9.2](changelog.md#cl-1.9.2).                                                                                                      |
 | `DK_VERBOSE`                     | `on`                        | Enable more verbose info during install(only for Linux/Mac)[:octicons-tag-24: Version-1.19.0](changelog.md#cl-1.19.0)                                                                       |
 | `DK_CRYPTO_AES_KEY`              | `0123456789abcdfg`          | Use the encrypted password decryption key to protect plaintext passwords in the collector.  [:octicons-tag-24: Version-1.31.0](changelog.md#cl-1.31.0)                                      |
@@ -599,3 +599,5 @@ In addition, DataKit also comes with a [monitor command-line](datakit-monitor.md
 <!-- markdownlint-enable MD013 -->
 
 - [Getting started with DataKit](datakit-service-how-to.md)
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

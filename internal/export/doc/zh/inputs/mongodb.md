@@ -1,8 +1,11 @@
 ---
 title     : 'MongoDB'
 summary   : '采集 MongoDB 的指标、对象、查询和日志数据'
+tagsGroup: '数据层'
 tags:
   - '数据库'
+  - '指标'
+  - '日志'
 __int_icon      : 'icon/mongodb'
 dashboard :
   - desc  : 'MongoDB 监控视图'

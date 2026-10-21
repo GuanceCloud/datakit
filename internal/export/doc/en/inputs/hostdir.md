@@ -1,8 +1,11 @@
 ---
 title     : 'Host Directory'
 summary   : 'Collect metrics from file directories'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'HOST'
+  - 'OPERATING SYSTEM'
+  - 'INFRASTRUCTURE'
+  - 'METRICS'
 __int_icon      : 'icon/hostdir'
 dashboard :
   - desc  : 'Host Directory'

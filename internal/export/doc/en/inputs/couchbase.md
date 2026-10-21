@@ -1,8 +1,10 @@
 ---
 title     : 'Couchbase'
 summary   : 'Collect Couchbase server metrics'
+tagsGroup: 'Data Layer'
 tags:
   - 'DATABASE'
+  - 'METRICS'
 __int_icon      : 'icon/couchbase'
 dashboard :
   - desc  : 'Couchbase dashboard'

@@ -301,3 +301,5 @@ The correspondence between `resource_spans` and `dkspan` in `otel` is as follows
 | RemoteEndpoint | structure |             | Communication peer                                           | `dkspan.Endpoint`                 |
 | Annotations    | array     |             | Used to explain delay-related events                         | Fields not used                   |
 | Tags           | map       |             | to get Span status                                           | `dkspan.Status`                   |
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

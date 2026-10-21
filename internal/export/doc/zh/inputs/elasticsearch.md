@@ -1,8 +1,11 @@
 ---
 title     : 'ElasticSearch'
 summary   : '采集 ElasticSearch 的指标数据'
+tagsGroup: '数据层'
 tags:
   - '数据库'
+  - '指标'
+  - '日志'
 __int_icon      : 'icon/elasticsearch'
 dashboard :
   - desc  : 'ElasticSearch'

@@ -1,9 +1,11 @@
 ---
 title     : 'Customize Dialtesting'
 summary   : 'Customize your dialtesting task with local configurations'
+tagsGroup: 'Observability Tools'
 tags:
-  - 'TESTING'
   - 'NETWORK'
+  - 'SYNTHETIC MONITORING'
+  - 'LOG'
 __int_icon      : 'icon/dialtesting'
 dashboard :
   - desc  : 'N/A'
@@ -636,6 +638,30 @@ The complete JSON structure is as follows:
 ```
 
 ##### `success_when` Definition {#tcp-success-when}
+
+- TCP Connection Outcome (`connection`)
+
+TCP tasks can add `connection` assertions to `success_when`. They are combined with existing assertions using `success_when_logic` (`and` or `or`). For example, this configuration expects a refused connection:
+
+```json
+{
+  "host": "example.com",
+  "port": "8080",
+  "timeout": "5s",
+  "success_when_logic": "and",
+  "success_when": [
+    {"connection": [{"op": "eq", "target": "refused"}]}
+  ]
+}
+```
+
+`op` accepts `eq` (equal) or `ne` (not equal). `target` accepts `established`, `refused`, or `timeout` (during connection establishment). DNS failures, DNS timeouts, unreachable networks, cancellation, message I/O errors, and traceroute execution errors fail the task even when an `or` assertion matches.
+
+An omitted, null, or empty `connection` array means no connection assertion and retains the existing TCP behavior. Operators, targets, and invalid elements in nonempty arrays are still validated. For tasks with nonempty connection assertions, a `response_message` assertion fails when no response was received, then participates in the normal AND/OR aggregation. A missing response is not evaluated as an empty string that could satisfy a negative message assertion.
+
+Tasks containing a `connection` assertion use cancellable DNS resolution. DNS and connection establishment share the `timeout` budget (default `10s`); dialing uses only the remaining time. Message I/O after establishment stays outside this budget and retains its independent 30-second deadline. Traceroute retains its separate configuration. Historical tasks without a `connection` assertion retain their existing resolver, timing, and connection failure rules. Missing connection timing fails response-time assertions instead of being treated as zero.
+
+Results add `connection_status` (the actual connection outcome, empty when an execution error prevents a connection outcome) and `effective_timeout` (the timeout in effect, in microseconds). `connection_error`, `message_error`, and `traceroute_error` record errors from each phase. An expected refusal or timeout can have a nonempty `connection_error` while assertions produce `status=OK` and `success=1`. `response_time` includes the elapsed connection attempt time for refused and timed-out connections; `response_time_with_dns` also includes DNS time.
 
 - TCP Response Time Determination (`response_time`)
 

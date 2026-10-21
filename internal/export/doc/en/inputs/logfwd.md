@@ -1,10 +1,11 @@
 ---
 title     : 'Sidecar for Pod Logging'
 summary   : 'Collect pod logging via Sidecar'
+tagsGroup: 'Observability Tools'
 tags:
+  - 'CONTAINER'
   - 'KUBERNETES'
   - 'LOG'
-  - 'CONTAINER'
 __int_icon      : 'icon/kubernetes'
 dashboard :
   - desc  : 'N/A'

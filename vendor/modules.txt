@@ -29,7 +29,7 @@ github.com/DataDog/sketches-go/ddsketch/mapping
 github.com/DataDog/sketches-go/ddsketch/pb/sketchpb
 github.com/DataDog/sketches-go/ddsketch/stat
 github.com/DataDog/sketches-go/ddsketch/store
-# github.com/GuanceCloud/cliutils v1.1.22-0.20260909095846-ce14204e8799
+# github.com/GuanceCloud/cliutils v1.1.22-0.20261021060536-0d1b463fbda3
 ## explicit; go 1.25.0
 github.com/GuanceCloud/cliutils
 github.com/GuanceCloud/cliutils/aggregate
@@ -249,7 +249,6 @@ github.com/asaskevich/govalidator
 github.com/avast/retry-go
 # github.com/avvmoto/buf-readerat v0.0.0-20171115124131-a17c8cb89270
 ## explicit
-github.com/avvmoto/buf-readerat
 # github.com/aws/aws-sdk-go v1.44.175
 ## explicit; go 1.11
 github.com/aws/aws-sdk-go/aws
@@ -1053,7 +1052,6 @@ github.com/grafana/loki/pkg/util/unmarshal
 github.com/grafana/loki/pkg/util/unmarshal/legacy
 # github.com/grafana/pyroscope/ebpf v0.2.1
 ## explicit; go 1.19
-github.com/grafana/pyroscope/ebpf/symtab/gosym
 # github.com/grpc-ecosystem/go-grpc-middleware v1.3.0
 ## explicit; go 1.14
 github.com/grpc-ecosystem/go-grpc-middleware
@@ -2713,7 +2711,6 @@ k8s.io/client-go/tools/clientcmd/api/v1
 k8s.io/client-go/tools/metrics
 k8s.io/client-go/tools/pager
 k8s.io/client-go/tools/reference
-k8s.io/client-go/tools/watch
 k8s.io/client-go/transport
 k8s.io/client-go/util/cert
 k8s.io/client-go/util/connrotation

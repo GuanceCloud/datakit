@@ -9,9 +9,11 @@ package ddtrace
 import (
 	"encoding/json"
 	"net/http"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func Test_getConfigTags(t *testing.T) {
@@ -240,4 +242,53 @@ func Test_parseTelemetryRequest(t *testing.T) {
 	} else {
 		t.Errorf("can find telemetry")
 	}
+}
+
+func TestTelemetryConcurrentPointAndUpdates(t *testing.T) {
+	om := Manager{
+		OBS:    map[string]*jvmTelemetry{},
+		OBChan: make(chan *jvmTelemetry, 1),
+	}
+	header := http.Header{
+		"Dd-Telemetry-Request-Type": []string{"app-started"},
+		"Dd-Telemetry-Api-Version":  []string{"v2"},
+	}
+	body := Body{
+		APIVersion:  "v2",
+		RuntimeID:   "runtime-1",
+		RequestType: RequestTypeAppStarted,
+		Application: Application{
+			ServiceName:  "service",
+			LanguageName: "jvm",
+		},
+		Payload: AppStarted{
+			Configuration: []Configuration{{Name: "trace_tags", Value: "team:backend"}},
+		},
+	}
+	data, err := json.Marshal(body)
+	require.NoError(t, err)
+	om.parseTelemetryRequest(header, data)
+	ob := om.OBS["serviceruntime-1"]
+	require.NotNil(t, ob)
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		for i := 0; i < 200; i++ {
+			om.parseTelemetryRequest(header, data)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		for i := 0; i < 200; i++ {
+			ob.toPoint()
+		}
+	}()
+	close(start)
+	wg.Wait()
+	assert.NotNil(t, ob.toPoint())
 }

@@ -681,3 +681,5 @@ datakit completion zsh --print > _datakit
 ```shell
 datakit completion fish --path ~/.config/fish/completions/datakit.fish --force
 ```
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

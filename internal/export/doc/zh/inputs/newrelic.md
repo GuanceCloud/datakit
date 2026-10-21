@@ -1,8 +1,9 @@
 ---
 title     : 'New Relic'
 summary   : '接收来自 New Relic Agent 的数据'
+tagsGroup: '可观测工具'
 tags:
-  - 'NEWRELIC'
+  - '监控平台'
   - '链路追踪'
 __int_icon      : ''
 dashboard :

@@ -1,8 +1,12 @@
 ---
 title     : 'Pythond'
 summary   : 'Collect data via Python extension'
+tagsGroup: 'Observability Tools'
 tags:
-  - 'PYTHON'
+  - 'LANGUAGE'
+  - 'METRICS'
+  - 'LOG'
+  - 'USER EXPERIENCE'
 __int_icon      : 'icon/pythond'
 dashboard :
   - desc  : 'N/A'

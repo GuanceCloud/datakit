@@ -1,8 +1,10 @@
 ---
 title     : 'etcd'
 summary   : '采集 etcd 的指标数据'
+tagsGroup: '应用与中间件'
 tags:
   - '中间件'
+  - '指标'
 __int_icon      : 'icon/etcd'
 dashboard :
   - desc  : 'etcd'

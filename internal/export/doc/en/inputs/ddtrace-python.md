@@ -1,11 +1,12 @@
 ---
 title     : 'DDTrace Python'
 summary   : 'Tracing Python applications with DDTrace'
-tags      :
-  - 'DDTRACE'
-  - 'PYTHON'
-  - 'APM'
+tagsGroup: 'Observability Tools'
+tags:
+  - 'LANGUAGE'
+  - 'METRICS'
   - 'TRACING'
+  - 'PROFILE'
 __int_icon: 'icon/ddtrace'
 ---
 
@@ -181,3 +182,5 @@ The following variables are common. Set them before the Python process starts. F
 - `DD_TRACE_AGENT_PORT`: The trace receiver port. The common upstream default is `8126`; DataKit uses `9529`.
 - `DD_TRACE_SAMPLE_RATE`: Sets SDK-side sampling from `0.0` (0%) to `1.0` (100%).
 - `DD_TRACE_ENABLED`: Controls trace generation/delivery; during troubleshooting, make sure it is not `false`.
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

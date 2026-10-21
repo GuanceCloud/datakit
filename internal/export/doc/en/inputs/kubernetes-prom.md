@@ -1,9 +1,11 @@
 ---
 title     : 'Kubernetes Prometheus Exporter'
 summary   : 'Collect Prometheus metrics among Kubernetes Pod'
-tags      :
-  - 'PROMETHEUS'
+tagsGroup: 'Infrastructure'
+tags:
   - 'KUBERNETES'
+  - 'METRICS'
+  - 'LOG'
 __int_icon: 'icon/kubernetes'
 ---
 

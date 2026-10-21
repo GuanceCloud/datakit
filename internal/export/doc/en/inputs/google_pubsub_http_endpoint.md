@@ -1,8 +1,10 @@
 ---
 title: 'Send Google Cloud Logs to <<<custom_key.brand_name>>> with Pub/Sub'
 summary: 'Send selected Google Cloud application logs to <<<custom_key.brand_name>>> through Pub/Sub and a private DataKit.'
+tagsGroup: 'Cloud Technology'
 tags:
-  - 'GOOGLE CLOUD'
+  - 'CLOUD'
+  - 'GCP'
   - 'LOG'
 __int_icon: 'icon/logstreaming'
 dashboard:

@@ -1,9 +1,11 @@
 ---
 title     : 'NSQ'
 summary   : 'Collect NSQ metrics'
+tagsGroup: 'Data Layer'
 tags:
   - 'MESSAGE QUEUES'
   - 'MIDDLEWARE'
+  - 'METRICS'
 __int_icon      : 'icon/nsq'
 dashboard :
   - desc  : 'NSQ'

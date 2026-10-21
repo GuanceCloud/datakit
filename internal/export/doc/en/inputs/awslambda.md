@@ -1,8 +1,13 @@
 ---
 title     : 'AWS Lambda Extension'
 summary   : 'Extend data collection through AWS Lambda'
+tagsGroup: 'Cloud Technology'
 tags:
+  - 'CLOUD'
   - 'AWS'
+  - 'METRICS'
+  - 'LOG'
+  - 'TRACING'
 __int_icon      : 'icon/awslambda'
 dashboard :
   - desc  : 'None'
@@ -90,3 +95,5 @@ The AWS Lambda collector collects AWS Lambda metrics and logs through the Lambda
 - OpenTelemetry
 - statsd
 - ddtrace # Currently, only Go is supported. Due to special operations required by ddtrace in the lambda environment, you need to add `tracer.WithLambdaMode(false)`.
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

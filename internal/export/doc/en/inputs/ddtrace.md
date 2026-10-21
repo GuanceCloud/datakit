@@ -2,9 +2,10 @@
 title     : 'DDTrace'
 summary   : 'Receive APM Data from DDTrace'
 __int_icon: 'icon/ddtrace'
-tags      :
-  - 'DDTRACE'
-  - 'Distributed Tracing'
+tagsGroup: 'Observability Tools'
+tags:
+  - 'METRICS'
+  - 'TRACING'
 dashboard :
   - desc  : 'None'
     path  : '-'
@@ -144,6 +145,12 @@ This section configures the **DataKit receiver**. Configure the SDK's destinatio
 
 The DataKit self-monitoring metrics `datakit_input_ddtrace_sampling_priority_trace_total` and `datakit_input_ddtrace_sampling_priority_span_total` record these decisions with `priority`, `action` (`drop` or `bypass`), and `service` labels. They prove how much data DataKit received and then dropped or bypassed, but cannot prove that a priority=0 value originated from W3C `traceparent`.
 
+### Metric Intervals {#tracing-metric-interval}
+
+Set `tracing_metric_interval = "30s"` in `[[inputs.ddtrace]]` to use a 30-second aggregation window for regular `tracing_metrics` fields. The default is 60 seconds; the supported range is 1–60 seconds. Out-of-range values produce a warning and fall back to 60 seconds. The corresponding environment variable is `ENV_INPUT_DDTRACE_TRACING_METRIC_INTERVAL` (for example, `30s`).
+
+The reporting interval is the greater of the aggregation window and 10 seconds. With `1s`, a window is generated every second and points are sent in batches every 10 seconds; with `30s`, a window is generated and sent every 30 seconds. When `tracing_metric_qps_enable` is enabled, QPS keeps its one-second buckets and follows the same batch reporting interval.
+
 ### Tracing Metric Duration Units {#tracing-metric-duration}
 
 With `tracing_metric_enable` enabled, `tracing_metrics.latency_sum` and the `le` upper bounds of `latency_bucket` are measured in microseconds. For example, a 500 ms span contributes `latency_sum=500000` and is counted in `le="500000"` and larger buckets. Every reported histogram series includes `le="+Inf"` with a value equal to `latency_count`. Apdex uses 2 s and 8 s thresholds.
@@ -186,7 +193,7 @@ tracing_metric_qps_max_series = 1000
 
 - Counts HTTP spans received by DataKit when either `http.method` or `http.status_code` is nonempty, including the corresponding underscore field names. Both client and server spans count, without an entry-span restriction, so this is not a count of unique business requests.
 - Counts before DataKit truncates traces, samples them, or drops them based on `sampling_priority`. Spans that the application never sends cannot be counted.
-- Groups spans by second and reports in batches every 60 seconds. Each point's `qps` is the span count for that second; empty seconds do not produce zero-valued points. Buckets normally use receive time, or consumption time when local storage is enabled, rather than span start time. SDK batching or storage backlogs can concentrate counts in particular seconds.
+- Groups spans by second and reports in batches at the interval described above. Each point's `qps` is the span count for that second; empty seconds do not produce zero-valued points. Buckets normally use receive time, or consumption time when local storage is enabled, rather than span start time. SDK batching or storage backlogs can concentrate counts in particular seconds.
 - `tracing_metric_qps_tags` controls grouping. Once `tracing_metric_qps_max_series` is reached, new tag combinations are merged into a series with `qps_overflow=true`. Avoid high-cardinality tags such as URLs and user IDs.
 
 ### Notes on Multi-Tool Trace Propagation {#trace_propagator}
@@ -361,6 +368,7 @@ The following is a list of tags that may be extracted:
 | Original Meta Field | Extracted Field Name | Description                                            |
 |:--------------------|:---------------------|:-------------------------------------------------------|
 | `http.url`          | `http_url`           | Full HTTP request path                                 |
+| `http.host`         | `http_hostname`      | Hostname                                               |
 | `http.hostname`     | `http_hostname`      | Hostname                                               |
 | `http.route`        | `http_route`         | Route                                                  |
 | `http.status_code`  | `http_status_code`   | Status code                                            |
@@ -468,3 +476,5 @@ The extended Java Agent can report its configuration, integration list, dependen
 - [Multi-Tracing Propagation](tracing-propagator.md)
 - [Java Integration and Exception Description](ddtrace-java.md)
 - [DDTrace Sampling Strategy and Notes on Multi-Tool Tracing Propagation](tracing-sample.md)
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

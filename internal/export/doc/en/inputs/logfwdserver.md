@@ -1,10 +1,11 @@
 ---
 title     : 'Log Forward Server'
 summary   : 'Collect log data in Pod through sidecar method'
+tagsGroup: 'Observability Tools'
 tags:
+  - 'CONTAINER'
   - 'KUBERNETES'
   - 'LOG'
-  - 'CONTAINER'
 __int_icon      : 'icon/logfwd'
 dashboard :
   - desc  : 'N/A'

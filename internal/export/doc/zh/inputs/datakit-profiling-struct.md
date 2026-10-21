@@ -42,3 +42,5 @@ source_name,key1=value1,key2=value2 field1=value1,field2=value2 ts
 | Field   | `process_id`       |            | process id                                                    |
 | Field   | `format`           |            | profiling file format                                         |
 | Field   | `__file_size`      | Byte       | profiling file total size                                     |
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

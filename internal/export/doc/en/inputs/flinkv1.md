@@ -1,8 +1,11 @@
 ---
 title     : 'Flink'
 summary   : 'Collect Flink metrics'
+tagsGroup: 'Data Layer'
 tags:
+  - 'BIG DATA'
   - 'MIDDLEWARE'
+  - 'METRICS'
 __int_icon      : 'icon/flink'
 dashboard :
   - desc  : 'Flink'

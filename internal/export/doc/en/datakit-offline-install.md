@@ -47,11 +47,17 @@ proxy -->> dw: Proxy request to DataWay
 
 - Or Nginx ready to configure the forward proxy
 
+!!! warning "Use the complete proxy installation command"
+
+    Use the complete command below for your platform. Adjust the proxy address and port, and set `DK_DATAWAY` to your workspace URL (including the token). Do not just add `HTTPS_PROXY` to the normal installation command copied from Studio.
+
+    The Linux/Mac examples run `curl` inside Bash with the proxy variable already available; the Windows examples pass proxy options to `Start-BitsTransfer`. Preserve the command structure, quotes, and options.
+
 === "Linux/Mac"
 
     - Use the DataKit proxy
     
-    Add the environment variable `HTTPS_PROXY="1.2.3.4:9530"`, and the installation command is as follows:
+    Use the complete command below, replacing `http://1.2.3.4:9530` with your proxy address:
     
     ```shell
 {{ InstallCmd 4 (.WithPlatform "unix") (.WithEnvs "HTTPS_PROXY" "http://1.2.3.4:9530") (.WithProxy true) }}
@@ -59,17 +65,17 @@ proxy -->> dw: Proxy request to DataWay
 
     - Using the Nginx proxy
     
-    Add the environment variable `DK_PROXY_TYPE="nginx"; DK_NGINX_IP="1.2.3.4";`, and the installation command is as follows:
+    Use the complete command below, adjusting the Nginx address and proxy port to match your configuration:
     
     ```shell
-{{ InstallCmd 4 (.WithPlatform "unix") (.WithEnvs "HTTPS_PROXY" "http://1.2.3.4:9530") (.WithProxy true) (.WithEnvs "DK_NGINX_IP" "1.2.3.4") }}
+{{ InstallCmd 4 (.WithPlatform "unix") (.WithEnvs "HTTPS_PROXY" "http://1.2.3.4:9530") (.WithProxy true) (.WithEnvs "DK_PROXY_TYPE" "nginx") (.WithEnvs "DK_NGINX_IP" "1.2.3.4") }}
     ```
 
 === "Windows"
 
     - Using the DataKit proxy
     
-    Add the environment variable `$env:HTTPS_PROXY="1.2.3.4:9530"`, and the installation command is as follows:
+    Use the complete command below, replacing `1.2.3.4:9530` with your proxy address:
     
     ```powershell
 {{ InstallCmd 4
@@ -81,7 +87,7 @@ proxy -->> dw: Proxy request to DataWay
 
     - Using the Nginx proxy
     
-    Add the environment variable `$env:DK_PROXY_TYPE="nginx"; $env:DK_NGINX_IP="1.2.3.4";`, and the installation command is as follows:
+    Use the complete command below, adjusting the Nginx address and proxy port to match your configuration:
     
     ```powershell
 {{ InstallCmd 4

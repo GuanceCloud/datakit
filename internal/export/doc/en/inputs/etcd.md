@@ -1,8 +1,10 @@
 ---
 title     : 'etcd'
 summary   : 'Collect etcd metrics'
+tagsGroup: 'Applications & Middleware'
 tags:
   - 'MIDDLEWARE'
+  - 'METRICS'
 __int_icon      : 'icon/etcd'
 dashboard :
   - desc  : 'etcd'

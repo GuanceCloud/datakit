@@ -261,3 +261,5 @@ Initial scan excluded `*_test.go` and looked only for literal `&inputs.FieldInfo
 Fresh scan note: a 2026-05-09 AST scan of current HEAD found no remaining `missing-unit` hits after prior batches. Broad name-only rules such as `sum-total-count-unit`, `percent-scale-check`, and `timestamp-with-duration-unit` still produce heuristic false positives for fields whose source semantics were already traced in collector rows.
 
 Measurement desc scan note: a 2026-06-08 repo-local AST scan of non-test Go files found no remaining `inputs.MeasurementInfo` literals missing `Desc` / `DescZh`.
+
+![Notice](../assets/announcement.svg) DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. Guance supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

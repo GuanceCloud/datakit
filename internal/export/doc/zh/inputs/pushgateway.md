@@ -1,9 +1,9 @@
 ---
 title     : 'Prometheus Push Gateway'
 summary   : '开启 Pushgateway API，接收 Prometheus 指标数据'
+tagsGroup: '可观测工具'
 tags:
-  - '外部数据接入'
-  - 'PROMETHEUS'
+  - '指标'
 __int_icon      : 'icon/pushgateway'
 dashboard :
   - desc  : '暂无'

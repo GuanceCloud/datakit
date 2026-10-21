@@ -1,10 +1,12 @@
 ---
 title     : 'DDTrace Golang'
 summary   : 'DDTrace Golang 集成'
-tags      :
-  - 'DDTRACE'
-  - 'GOLANG'
+tagsGroup: '可观测工具'
+tags:
+  - '语言'
+  - '指标'
   - '链路追踪'
+  - '性能分析'
 __int_icon: 'icon/ddtrace'
 ---
 
@@ -360,3 +362,5 @@ DD_XXX=<env-value> DD_YYY=<env-value> ./my-app
 
 [4]: ../datakit/datakit-conf.md#config-http-server
 [5]: statsd.md
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

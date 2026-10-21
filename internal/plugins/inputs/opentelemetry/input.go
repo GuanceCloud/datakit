@@ -352,6 +352,7 @@ func defaultInput() *Input {
 		commonAttrs:      map[string]string{},
 		commonAttrsRegs:  make([]*regexp.Regexp, 0),
 		CleanMessage:     true,
+		CustomerTagsAll:  true,
 		LogMaxLen:        500,
 		// TracingMetricEnable: true,
 		TracingMetricTagBlacklist: []string{"resource"},

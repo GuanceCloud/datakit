@@ -1,8 +1,11 @@
 ---
 title     : '网络路径'
 summary   : '采集 TCP、UDP 和 ICMP 目标的网络路径与端到端质量'
+tagsGroup: '基础设施'
 tags:
   - '网络'
+  - '拨测'
+  - '网络数据'
 __int_icon      : 'icon/net'
 dashboard :
   - desc  : '暂无'

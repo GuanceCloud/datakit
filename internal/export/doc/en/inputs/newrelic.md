@@ -1,9 +1,9 @@
 ---
 title     : 'New Relic'
 summary   : 'Receive data from New Relic Agent'
+tagsGroup: 'Observability Tools'
 tags:
-  - 'APM'
-  - 'NEWRELIC'
+  - 'MONITORING PLATFORM'
   - 'TRACING'
 __int_icon      : ''
 dashboard :

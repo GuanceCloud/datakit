@@ -39,6 +39,18 @@ func TestCustomTagsDDTraceMetricFields(t *testing.T) {
 	}, metrics)
 }
 
+func TestNewCustomTagsDoesNotOverridePublicAliases(t *testing.T) {
+	publicTags := map[string]string{"http.request.method": "http_method"}
+	first := NewCustomTags([]string{"http.request.method", "custom.name"}, publicTags)
+	second := NewCustomTags(nil, publicTags)
+
+	assert.Equal(t, "http_method", first.OTELRegexKey("http.request.method", true))
+	assert.Equal(t, "http_method", second.OTELRegexKey("http.request.method", true))
+	assert.Equal(t, "custom_name", first.OTELRegexKey("custom.name", false))
+	assert.Equal(t, "", second.OTELRegexKey("custom.name", false))
+	assert.Equal(t, map[string]string{"http.request.method": "http_method"}, publicTags)
+}
+
 func TestDDTraceRegexKeyConcurrentAddTag(t *testing.T) {
 	customTags := NewCustomTags([]string{"common.key"}, nil)
 	var workers sync.WaitGroup

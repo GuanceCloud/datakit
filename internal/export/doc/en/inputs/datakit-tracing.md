@@ -128,3 +128,5 @@ Business explanation of how DataKit uses the [DataKit Span](datakit-tracing-stru
 - In a production environment (multi-service, multi-DataKit deployment), a complete piece of Trace data is uploaded to the Data Center in batches, not in the order of invocation.
 - `parent_id = 0` is root span.
 - `span_type = entry` is the caller of the first resource on the service, the first span on the current service.
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

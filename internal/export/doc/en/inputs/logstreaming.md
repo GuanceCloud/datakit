@@ -1,6 +1,7 @@
 ---
 title     : 'Log Streaming'
 summary   : 'Report log data via HTTP'
+tagsGroup: 'Observability Tools'
 tags:
   - 'LOG'
 __int_icon      : 'icon/logstreaming'

@@ -226,3 +226,5 @@ OpenTelemetry 有些独有字段， 但 DKProto 没有字段与之对应，所�
 | RemoteEndpoint | `struct`  |      | 通讯对端                         | `DKProto.Endpoint`  |
 | Annotations    | `array`   |      | 用于解释延迟相关的事件           | 未使用字段         |
 | Tags           | `map`     |      | 用于获取 Span 状态               | `DKProto.Status`    |
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

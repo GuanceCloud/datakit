@@ -1,6 +1,9 @@
 ---
 title     : 'Proxy'
 summary   : 'Proxy HTTP requests to DataKit'
+tagsGroup: 'Observability Tools'
+tags:
+  - 'WEB'
 __int_icon      : 'icon/proxy'
 dashboard :
   - desc  : 'N/A'

@@ -1,8 +1,9 @@
 ---
 title: 'Profiling PHP'
 summary: 'PHP Profiling Integration'
+tagsGroup: 'Observability Tools'
 tags:
-  - 'PHP'
+  - 'LANGUAGE'
   - 'PROFILE'
 __int_icon: 'icon/profiling'
 ---
@@ -142,3 +143,5 @@ Allocation Profiling Enabled => true
 <!-- markdownlint-enable MD046 -->
 
 After a few minutes, you should be able to view the relevant data in the [<<<custom_key.brand_name>>> Console](https://console.<<<custom_key.brand_main_domain>>>/tracing/profile){:target="_blank"}.
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

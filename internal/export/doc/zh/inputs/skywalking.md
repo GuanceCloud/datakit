@@ -1,9 +1,11 @@
 ---
 title     : 'SkyWalking'
 summary   : 'SkyWalking Tracing 数据接入'
+tagsGroup: '可观测工具'
 tags:
+  - '指标'
+  - '日志'
   - '链路追踪'
-  - 'SKYWALKING'
 __int_icon: 'icon/skywalking'
 dashboard :
   - desc  : 'Skywalking JVM 监控视图'

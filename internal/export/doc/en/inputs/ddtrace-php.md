@@ -1,11 +1,10 @@
 ---
 title     : 'DDTrace PHP'
 summary   : 'Tracing PHP applications with DDTrace'
-tags      :
-  - 'DDTRACE'
-  - 'PHP'
+tagsGroup: 'Observability Tools'
+tags:
+  - 'LANGUAGE'
   - 'TRACING'
-  - 'APM'
 __int_icon: 'icon/ddtrace'
 ---
 
@@ -112,3 +111,5 @@ The following are common PHP APM parameters. See the [Datadog PHP configuration 
     **Default**: `-1`
 
     Sets the SDK-side sampling rate from `0.0` (0%) to `1.0` (100%). It is independent of DataKit receiver-side sampling.
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

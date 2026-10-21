@@ -2,8 +2,8 @@
 title: 'Pyroscope'
 summary: 'Grafana Pyroscope Application Performance Profiler'
 __int_icon: 'icon/profiling'
+tagsGroup: 'Observability Tools'
 tags:
-  - 'PYROSCOPE'
   - 'PROFILE'
 dashboard:
   - desc: 'Not available yet'

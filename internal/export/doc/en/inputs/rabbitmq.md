@@ -1,9 +1,12 @@
 ---
 title     : 'RabbitMQ'
 summary   : 'Collect RabbitMQ metrics'
+tagsGroup: 'Data Layer'
 tags:
   - 'MESSAGE QUEUES'
   - 'MIDDLEWARE'
+  - 'METRICS'
+  - 'LOG'
 __int_icon      : 'icon/rabbitmq'
 dashboard :
   - desc  : 'RabbitMQ'

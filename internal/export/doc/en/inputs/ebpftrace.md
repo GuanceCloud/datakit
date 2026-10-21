@@ -1,10 +1,9 @@
 ---
 title     : 'eBPF Tracing'
 summary   : 'Associate eBPF span and generate trace'
+tagsGroup: 'Observability Tools'
 tags:
-  - 'APM'
   - 'TRACING'
-  - 'EBPF'
 __int_icon      : 'icon/ebpf'
 dashboard :
   - desc  : 'N/A'

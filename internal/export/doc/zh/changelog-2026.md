@@ -1,5 +1,26 @@
 # 更新日志
 
+## 2.16.0(2026/10/21) {#cl-2.16.0}
+
+本次发布属于迭代发布，主要有如下更新：
+
+### 新加功能 {#cl-2.16.0-new}
+
+- DDTrace 新增链路指标统计窗口配置 `tracing_metric_interval`，支持 1–60 秒，默认 60 秒（#3290）
+- Helm 支持 `extraVolumes` / `extraVolumeMounts`，GKE Autopilot Partner 模式除外；`subPath` 证书更新需重建 Pod（#3285）
+- TCP 拨测新增 `connection` 断言（建立、拒绝、超时），兼容未配置该断言的旧任务（#3268）
+
+### 问题修复 {#cl-2.16.0-fix}
+
+- 修复 DDTrace telemetry 的一处异常崩溃问题（#3269）
+
+### 兼容调整 {#cl-2.16.0-brk}
+
+- OpenTelemetry 默认提取链路属性，每个 Span 最多 500 个；设置 `customer_tags_all = false` 可恢复白名单模式（#3261）
+- DDTrace / OpenTelemetry 将 HTTP 主机名统一为 `http_hostname`，使用 `http_host` 的查询及 Pipeline 需调整（#3270）
+
+---
+
 ## 2.15.0(2026/10/14) {#cl-2.15.0}
 
 本次发布属于迭代发布，主要有如下更新：
@@ -803,3 +824,5 @@
 ### 兼容调整 {#cl-1.88.0-brk}
 
 - SNMP 采集的数据中移除了对象数据中的 `all` 冗余字段（#2923）
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

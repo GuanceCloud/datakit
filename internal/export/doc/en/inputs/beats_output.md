@@ -1,6 +1,7 @@
 ---
 title     : 'Filebeat'
 summary   : 'Receive log collected by Filebeat '
+tagsGroup: 'Observability Tools'
 tags:
   - 'LOG'
 __int_icon      : 'icon/beats'

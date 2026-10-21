@@ -23,8 +23,8 @@ var _ inputs.ReadEnv = &Input{}
 func (ipt *Input) GetENVDoc() []*inputs.ENVInfo {
 	// nolint:lll
 	infos := []*inputs.ENVInfo{
-		{FieldName: "CustomerTags", Type: doc.JSON, Example: "`'[\"project_id\", \"custom.tag\"]'`", Desc: "Whitelist to tags", DescZh: "标签白名单"},
-		{FieldName: "CustomerTagsAll", Type: doc.Boolean, Default: `false`, Desc: "extracted all attributes to tags", DescZh: "提取所有标签"},
+		{FieldName: "CustomerTags", Type: doc.JSON, Example: "`'[\"project_id\", \"custom.tag\"]'`", Desc: "Additional trace attributes when CustomerTagsAll is false", DescZh: "关闭全提取时额外提取的链路属性"},
+		{FieldName: "CustomerTagsAll", Type: doc.Boolean, Default: `true`, Desc: "Extract up to 500 distinct attributes per span", DescZh: "每个 Span 最多提取 500 个不同的属性"},
 		{FieldName: "MetricEnableAggregate", Type: doc.Boolean, Default: `false`, Desc: "Enable metric aggregate", DescZh: "开启 OpenTelemetry 上报的指标聚合"},
 		{FieldName: "KeepRareResource", Type: doc.Boolean, Default: `false`, Desc: "Keep rare tracing resources list switch", DescZh: "保持稀有跟踪资源列表"},
 		{FieldName: "CompatibleDdTrace", ENVName: "COMPATIBLE_DDTRACE", Type: doc.Boolean, Default: `false`, Desc: "Convert trace_id to decimal, compatible with DDTrace", DescZh: "将 trace_id 转成 10 进制，兼容 DDTrace"},

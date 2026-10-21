@@ -1,8 +1,9 @@
 ---
 title     : 'Telegraf'
 summary   : 'Accept Telegraf collected data'
+tagsGroup: 'Observability Tools'
 tags:
-  - 'THIRD PARTY'
+  - 'METRICS'
 __int_icon: 'icon/telegraf'
 ---
 

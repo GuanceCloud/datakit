@@ -11,6 +11,7 @@ import (
 	"strconv"
 
 	"github.com/GuanceCloud/cliutils/logger"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/export/doc"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/storage"
@@ -31,6 +32,7 @@ func (ipt *Input) GetENVDoc() []*inputs.ENVInfo {
 		{FieldName: "Trace128BitID", ENVName: "TRACE_128_BIT_ID", Type: doc.Boolean, Default: `true`, Desc: "Trace IDs as 32 lowercase hexadecimal", DescZh: "将链路 ID 转成长度为 32 的 16 进制编码的字符串"},
 		{FieldName: "DelMessage", Type: doc.Boolean, Default: `false`, Desc: "Delete trace message", DescZh: "删除 trace 消息"},
 		{FieldName: "TracingMetricEnable", Type: doc.Boolean, Default: `false`, Desc: "These metrics capture request counts, error counts, and latency measures.", DescZh: "开启请求计数，错误计数和延迟指标的采集"},
+		{FieldName: "TracingMetricInterval", Type: doc.TimeDuration, Default: `60s`, Desc: "Metric aggregation window (1s to 60s); metrics are reported every max(10s, tracing_metric_interval).", DescZh: "指标统计窗口（1 到 60 秒）；上报间隔至少 10 秒"},
 		{FieldName: "ApmtelemetryRouteEnable", Type: doc.Boolean, Default: `true`, Desc: "Enable route `/telemetry/proxy/api/v2/apmtelemetry` and collect JVM metadata.", DescZh: "开启路由 `/telemetry/proxy/api/v2/apmtelemetry` 并接收 JVM 数据"},
 		{FieldName: "TracingMetricTagBlacklist", Type: doc.JSON, Example: "`'[\"tag_a\", \"tag_b\"]'`", Desc: "Blacklist of tags in the metric: \"tracing_metrics\"", DescZh: "指标集 tracing_metrics 中标签的黑名单"},
 		{FieldName: "TracingMetricTagWhitelist", Type: doc.JSON, Example: "`'[\"tag_c\", \"tag_d\"]'`", Desc: "Whitelist of tags in the metric: \"tracing_metrics\"", DescZh: "指标集 tracing_metrics 中标签的白名单"},
@@ -75,6 +77,7 @@ func (ipt *Input) ReadEnv(envs map[string]string) {
 		"ENV_INPUT_DDTRACE_MAX_BODY_MB",
 		"ENV_INPUT_DDTRACE_TRACE_128_BIT_ID",
 		"ENV_INPUT_DDTRACE_TRACING_METRIC_ENABLE",
+		"ENV_INPUT_DDTRACE_TRACING_METRIC_INTERVAL",
 		"ENV_INPUT_DDTRACE_TRACING_METRIC_TAG_BLACKLIST",
 		"ENV_INPUT_DDTRACE_TRACING_METRIC_TAG_WHITELIST",
 		"ENV_INPUT_DDTRACE_TRACING_METRIC_LATENCY_BUCKETS",
@@ -214,6 +217,13 @@ func (ipt *Input) ReadEnv(envs map[string]string) {
 				log.Warnf("parse %s=%s failed: %s", key, value, err.Error())
 			} else {
 				ipt.TracingMetricEnable = ok
+			}
+		case "ENV_INPUT_DDTRACE_TRACING_METRIC_INTERVAL":
+			var interval datakit.Duration
+			if err := interval.UnmarshalText([]byte(value)); err != nil {
+				log.Warnf("parse %s=%s failed: %s", key, value, err.Error())
+			} else {
+				ipt.TracingMetricInterval = interval
 			}
 		case "ENV_INPUT_DDTRACE_TRACING_METRIC_LATENCY_BUCKETS":
 			var buckets []float64

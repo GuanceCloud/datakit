@@ -88,3 +88,5 @@ Tracing 类数据的 tag 统一在[这里](../integrations/ddtrace.md#measuremen
 ### Event {#E}
 
 参见[设计文档](../events/index.md)
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

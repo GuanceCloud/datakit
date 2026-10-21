@@ -1,8 +1,11 @@
 ---
 title     : 'WinNetFlow'
 summary   : 'Collect per-process L4 network flow metrics on Windows via ETW'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'Network'
+  - 'WINDOWS'
+  - 'NETWORK'
+  - 'NETWORK DATA'
 __int_icon      : 'icon/windows'
 dashboard :
   - desc  : 'N/A'

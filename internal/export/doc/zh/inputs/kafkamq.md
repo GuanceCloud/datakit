@@ -1,9 +1,13 @@
 ---
 title     : 'KafkaMQ'
 summary   : '通过 Kafka 收集已有的指标和日志数据'
+tagsGroup: '可观测工具'
 tags:
   - '消息队列'
+  - '指标'
   - '日志'
+  - '链路追踪'
+  - '用户体验'
 __int_icon      : 'icon/kafka'
 dashboard :
   - desc  : '暂无'

@@ -1,10 +1,9 @@
 ---
 title     : 'Tracing Propagator'
 summary   : '多链路中的信息传播机制及使用'
-tags      :
+tagsGroup: '可观测工具'
+tags:
   - '链路追踪'
-  - 'Propagator'
-  - '透传协议'
 __int_icon: ''
 ---
 
@@ -108,3 +107,5 @@ DataKit 的 `ddtrace` 配置还需启用 OpenTelemetry 兼容输出：
 
     DDTrace 日志注入的 Span ID 可能仍为十进制。需要与 OpenTelemetry 的十六进制 Span ID 关联时，可在日志 Pipeline 中使用 `parse_int()` 和 `format_int()` 转换提取字段；这不会修改原始日志文本。
 <!-- markdownlint-enable MD046 -->
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

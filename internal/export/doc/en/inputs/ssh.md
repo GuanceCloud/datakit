@@ -1,8 +1,11 @@
 ---
 title     : 'SSH'
 summary   : 'Collect SSH metrics'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'HOST'
+  - 'OPERATING SYSTEM'
+  - 'INFRASTRUCTURE'
+  - 'METRICS'
 __int_icon      : 'icon/ssh'
 dashboard :
   - desc  : 'SSH'

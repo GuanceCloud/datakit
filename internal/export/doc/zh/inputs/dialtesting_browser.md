@@ -1,9 +1,11 @@
 ---
 title     : '浏览器拨测'
 summary   : '通过浏览器引擎模拟页面访问、交互和断言'
+tagsGroup: '可观测工具'
 tags:
-  - '拨测'
   - '网络'
+  - '拨测'
+  - '日志'
 __int_icon      : 'icon/dialtesting'
 dashboard :
   - desc  : '暂无'

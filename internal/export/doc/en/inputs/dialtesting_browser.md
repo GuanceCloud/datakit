@@ -1,9 +1,11 @@
 ---
 title     : 'Browser Dialtesting'
 summary   : 'Simulate browser page access, interactions, and assertions'
+tagsGroup: 'Observability Tools'
 tags:
-  - 'Dialtesting'
-  - 'Network'
+  - 'NETWORK'
+  - 'SYNTHETIC MONITORING'
+  - 'LOG'
 __int_icon      : 'icon/dialtesting'
 dashboard :
   - desc  : 'N/A'

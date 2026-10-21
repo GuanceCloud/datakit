@@ -1,9 +1,10 @@
 ---
 title     : 'Kubernetes Prometheus CRD'
 summary   : 'Collecting on Prometheus-Operator CRD'
-tags      :
-  - 'PROMETHEUS'
+tagsGroup: 'Infrastructure'
+tags:
   - 'KUBERNETES'
+  - 'METRICS'
 __int_icon: 'icon/kubernetes'
 ---
 

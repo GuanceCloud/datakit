@@ -1,8 +1,11 @@
 ---
 title     : '磁盘 IO'
 summary   : '采集磁盘 IO 指标数据'
+tagsGroup: '基础设施'
 tags:
-  - '主机'
+  - '操作系统'
+  - '基础设施'
+  - '指标'
 __int_icon      : 'icon/diskio'
 dashboard :
   - desc  : '磁盘 IO'

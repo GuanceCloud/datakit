@@ -1,9 +1,11 @@
 ---
 title     : '自定义拨测任务'
 summary   : '自定义拨测采集器来定制拨测任务'
+tagsGroup: '可观测工具'
 tags:
-  - '拨测'
   - '网络'
+  - '拨测'
+  - '日志'
 __int_icon      : 'icon/dialtesting'
 dashboard :
   - desc  : '暂无'
@@ -633,6 +635,30 @@ if body["code"] == "200" {
 ```
 
 ##### `success_when` 定义 {#tcp-success-when}
+
+- TCP 连接结果判定（`connection`）
+
+TCP 任务可以在 `success_when` 中增加 `connection` 断言，与现有断言一起按 `success_when_logic`（`and`／`or`）汇总。例如，以下配置表示预期目标端口拒绝连接：
+
+```json
+{
+  "host": "example.com",
+  "port": "8080",
+  "timeout": "5s",
+  "success_when_logic": "and",
+  "success_when": [
+    {"connection": [{"op": "eq", "target": "refused"}]}
+  ]
+}
+```
+
+`op` 支持 `eq`（等于）和 `ne`（不等于），`target` 支持 `established`（连接建立）、`refused`（明确拒绝）和 `timeout`（连接阶段超时）。DNS 失败、DNS 超时、无路由、取消，以及连接后的消息读写或路由追踪异常仍判失败，不能被 `or` 条件掩盖。
+
+`connection` 字段省略、为 `null` 或空数组 `[]` 时，均按未配置连接断言处理，保留原 TCP 行为；非空数组中的操作符、枚举及非法元素仍会校验。配置了非空连接断言但未实际取得响应消息时，`response_message` 断言不通过，再按 AND／OR 汇总；不能用默认空字符串让负向消息断言通过。
+
+包含 `connection` 断言的任务使用可取消的 DNS 解析，DNS 和连接共享 `timeout` 预算（默认 `10s`），连接仅使用解析后的剩余时间。连接后的消息读写不计入此预算，沿用独立的 30 秒 deadline；路由追踪继续使用独立配置。不含 `connection` 断言的历史任务保留原解析、计时和连接失败判定规则。连接尝试耗时缺失时，响应时间断言不通过，不能按 0 判断。
+
+结果新增 `connection_status`（实际连接状态，执行异常且无连接结果时为空）和 `effective_timeout`（本次生效超时，单位微秒）；`connection_error`、`message_error`、`traceroute_error` 分别记录各阶段错误。预期拒绝或超时命中时，`connection_error` 可以非空，`status` 和 `success` 仍按断言汇总为 `OK` 和 `1`。`response_time` 记录连接尝试耗时（包括拒绝和超时），`response_time_with_dns` 额外包含 DNS 耗时。
 
 - TCP 响应时间判断 (`response_time`)
 

@@ -1,8 +1,11 @@
 ---
 title     : 'PostgreSQL'
 summary   : 'Collect PostgreSQL metrics'
+tagsGroup: 'Data Layer'
 tags:
   - 'DATABASE'
+  - 'METRICS'
+  - 'LOG'
 __int_icon      : 'icon/postgresql'
 dashboard :
   - desc  : 'PostgreSQL'

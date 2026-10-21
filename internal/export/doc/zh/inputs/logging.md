@@ -1,6 +1,7 @@
 ---
 title     : '日志采集'
 summary   : '采集主机上的日志数据'
+tagsGroup: '可观测工具'
 tags:
   - '日志'
 __int_icon      : 'icon/logging'

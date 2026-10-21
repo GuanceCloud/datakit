@@ -1,6 +1,12 @@
 ---
 title     : 'xfsquota'
 summary   : '采集 xfs 文件系统的限额信息'
+tagsGroup: '基础设施'
+tags:
+  - '操作系统'
+  - '存储'
+  - '基础设施'
+  - '指标'
 ---
 
 {{.AvailableArchs}}

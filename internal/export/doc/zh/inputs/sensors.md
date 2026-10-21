@@ -1,8 +1,11 @@
 ---
 title     : '硬件 Sensors 数据采集'
 summary   : '通过 Sensors 命令采集硬件温度指标'
+tagsGroup: '基础设施'
 tags:
-  - '主机'
+  - '操作系统'
+  - '基础设施'
+  - '指标'
 __int_icon      : 'icon/sensors'
 dashboard :
   - desc  : '暂无'

@@ -1,8 +1,12 @@
 ---
 title     : 'vSphere'
 summary   : '采集 vSphere 的指标数据'
+tagsGroup: '基础设施'
 tags:
-  - 'VMWARE'
+  - '操作系统'
+  - '基础设施'
+  - '指标'
+  - '日志'
 __int_icon      : 'icon/vsphere'
 dashboard :
   - desc  : 'vSphere'

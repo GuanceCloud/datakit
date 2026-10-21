@@ -6,13 +6,8 @@
 package opentelemetry
 
 import (
-	"strconv"
-
-	itrace "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/trace"
-
 	"github.com/GuanceCloud/cliutils/point"
 	common "github.com/GuanceCloud/tracing-protos/opentelemetry-gen-go/common/v1"
-	"google.golang.org/protobuf/encoding/protojson"
 )
 
 // selectAttrs extract common attrs as kvs, non-common attrs are merged.
@@ -27,29 +22,10 @@ func (ipt *Input) selectAttrs(atts []*common.KeyValue) (kvs point.KVs, merged []
 			continue
 		}
 
-		// else
-		switch v.Value.Value.(type) {
-		case *common.AnyValue_BytesValue:
-			kvs = kvs.Set(replaceKey, string(v.Value.GetBytesValue()))
-		case *common.AnyValue_StringValue:
-			kvs = kvs.Set(replaceKey, v.Value.GetStringValue())
-		case *common.AnyValue_DoubleValue:
-			kvs = kvs.Set(replaceKey, v.Value.GetDoubleValue())
-		case *common.AnyValue_IntValue:
-			if replaceKey == itrace.TagHttpStatusCode {
-				kvs = kvs.AddTag(replaceKey, strconv.FormatInt(v.Value.GetIntValue(), 10))
-			} else {
-				kvs = kvs.Set(replaceKey, v.Value.GetIntValue())
-			}
-		case *common.AnyValue_BoolValue:
-			kvs = kvs.Set(replaceKey, v.Value.GetBoolValue())
-		case *common.AnyValue_KvlistValue:
-			bts, _ := protojson.Marshal(v.Value.GetKvlistValue())
-			kvs = kvs.Set(replaceKey, string(bts))
-		case *common.AnyValue_ArrayValue:
-			bts, _ := protojson.Marshal(v.Value.GetArrayValue())
-			kvs = kvs.Set(replaceKey, string(bts))
-		default: // passed
+		if kv, ok := traceAttrKV(v, replaceKey); ok {
+			kvs = kvs.SetKV(kv)
+		} else {
+			merged = append(merged, v)
 		}
 	}
 

@@ -1,8 +1,10 @@
 ---
 title     : 'Socket'
 summary   : '采集 TCP/UDP 端口的指标数据'
+tagsGroup: '基础设施'
 tags:
   - '网络'
+  - '指标'
 __int_icon      : 'icon/socket'
 dashboard :
   - desc  : 'Socket'

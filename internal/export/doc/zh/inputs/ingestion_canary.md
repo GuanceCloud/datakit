@@ -1,10 +1,12 @@
 ---
 title     : '数据采集可用性检测'
 summary   : '通过自动生成和查询探测数据来检测数据采集的可用性和延迟'
+tagsGroup: '可观测工具'
 tags:
-  - '可用性'
-  - '延迟'
-  - '监控'
+  - '可用性监测'
+  - '指标'
+  - '日志'
+  - '链路追踪'
 __int_icon      : 'icon/ingestion_canary'
 dashboard :
   - desc  : '暂无'

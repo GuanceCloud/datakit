@@ -78,7 +78,7 @@ L::ebpf_network_event:(host, problem_type, pid, process_name, netns, scope, mess
 N::netflow:(bytes_written, bytes_read, tcp_connect_attempts, tcp_connect_result_success, tcp_connect_result_failure) {host='node-a', process_name='fixture', conn_side='client', dst_ip='10.23.0.1', dst_port='18080'} [15m]
 ```
 
-日志的 `message` 实际是 JSON 字符串。各篇 JSON 示例展示的是解析后的关键字段节选，不代表完整线协议或日志体。可先在日志详情中读取；工作空间启用 JSON 识别后，才使用 [JSON 子字段查询](../dql/define.md){:target="_blank"} 做进一步过滤。
+日志的 `message` 实际是 JSON 字符串。各篇 JSON 示例展示的是解析后的关键字段节选，不代表完整线协议或日志体。可先在日志详情中读取；工作空间启用 JSON 识别后，才使用 [JSON 子字段查询](../dql/index.md#json){:target="_blank"} 做进一步过滤。
 
 `ebpf_network` 的 `*_total` 是采集器累计观测，不能将连续点求和当作这 15 分钟的事件数。例如同一计数从 12 增至 17，区间新增是 5；采集器重启或来源重建导致回落时应重建基线。`netflow` 的区间聚合与诊断累计值也不能混用。
 

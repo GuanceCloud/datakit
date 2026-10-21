@@ -1,8 +1,10 @@
 ---
 title     : 'Doris'
 summary   : 'Collect metrics of Doris'
+tagsGroup: 'Data Layer'
 tags:
   - 'DATABASE'
+  - 'METRICS'
 __int_icon      : 'icon/doris'
 dashboard :
   - desc  : 'Doris'

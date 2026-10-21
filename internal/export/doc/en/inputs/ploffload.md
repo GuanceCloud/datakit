@@ -1,6 +1,10 @@
 ---
 title     : 'Pipeline Offload'
 summary   : 'Receive pending data offloaded from the datakit pipeline'
+tagsGroup: 'Observability Tools'
+tags:
+  - 'LOG'
+  - 'NETWORK DATA'
 __int_icon      : 'icon/ploffload'
 dashboard :
   - desc  : 'N/A'

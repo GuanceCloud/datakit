@@ -1,8 +1,10 @@
 ---
 title     : 'StatsD'
 summary   : '收集 StatsD 上报的指标数据'
+tagsGroup: '可观测工具'
 tags:
-  - '外部数据接入'
+  - '指标'
+  - '日志'
 __int_icon      : 'icon/statsd'
 dashboard :
   - desc  : '暂无'
@@ -117,3 +119,5 @@ statsd 会将部分 event 的数据发送过来，DataKit 目前将其以日志�
 
 {{ end }}
 {{ end }}
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

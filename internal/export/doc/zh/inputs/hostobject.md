@@ -1,8 +1,10 @@
 ---
 title     : '主机对象'
 summary   : '采集主机基本信息'
+tagsGroup: '基础设施'
 tags:
-  - '主机'
+  - '操作系统'
+  - '基础设施'
 __int_icon      : 'icon/hostobject'
 dashboard :
   - desc  : '暂无'

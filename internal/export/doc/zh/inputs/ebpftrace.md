@@ -1,9 +1,9 @@
 ---
 title     : 'eBPF Tracing'
 summary   : '关联 eBPF 采集的链路 span，生成链路'
+tagsGroup: '可观测工具'
 tags:
   - '链路追踪'
-  - 'EBPF'
 __int_icon      : 'icon/ebpf'
 dashboard :
   - desc  : '暂无'

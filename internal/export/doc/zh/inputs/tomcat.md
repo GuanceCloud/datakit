@@ -1,9 +1,12 @@
 ---
 title     : 'Tomcat'
 summary   : '采集 Tomcat 的指标数据'
+tagsGroup: '应用与中间件'
 tags:
-  - 'WEB SERVER'
+  - 'Web'
   - '中间件'
+  - '指标'
+  - '日志'
 __int_icon : 'icon/tomcat'
 dashboard :
   - desc  : 'Tomcat'
@@ -361,3 +364,5 @@ Tomcat started.
 | `thread_name`   | `main`                                                  | 线程名                 |
 | `report_source` | `org.apache.catalina.startup.VersionLoggerListener.log` | `ClassName.MethodName` |
 | `msg`           | `Command line argument: -Xmx256m`                       | 消息                   |
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

@@ -1,9 +1,11 @@
 ---
 title     : 'IBM i/AS400'
 summary   : '采集 IBM i/AS400 的指标数据'
+tagsGroup: '基础设施'
 tags:
-  - '主机'
-  - '数据库'
+  - '基础设施'
+  - '操作系统'
+  - '指标'
 __int_icon      : 'icon/db2'
 dashboard :
   - desc  : 'IBM i/AS400 监控视图'

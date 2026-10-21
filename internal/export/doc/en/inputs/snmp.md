@@ -1,8 +1,12 @@
 ---
 title     : 'SNMP'
 summary   : 'Collect metrics, object data, and optional logs from SNMP devices'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'SNMP'
+  - 'NETWORK'
+  - 'INFRASTRUCTURE'
+  - 'METRICS'
+  - 'LOG'
 __int_icon      : 'icon/snmp'
 dashboard :
   - desc  : 'N/A'

@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.16.0(2026/10/21) {#cl-2.16.0}
+
+This release is an iterative release, with the following main updates:
+
+### New Features {#cl-2.16.0-new}
+
+- DDTrace adds `tracing_metric_interval` to configure the tracing metric aggregation window from 1 to 60 seconds, with a default of 60 seconds (#3290)
+- Helm adds `extraVolumes` / `extraVolumeMounts`, except in GKE Autopilot Partner mode; certificate updates on `subPath` mounts require Pod replacement (#3285)
+- TCP tests add `connection` assertions for established, refused, or timed-out connections; existing tasks without these assertions remain compatible (#3268)
+
+### Bug Fixes {#cl-2.16.0-fix}
+
+- Fixed an unexpected crash in DDTrace telemetry (#3269)
+
+### Compatibility Adjustments {#cl-2.16.0-brk}
+
+- OpenTelemetry now extracts trace attributes by default, up to 500 per span; set `customer_tags_all = false` to restore allowlist mode (#3261)
+- DDTrace / OpenTelemetry standardize HTTP hostname attributes as `http_hostname`; update queries and Pipelines using `http_host` (#3270)
+
+---
+
 ## 2.15.0(2026/10/14) {#cl-2.15.0}
 
 This release is an iterative release, with the following main updates:
@@ -809,3 +830,5 @@ This release is an iterative release, with the following main updates:
 ### Compatibility Adjustments {#cl-1.88.0-brk}
 
 - Removed the redundant `all` field from object data in SNMP collected data (#2923)
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

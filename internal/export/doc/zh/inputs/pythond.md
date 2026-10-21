@@ -1,8 +1,12 @@
 ---
 title     : 'Pythond'
 summary   : '通过 Python 扩展采集数据'
+tagsGroup: '可观测工具'
 tags:
-  - 'PYTHON'
+  - '语言'
+  - '指标'
+  - '日志'
+  - '用户体验'
 __int_icon      : 'icon/pythond'
 dashboard :
   - desc  : '暂无'

@@ -1,9 +1,11 @@
 ---
 title     : '网络拨测'
 summary   : '通过网络拨测来获取网络性能表现'
+tagsGroup: '可观测工具'
 tags:
-  - '拨测'
   - '网络'
+  - '拨测'
+  - '日志'
 __int_icon      : 'icon/dialtesting'
 dashboard :
   - desc  : '暂无'

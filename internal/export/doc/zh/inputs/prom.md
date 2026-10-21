@@ -1,9 +1,10 @@
 ---
 title     : 'Prometheus Exporter'
 summary   : '采集 Prometheus Exporter 暴露的指标数据'
+tagsGroup: '可观测工具'
 tags:
-  - '外部数据接入'
-  - 'PROMETHEUS'
+  - '指标'
+  - '日志'
 __int_icon: 'icon/prometheus'
 dashboard :
   - desc  : '暂无'

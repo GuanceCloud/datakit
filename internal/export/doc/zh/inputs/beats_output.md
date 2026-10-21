@@ -1,6 +1,7 @@
 ---
 title     : 'Filebeat'
 summary   : '接收 Filebeat 采集的日志数据'
+tagsGroup: '可观测工具'
 tags:
   - '日志'
 __int_icon      : 'icon/beats'

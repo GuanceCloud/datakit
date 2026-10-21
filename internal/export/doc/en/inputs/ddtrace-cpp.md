@@ -1,10 +1,10 @@
 ---
 title     : 'DDTrace C++'
 summary   : 'Tracing C++ Application with DDTrace'
-tags      :
-  - 'APM'
+tagsGroup: 'Observability Tools'
+tags:
+  - 'LANGUAGE'
   - 'TRACING'
-  - 'C/C++'
 __int_icon: 'icon/ddtrace'
 ---
 
@@ -157,3 +157,5 @@ Common environment variables follow. `DD_TRACE_AGENT_URL` (for example, `http://
 [6]: https://static.<<<custom_key.brand_main_domain>>>/gfw/libdd_opentracing.so
 [7]: https://docs.datadoghq.com/tracing/trace_collection/library_config/cpp/
 <!-- markdownlint-enable MD053 -->
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

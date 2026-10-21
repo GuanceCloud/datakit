@@ -1,9 +1,12 @@
 ---
 title     : 'NetStat'
 summary   : '采集网卡流量指标数据'
+tagsGroup: '基础设施'
 tags:
+  - '操作系统'
   - '网络'
-  - '主机'
+  - '基础设施'
+  - '指标'
 __int_icon      : 'icon/netstat'
 dashboard :
   - desc  : 'NetStat'

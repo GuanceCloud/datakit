@@ -1,8 +1,9 @@
 ---
 title     : 'Promtail'
 summary   : '采集 Promtail 上报的日志数据'
+tagsGroup: '可观测工具'
 tags:
-  - '外部数据接入'
+  - '日志'
 __int_icon      : 'icon/promtail'
 dashboard :
   - desc  : '暂无'

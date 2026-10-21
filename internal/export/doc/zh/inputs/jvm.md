@@ -1,8 +1,10 @@
 ---
 title     : 'JVM'
 summary   : '采集 JVM 的指标数据'
+tagsGroup: '软件交付'
 tags:
-  - 'JAVA'
+  - '语言'
+  - '指标'
 __int_icon      : 'icon/jvm'
 dashboard :
   - desc  : 'JVM'
@@ -208,3 +210,5 @@ java -javaagent:/path/to/jolokia-jvm-agent.jar=port=8080,host=localhost -jar you
 - [DDTrace Java 示例](ddtrace-java.md)
 - [SkyWalking](skywalking.md)
 - [OpenTelemetry Java 示例](opentelemetry-java.md)
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

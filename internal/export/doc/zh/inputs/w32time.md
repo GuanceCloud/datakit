@@ -1,9 +1,12 @@
 ---
 title     : 'W32Time'
 summary   : '采集 Windows Time Service 指标'
+tagsGroup: '基础设施'
 tags:
-  - 'WINDOWS'
-  - 'TIME'
+  - '操作系统'
+  - 'Windows'
+  - '基础设施'
+  - '指标'
 __int_icon: 'icon/windows'
 dashboard :
   - desc  : '暂无'

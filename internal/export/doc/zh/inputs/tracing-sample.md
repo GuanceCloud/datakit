@@ -1,11 +1,9 @@
 ---
 title     : 'Tracing Sample'
 summary   : '链路采样实践指南'
-tags      :
-  - 'sample'
-  - 'ddtrace'
-  - 'otel'
-  - '采样'
+tagsGroup: '可观测工具'
+tags:
+  - '链路追踪'
 __int_icon: ''
 ---
 
@@ -107,3 +105,5 @@ OpenTelemetry Agent 发送到 DataKit 的链路已经是采样结束的。 DDTra
 - [OpenTelemetry 采样配置](https://opentelemetry.io/docs/specs/otel/configuration/sdk-environment-variables/#general-sdk-configuration){:target="_blank"}
 - [DDTrace 采样配置](https://docs.datadoghq.com/tracing/trace_pipeline/ingestion_mechanisms/?tab=java#in-tracing-libraries-user-defined-rules){:target="_blank"}
 - [多链路串联](tracing-propagator.md){:target="_blank"}
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

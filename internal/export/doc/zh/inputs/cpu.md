@@ -1,8 +1,11 @@
 ---
 title     : 'CPU'
 summary   : '采集 CPU 指标数据'
+tagsGroup: '基础设施'
 tags:
-  - 'HOST'
+  - '操作系统'
+  - '基础设施'
+  - '指标'
 __int_icon      : 'icon/cpu'
 dashboard :
   - desc  : 'CPU'

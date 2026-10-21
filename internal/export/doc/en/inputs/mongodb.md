@@ -1,8 +1,11 @@
 ---
 title     : 'MongoDB'
 summary   : 'Collect MongoDB metrics, objects, queries, and logs'
+tagsGroup: 'Data Layer'
 tags:
   - 'DATABASE'
+  - 'METRICS'
+  - 'LOG'
 __int_icon      : 'icon/mongodb'
 dashboard :
   - desc  : 'Mongodb'

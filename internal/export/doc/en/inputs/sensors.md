@@ -1,8 +1,11 @@
 ---
 title     : 'Hardware Sensors'
 summary   : 'Collect hardware temperature indicators through Sensors command'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'HOST'
+  - 'OPERATING SYSTEM'
+  - 'INFRASTRUCTURE'
+  - 'METRICS'
 __int_icon      : 'icon/sensors'
 dashboard :
   - desc  : 'N/A'

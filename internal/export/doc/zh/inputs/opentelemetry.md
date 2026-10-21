@@ -2,8 +2,10 @@
 title     : 'OpenTelemetry'
 summary   : '接收 OpenTelemetry 指标、日志、APM 数据'
 __int_icon: 'icon/opentelemetry'
-tags      :
-  - 'OTEL'
+tagsGroup: '可观测工具'
+tags:
+  - '指标'
+  - '日志'
   - '链路追踪'
 dashboard :
   - desc  : 'OpenTelemetry JVM 监控视图'
@@ -50,6 +52,8 @@ OpenTelemetry（简称 OTEL）是 CNCF 的可观测性标准体系。DataKit 的
 <!-- markdownlint-enable MD046 -->
 
 `customer_tags` 支持正则匹配，使用时必须以 `reg:` 为前缀，比如 `reg:key_*`。
+
+默认提取链路属性：每个 Span 的 Resource、Scope、Span 和 Event 属性合计最多提取 500 个不同的键；超出的属性保留在 `message` 中。设置 `customer_tags_all = false` 可改用公共映射及 `customer_tags` 指定的属性。提取后的键名会将 `.` 替换为 `_`。
 
 ### 注意事项 {#attentions}
 
@@ -149,6 +153,7 @@ java -javaagent:/opt/opentelemetry/opentelemetry-javaagent.jar \
 | Attributes | Tags | 说明 |
 |:---|:---|:---|
 | `http.url` | `http_url` | 请求完整 URL |
+| `http.host` | `http_hostname` | Hostname |
 | `http.hostname` | `http_hostname` | Hostname |
 | `http.route` | `http_route` | 路由 |
 | `http.status_code` | `http_status_code` | 状态码 |
@@ -271,3 +276,5 @@ java -javaagent:/path/to/agent.jar \
 `-Dotel.exporter.otlp.logs.endpoint=http://<DataKit Addr>:9529/otel/v1/logs`。
 
 默认 message 字段最大 500KB，超出部分会截断，tag 最大 32KB。
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

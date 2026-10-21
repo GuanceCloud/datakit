@@ -2,8 +2,10 @@
 title      : 'ClickHouse'
 summary    : '采集 ClickHouse 的指标数据'
 __int_icon : 'icon/clickhouse'
+tagsGroup: '数据层'
 tags:
   - '数据库'
+  - '指标'
 dashboard  :
   - desc   : 'ClickHouse'
     path   : 'dashboard/zh/clickhouse'

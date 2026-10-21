@@ -1,10 +1,11 @@
 ---
 title     : 'Log Sidecar'
 summary   : 'Sidecar 形式的日志采集'
+tagsGroup: '可观测工具'
 tags:
-  - 'KUBERNETES'
-  - '日志'
   - '容器'
+  - 'Kubernetes'
+  - '日志'
 __int_icon      : 'icon/kubernetes'
 dashboard :
   - desc  : '暂无'

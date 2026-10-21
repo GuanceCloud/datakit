@@ -1,9 +1,12 @@
 ---
 title     : 'Apache'
 summary   : 'Apache 采集器可以从 Apache 服务中采集请求数、连接数等'
+tagsGroup: '应用与中间件'
 tags:
+  - 'Web'
   - '中间件'
-  - 'WEB SERVER'
+  - '指标'
+  - '日志'
 __int_icon      : 'icon/apache'
 dashboard :
   - desc  : 'Apache'

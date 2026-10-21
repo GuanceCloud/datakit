@@ -1,13 +1,10 @@
 ---
 title     : 'Flameshot'
 summary   : '自动收集 profiling 工具'
-tags      :
-  - 'java'
-  - 'async-profiler'
-  - 'py-spy'
-  - 'python'
-  - 'profiling'
-  - 'flameshot'
+tagsGroup: '可观测工具'
+tags:
+  - '语言'
+  - '性能分析'
 ---
 
 Flameshot 是一个基于 Sidecar 模式运行的轻量级自动性能剖析（Profiling）工具。它通过监控目标进程的资源使用情况（CPU/内存），在达到预设阈值时自动触发底层 Profiler（如 `async-profiler`、`py-spy`），从而实现无侵入的现场快照采集。

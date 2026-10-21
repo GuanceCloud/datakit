@@ -1,9 +1,11 @@
 ---
 title     : 'Profiling Golang'
 summary   : 'Golang Profiling 集成'
+tagsGroup: '可观测工具'
 tags:
-  - 'GOLANG'
-  - 'PROFILE'
+  - '语言'
+  - '指标'
+  - '性能分析'
 __int_icon: 'icon/profiling'
 ---
 
@@ -299,3 +301,5 @@ DataKit 会自动附加 `cluster_name_k8s`、`namespace`、`pod_name`、`pod_uid
 - `node_local` 当前仅支持 `true`。Kubernetes 自动发现不受 Profile 的全局 election 状态影响，避免非 leader 节点漏采。
 - Profile 使用独立的本节点 Pod informer，服务端按 `spec.nodeName` 过滤；namespace/label 在本地筛选，LIST 的 50 是分页大小，不是目标数量上限。没有逐 Pod GET 或周期全量 LIST。每个 Kubernetes Client 的 50 QPS/burst 50 并非 DataKit 进程总额度；大量节点启动、重连及 Pod 高频更新仍需容量验证。同节点多实例协调尚未实现，每个节点应只部署一个负责该目标的 DataKit。
 - 使用 TLS 时可配置 `tls_open`、`tls_ca`、`tls_cert`、`tls_key` 和 `insecure_skip_verify`；生产环境不建议跳过证书验证。
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

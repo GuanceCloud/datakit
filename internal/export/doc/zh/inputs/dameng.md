@@ -1,8 +1,11 @@
 ---
 title     : '达梦数据库'
 summary   : '采集达梦数据库的指标数据'
+tagsGroup: '数据层'
 tags:
   - '数据库'
+  - '指标'
+  - '日志'
 __int_icon      : 'icon/dameng'
 dashboard :
   - desc  : 'dameng'

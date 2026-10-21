@@ -67,3 +67,5 @@ DataKit 绝大部分代码（98+%）都用 Golang 开发，目前支持主流的
 - 控制资源消耗：常驻内存消耗大概在 30MB 左右，CPU 消耗控制在 3% 左右（测试 CPU 为 Intel(R) Core(TM) i5-5200U CPU @ 2.20GHz 还有优化空间）；磁盘消耗几乎可以忽略。网络流量则视具体采集的数量而定，DataKit 出来的流量均以[行协议](apis.md)压缩的形式发送，在保持可读性的情况下，数据体积也很小
 
 理论上，任何可被观测的数据，都可以通过 DataKit 来采集，随着用户观测数据的需求日益增长，DataKit 将逐步增加更多不同类型的数据采集；得益于 DataKit 插件模型的高扩展性，这一目标的实现，变得异常简单。
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

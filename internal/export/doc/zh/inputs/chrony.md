@@ -1,6 +1,11 @@
 ---
 title     : 'Chrony'
 summary   : '采集 Chrony 服务器相关的指标数据'
+tagsGroup: '基础设施'
+tags:
+  - '操作系统'
+  - '基础设施'
+  - '指标'
 __int_icon: 'icon/chrony'
 dashboard :
   - desc  : '暂无'

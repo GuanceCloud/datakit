@@ -1,8 +1,11 @@
 ---
 title     : 'Flink'
 summary   : '采集 Flink 的指标数据'
+tagsGroup: '数据层'
 tags:
+  - '大数据'
   - '中间件'
+  - '指标'
 __int_icon      : 'icon/flink'
 dashboard :
   - desc  : 'Flink'

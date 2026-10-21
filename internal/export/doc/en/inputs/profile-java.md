@@ -1,8 +1,10 @@
 ---
 title     : 'Profiling Java'
 summary   : 'Profling Java applications'
+tagsGroup: 'Observability Tools'
 tags:
-  - 'JAVA'
+  - 'LANGUAGE'
+  - 'METRICS'
   - 'PROFILE'
 __int_icon: 'icon/profiling'
 ---
@@ -510,3 +512,5 @@ $ curl http://localhost:9529/profiling/v1/input \
 ```
 
 If the http response body contains `{"content":{"ProfileID":"xxxxxxxx"}}` indicate successfully uploading.
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

@@ -1,8 +1,10 @@
 ---
 title     : 'Socket'
 summary   : 'Collect metrics of TCP/UDP ports'
+tagsGroup: 'Infrastructure'
 tags:
   - 'NETWORK'
+  - 'METRICS'
 __int_icon      : 'icon/socket'
 dashboard :
   - desc  : 'Socket'

@@ -1,8 +1,11 @@
 ---
 title     : '磁盘 S.M.A.R.T'
 summary   : '通过 `smartctl` 采集磁盘指标'
+tagsGroup: '基础设施'
 tags:
-  - '主机'
+  - '操作系统'
+  - '基础设施'
+  - '指标'
 __int_icon      : 'icon/smartctl'
 dashboard :
   - desc  : '暂无'

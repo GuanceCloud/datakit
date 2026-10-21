@@ -1,6 +1,10 @@
 ---
 title     : 'Cloudprober'
 summary   : '接收 Cloudprober 数据'
+tagsGroup: '可观测工具'
+tags:
+  - '拨测'
+  - '指标'
 __int_icon      : 'icon/cloudprober'
 dashboard :
   - desc  : '暂无'

@@ -1,9 +1,11 @@
 ---
 title     : 'Profiling Java'
 summary   : 'Java Profiling 集成'
+tagsGroup: '可观测工具'
 tags:
-  - 'JAVA'
-  - 'PROFILE'
+  - '语言'
+  - '指标'
+  - '性能分析'
 __int_icon: 'icon/profiling'
 ---
 
@@ -538,3 +540,5 @@ $ curl http://localhost:9529/profiling/v1/input \
 #### Kubernetes 环境下使用 {#under-k8s}
 
 请参考 [使用 `datakit-operator` 注入 `async-profiler`](../datakit/operator-asyncprofile.md){:target="_blank"}。
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

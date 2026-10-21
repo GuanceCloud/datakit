@@ -1,8 +1,12 @@
 ---
 title     : 'Network'
 summary   : 'Collect NIC metrics data'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'HOST'
+  - 'OPERATING SYSTEM'
+  - 'NETWORK'
+  - 'INFRASTRUCTURE'
+  - 'METRICS'
 __int_icon: 'icon/net'
 dashboard :
   - desc  : 'Net'

@@ -1,8 +1,11 @@
 ---
 title     : 'GPU'
 summary   : '采集 NVIDIA GPU 指标数据'
+tagsGroup: '基础设施'
 tags:
-  - '主机'
+  - '操作系统'
+  - '基础设施'
+  - '指标'
 __int_icon      : 'icon/gpu_smi'
 dashboard :
   - desc  : '暂无'

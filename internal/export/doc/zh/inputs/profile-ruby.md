@@ -1,9 +1,10 @@
 ---
 title     : 'Profiling Ruby'
 summary   : 'Ruby Profiling 集成'
+tagsGroup: '可观测工具'
 tags:
-  - 'RUBY'
-  - 'PROFILE'
+  - '语言'
+  - '性能分析'
 __int_icon: 'icon/profiling'
 ---
 
@@ -147,3 +148,5 @@ DataKit 会识别 Ruby SDK 上报数据中的 `language: ruby`，保留原始 Pr
 - **原生扩展加载失败**：确认使用 CRuby 和受支持的 Linux 架构。旧版 gem 还需确认 `pkg-config` 或 `pkgconf` 已安装，并查看 gem 安装输出和 `mkmf.log`。
 - **请求体过大**：如果 DataKit 日志提示请求超过限制，可按需调大 `body_size_limit_mb` 后重启 DataKit。
 - **采样信号冲突**：Ruby Profiler 使用 `SIGPROF`。如果应用或其他库也使用该信号，请参考 [Ruby Profiler 故障排查](https://docs.datadoghq.com/profiler/profiler_troubleshooting/ruby/){:target="_blank"}。
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

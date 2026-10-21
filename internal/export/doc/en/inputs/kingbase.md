@@ -1,8 +1,11 @@
 ---
 title     : 'Kingbase'
 summary   : 'Collect Kingbase metrics'
+tagsGroup: 'Data Layer'
 tags:
   - 'DATABASE'
+  - 'METRICS'
+  - 'LOG'
 __int_icon      : 'icon/kingbase'
 dashboard :
   - desc  : 'Kingbase'

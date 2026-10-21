@@ -173,6 +173,26 @@ extraEnvs:
 
 已有 `extraEnvs` 时，将新条目追加到该列表。DataWay 使用前述专用配置；其他变量参见[容器环境变量](datakit-daemonset-deploy.md#using-k8-env)和相应采集器文档。
 
+### 挂载额外文件 {#helm-extra-volumes}
+
+`extraVolumes` 定义额外的 Pod 卷，`extraVolumeMounts` 将卷挂载到 DataKit 容器；默认均为空，不影响已有挂载。新增卷名和挂载路径不能与已有条目重复，GKE Autopilot Partner 模式不支持这两个参数。
+
+例如，将内部 CA 的 PEM 证书保存到同一 namespace 的 `datakit-internal-ca` Secret，键名为 `internal-ca.crt`，再配置：
+
+```yaml
+extraVolumes:
+  - name: datakit-internal-ca
+    secret:
+      secretName: datakit-internal-ca
+extraVolumeMounts:
+  - name: datakit-internal-ca
+    mountPath: /etc/ssl/certs/internal-ca.crt
+    subPath: internal-ca.crt
+    readOnly: true
+```
+
+Secret 由用户维护，Chart 只引用。DataWay 地址需使用 HTTPS，并保持证书校验开启：`tls_insecure=false`，不设置 `ENV_DATAWAY_TLS_INSECURE`（设置为字符串 `false` 也会跳过校验）。DataWay 服务端证书的域名须与访问地址匹配，证书须在有效期内，并提供完整的证书链。使用 `subPath` 挂载时，更新 Secret 后需滚动重建 Pod。
+
 ### 挂载采集器配置 {#helm-config}
 
 通过 `dkconfig` 挂载采集器配置文件。`path` 是容器内的文件路径，需位于 */usr/local/datakit/conf.d/* 下；`name` 是文件名称；`value` 是配置内容。
@@ -259,6 +279,8 @@ helm uninstall datakit -n datakit
 | `workload.replicas`              | `1`                            | Deployment 的副本数                                        |
 | `image.tag`                      | 空，使用 Chart 的 `appVersion` | DataKit 镜像版本                                           |
 | `extraEnvs`                      | 无额外环境变量                 | 附加环境变量列表                                           |
+| `extraVolumes`                   | `[]`                           | 额外的 Pod 卷                                             |
+| `extraVolumeMounts`              | `[]`                           | DataKit 容器的额外挂载                                     |
 | `dkconfig`                       | `[]`                           | 采集器配置和 Pipeline 文件列表                             |
 | `resources`                      | 见所选版本的默认配置           | 容器 CPU 和内存的请求及限制                                |
 | `iploc.enable`                   | `false`                        | 是否安装 IP 地理位置库                                     |

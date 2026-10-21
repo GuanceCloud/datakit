@@ -67,6 +67,15 @@ func (ob *jvmTelemetry) setField(key string, val interface{}) {
 	ob.fields[key] = val
 }
 
+func (ob *jvmTelemetry) setTags(tags map[string]string) {
+	ob.lock.Lock()
+	defer ob.lock.Unlock()
+
+	for key, value := range tags {
+		ob.tags[strings.ReplaceAll(key, ".", "_")] = value
+	}
+}
+
 func (ob *jvmTelemetry) Info() *inputs.MeasurementInfo {
 	return &inputs.MeasurementInfo{
 		Name:   telemetryMeasurementName,
@@ -157,10 +166,7 @@ func (ob *jvmTelemetry) parseEvent(requestType RequestType, payload interface{})
 			return
 		}
 		tags := getConfigTags(start.Configuration)
-		for k, v := range tags {
-			k = strings.ReplaceAll(k, ".", "_")
-			ob.tags[k] = v
-		}
+		ob.setTags(tags)
 		if ob.setTagFunc != nil {
 			ob.setTagFunc(tags)
 		}
@@ -199,10 +205,7 @@ func (ob *jvmTelemetry) parseEvent(requestType RequestType, payload interface{})
 			return
 		}
 		tags := getConfigTags(configs.Configuration)
-		for k, v := range tags {
-			k = strings.ReplaceAll(k, ".", "_")
-			ob.tags[k] = v
-		}
+		ob.setTags(tags)
 		if ob.setTagFunc != nil {
 			ob.setTagFunc(tags)
 		}
@@ -419,9 +422,11 @@ func (om *Manager) parseTelemetryRequest(header http.Header, bts []byte) {
 			setTagFunc:  om.setTagFunc,
 		}
 	} else {
+		ob.lock.Lock()
 		ob.host = body.Host
 		ob.application = body.Application
 		ob.traceTime = time.Unix(body.TracerTime, 0)
+		ob.lock.Unlock()
 	}
 
 	ob.parseEvent(body.RequestType, body.Payload)

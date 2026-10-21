@@ -122,3 +122,5 @@ monitor --> integration;
 other --> integration;
 other --> oss;
 ```
+
+![声明](../../docs/assets/announcement.svg) DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。观测云支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

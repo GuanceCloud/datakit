@@ -1,7 +1,9 @@
 ---
 title     : 'ConfigWatcher'
 summary   : '监控文件或目录的内容变更，并上报事件数据'
+tagsGroup: '可观测工具'
 tags:
+  - '变更事件'
 __int_icon: ''
 dashboard :
   - desc  : '暂无'

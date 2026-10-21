@@ -155,6 +155,11 @@ extraEnvs:
 #  - name: ENV_INPUT_CONTAINER_ENABLE_K8S_NODE_LOCAL
 #    value: "false"
 
+## Additional Pod volumes and DataKit container mounts. Names and mount paths
+## must not conflict with existing entries. Not supported in GKE Autopilot Partner mode.
+extraVolumes: []
+extraVolumeMounts: []
+
 ## Annotations added to the DataKit Kubernetes ServiceAccount.
 ## GKE Workload Identity example:
 # serviceAccountAnnotations:

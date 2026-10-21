@@ -1,9 +1,11 @@
 ---
 title     : 'Jenkins'
 summary   : 'Collect Jenkins metrics and logs'
+tagsGroup: 'Software Delivery'
 tags:
-  - 'JENKINS'
   - 'CI/CD'
+  - 'METRICS'
+  - 'LOG'
 __int_icon      : 'icon/jenkins'
 dashboard :
   - desc  : 'Jenkins'

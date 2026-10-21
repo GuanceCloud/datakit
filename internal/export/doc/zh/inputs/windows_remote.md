@@ -1,9 +1,12 @@
 ---
 title     : 'Windows Remote'
 summary   : '通过 SNMP 或 WMI 远程采集 Windows 主机'
+tagsGroup: '基础设施'
 tags:
-  - 'SNMP'
-  - 'WMI'
+  - '操作系统'
+  - 'Windows'
+  - '网络'
+  - '指标'
 __int_icon      : 'icon/windows'
 dashboard :
   - desc  : 'N/A'

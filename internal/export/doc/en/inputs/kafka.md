@@ -1,9 +1,12 @@
 ---
 title     : 'Kafka'
 summary   : 'Collect metrics of Kafka'
+tagsGroup: 'Data Layer'
 tags:
-  - 'MIDDLEWARE'
   - 'MESSAGE QUEUES'
+  - 'MIDDLEWARE'
+  - 'METRICS'
+  - 'LOG'
 __int_icon      : 'icon/kafka'
 dashboard :
   - desc  : 'Kafka'

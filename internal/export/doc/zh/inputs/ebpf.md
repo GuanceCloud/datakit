@@ -1,9 +1,13 @@
 ---
 title     : 'eBPF'
 summary   : '通过 eBPF 采集 Linux 网络数据'
+tagsGroup: '基础设施'
 tags:
-  - 'EBPF'
-  - 'NETWORK'
+  - '网络'
+  - '指标'
+  - '日志'
+  - '链路追踪'
+  - '网络数据'
 __int_icon      : 'icon/ebpf'
 dashboard :
   - desc  : '暂无'
@@ -728,3 +732,5 @@ pprof_port = "6061"
    这通常意味着内核态 map 压力过高，可能同时伴随事件丢弃
 
 <!-- markdownlint-enable MD007 -->
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

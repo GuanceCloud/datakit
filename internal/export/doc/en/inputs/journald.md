@@ -1,8 +1,9 @@
 ---
 title     : 'Journald'
 summary   : 'Collect systemd journal logs'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'HOST'
+  - 'OPERATING SYSTEM'
   - 'LOG'
 __int_icon      : 'icon/system'
 dashboard :

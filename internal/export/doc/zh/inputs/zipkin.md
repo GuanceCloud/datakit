@@ -2,8 +2,8 @@
 title     : 'Zipkin'
 summary   : 'Zipkin Tracing 数据接入'
 __int_icon      : 'icon/zipkin'
-tags      :
-  - 'ZIPKIN'
+tagsGroup: '可观测工具'
+tags:
   - '链路追踪'
 dashboard :
   - desc  : '暂无'

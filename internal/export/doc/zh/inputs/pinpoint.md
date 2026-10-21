@@ -1,8 +1,9 @@
 ---
 title     : 'Pinpoint'
 summary   : 'Pinpoint Tracing 数据接入'
-tags      :
-  - 'PINPOINT'
+tagsGroup: '可观测工具'
+tags:
+  - '指标'
   - '链路追踪'
 __int_icon: 'icon/pinpoint'
 dashboard :

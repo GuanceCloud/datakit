@@ -1,8 +1,10 @@
 ---
 title     : 'NetFlow'
 summary   : 'NetFlow collector can be used to visualize and monitor NetFlow-enabled device.'
+tagsGroup: 'Infrastructure'
 tags:
   - 'NETWORK'
+  - 'LOG'
 __int_icon      : 'icon/netflow'
 dashboard :
   - desc  : 'NetFlow'

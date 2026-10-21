@@ -20,9 +20,14 @@
 {{- if and $isAutopilotPartner (or .Values.iploc.enable .Values.dkconfig (and .Values.git_repos.enable (ne .Values.git_repos.git_key_path "-"))) -}}
 {{- fail "GKE Autopilot Partner v2 does not support iploc, dkconfig mounts, or Git SSH key mounts; use extraEnvs for configuration" -}}
 {{- end -}}
+{{- if and $isAutopilotPartner (or .Values.extraVolumes .Values.extraVolumeMounts) -}}
+{{- fail "GKE Autopilot Partner v2 does not support extraVolumes or extraVolumeMounts" -}}
+{{- end -}}
 {{- if and $isAutopilotPartner (empty $partnerConfig.allowlistName) -}}
 {{- fail "gkeAutopilotPartner.enabled requires gkeAutopilotPartner.allowlistName" -}}
 {{- end }}
+{{- $volumes := include "datakit.volumes" . | fromYamlArray -}}
+{{- $volumeMounts := include "datakit.volumeMounts" . | fromYamlArray -}}
 ---
 apiVersion: apps/v1
 kind: {{ .Values.workload.kind }}
@@ -228,54 +233,7 @@ spec:
             privileged: true
           {{- end }}
           volumeMounts:
-            {{- if $isAutopilotPartner }}
-            - mountPath: /var/run/containerd
-              name: containerd
-              readOnly: true
-            - mountPath: /rootfs/proc
-              name: proc
-              readOnly: true
-            - mountPath: /rootfs/var/log/pods
-              name: pod-logs
-              readOnly: true
-            - mountPath: /usr/local/datakit/cache
-              name: cache
-              readOnly: false
-            {{- else if $isAutopilotCloud }}
-            - mountPath: /usr/local/datakit/cache
-              name: cache
-              readOnly: false
-            {{- else }}
-            - mountPath: /var/run
-              name: run
-            - mountPath: /rootfs
-              name: rootfs
-            - mountPath: /sys/kernel/debug
-              name: debugfs
-            - mountPath: /usr/local/datakit/cache
-              name: cache
-              readOnly: false
-            {{- end }}
-            {{- if .Values.iploc.enable }}
-            - mountPath: /usr/local/datakit/data/ipdb/iploc/
-              name: datakit-ipdb
-            {{- end }}
-            {{- if .Values.git_repos.enable }}
-            {{- if not (eq .Values.git_repos.git_key_path "-") }}
-            - mountPath: /usr/local/datakit/id_rsa
-              name: id-rsa
-              subPath: id_rsa
-            {{- end }}
-            {{- end }}
-            {{- if .Values.dkconfig }}
-            {{- range $index, $vaule := .Values.dkconfig }}
-            {{- with $vaule }}
-            - mountPath: {{ .path }}
-              name: datakit-conf
-              subPath: {{ .name }}
-          {{- end }}
-          {{- end }}
-          {{- end }}
+            {{- include "datakit.extendVolumeList" (dict "base" $volumeMounts "extra" .Values.extraVolumeMounts "key" "mountPath" "option" "extraVolumeMounts") | nindent 12 }}
           workingDir: /usr/local/datakit
       {{- if or $isAutopilotCloud $isAutopilotPartner }}
       hostIPC: false
@@ -310,54 +268,7 @@ spec:
       serviceAccount: {{ include "datakit.fullname" . }}
       serviceAccountName: {{ include "datakit.fullname" . }}
       volumes:
-        {{- if $isAutopilotPartner }}
-        - hostPath:
-            path: /var/run/containerd
-            type: Directory
-          name: containerd
-        - hostPath:
-            path: /proc
-            type: Directory
-          name: proc
-        - hostPath:
-            path: /var/log/pods
-            type: Directory
-          name: pod-logs
-        - emptyDir: {}
-          name: cache
-        {{- else if $isAutopilotCloud }}
-        - emptyDir: {}
-          name: cache
-        {{- else }}
-        - hostPath:
-            path: /var/run
-          name: run
-        - hostPath:
-            path: /
-          name: rootfs
-        - hostPath:
-            path: {{ .Values.datakit.cache.mountPath }}
-          name: cache
-        - hostPath:
-            path: /sys/kernel/debug
-          name: debugfs
-        {{- end }}
-        {{- if .Values.iploc.enable }}
-        - emptyDir: {}
-          name: datakit-ipdb
-        {{- end }}
-        {{- if .Values.git_repos.enable }}
-        {{- if not (eq .Values.git_repos.git_key_path "-") }}
-        - configMap:
-            name: id-rsa
-          name: id-rsa
-        {{- end }}
-        {{- end }}
-        {{- if .Values.dkconfig }}
-        - configMap:
-            name: datakit-conf
-          name: datakit-conf
-        {{- end }}
+        {{- include "datakit.extendVolumeList" (dict "base" $volumes "extra" .Values.extraVolumes "key" "name" "option" "extraVolumes") | nindent 8 }}
   {{- if $isDeployment }}
   strategy:
     rollingUpdate:

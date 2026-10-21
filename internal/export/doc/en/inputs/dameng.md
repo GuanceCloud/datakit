@@ -1,8 +1,11 @@
 ---
 title     : 'Dameng'
 summary   : 'Collect dameng database metrics'
+tagsGroup: 'Data Layer'
 tags:
   - 'DATABASE'
+  - 'METRICS'
+  - 'LOG'
 __int_icon      : 'icon/dameng'
 dashboard :
   - desc  : 'Dameng'

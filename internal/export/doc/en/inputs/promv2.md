@@ -1,9 +1,9 @@
 ---
 title     : 'Prometheus Exporter (New)'
 summary   : 'Collect metrics exposed by Prometheus Exporter (v2)'
+tagsGroup: 'Observability Tools'
 tags:
-  - 'PROMETHEUS'
-  - 'THIRD PARTY'
+  - 'METRICS'
 __int_icon      : 'icon/prometheus'
 dashboard :
   - desc  : 'N/A'

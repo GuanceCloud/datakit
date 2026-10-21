@@ -1,9 +1,11 @@
 ---
 title     : 'IBM i/AS400'
 summary   : 'Collect IBM i/AS400 metrics'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'HOST'
-  - 'DATABASE'
+  - 'INFRASTRUCTURE'
+  - 'OPERATING SYSTEM'
+  - 'METRICS'
 __int_icon      : 'icon/db2'
 dashboard :
   - desc  : 'IBM i/AS400 Monitor View'

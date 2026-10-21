@@ -46,11 +46,17 @@ proxy -->> dw: Proxy request to DataWay
 
 - 或者准备配置好正向代理的 Nginx
 
+!!! warning "请使用完整的代理安装命令"
+
+    请以本节完整命令为基础，替换代理地址、端口和工作空间的 `DK_DATAWAY`（含 Token），不要仅在 Studio 复制的普通安装命令中追加 `HTTPS_PROXY`。
+
+    Linux/Mac 示例让 `curl` 在已获得代理变量的 Bash 中执行；Windows 示例为 `Start-BitsTransfer` 指定了代理参数。请保留命令结构、引号和参数。
+
 === "Linux/Mac"
 
     - 使用 DataKit 代理
     
-    增加环境变量 `HTTPS_PROXY="1.2.3.4:9530"`，安装命令如下：
+    使用以下完整命令，代理地址 `http://1.2.3.4:9530` 请按实际配置修改：
     
     ```shell
 {{ InstallCmd 4 (.WithPlatform "unix") (.WithEnvs "HTTPS_PROXY" "http://1.2.3.4:9530") (.WithProxy true) }}
@@ -58,17 +64,17 @@ proxy -->> dw: Proxy request to DataWay
 
     - 使用 Nginx 代理
     
-    增加环境变量 `DK_PROXY_TYPE="nginx"; DK_NGINX_IP="1.2.3.4";`，安装命令如下：
+    使用以下完整命令，Nginx 地址和代理端口请按实际配置修改：
     
     ```shell
-{{ InstallCmd 4 (.WithPlatform "unix") (.WithEnvs "HTTPS_PROXY" "http://1.2.3.4:9530") (.WithProxy true) (.WithEnvs "DK_NGINX_IP" "1.2.3.4") }}
+{{ InstallCmd 4 (.WithPlatform "unix") (.WithEnvs "HTTPS_PROXY" "http://1.2.3.4:9530") (.WithProxy true) (.WithEnvs "DK_PROXY_TYPE" "nginx") (.WithEnvs "DK_NGINX_IP" "1.2.3.4") }}
     ```
 
 === "Windows"
 
     - 使用 DataKit 代理
     
-    增加环境变量 `$env:HTTPS_PROXY="1.2.3.4:9530"`，安装命令如下：
+    使用以下完整命令，代理地址 `1.2.3.4:9530` 请按实际配置修改：
     
     ```powershell
 {{ InstallCmd 4 (.WithPlatform "windows") (.WithBitstransferOpts "-ProxyUsage Override -ProxyList $env:HTTPS_PROXY") (.WithEnvs "HTTPS_PROXY" "1.2.3.4:9530") }}
@@ -76,7 +82,7 @@ proxy -->> dw: Proxy request to DataWay
 
     - 使用 Nginx 代理
     
-    增加环境变量 `$env:DK_PROXY_TYPE="nginx"; $env:DK_NGINX_IP="1.2.3.4";`，安装命令如下：
+    使用以下完整命令，Nginx 地址和代理端口请按实际配置修改：
     
     ```powershell
 {{ InstallCmd 4

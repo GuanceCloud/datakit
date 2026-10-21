@@ -1,8 +1,11 @@
 ---
 title     : 'Solr'
 summary   : 'Collect Solr metrics'
+tagsGroup: 'Data Layer'
 tags:
   - 'DATABASE'
+  - 'METRICS'
+  - 'LOG'
 __int_icon      : 'icon/solr'
 dashboard :
   - desc  : 'Solr'

@@ -1,6 +1,8 @@
 ---
 title     : 'External'
 summary   : 'Start external program for collection'
+tagsGroup: 'Observability Tools'
+tags: []
 __int_icon      : 'icon/external'
 dashboard :
   - desc  : 'N/A'

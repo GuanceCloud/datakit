@@ -1,8 +1,10 @@
 ---
 title     : 'Neo4j'
 summary   : '采集 Neo4j 的指标数据'
+tagsGroup: '数据层'
 tags:
   - '数据库'
+  - '指标'
 __int_icon      : 'icon/neo4j'
 dashboard :
   - desc  : 'Neo4j'

@@ -1,9 +1,9 @@
 ---
 title     : 'Pinpoint'
 summary   : 'Receive Pinpoint Tracing data'
-tags      :
-  - 'PINPOINT'
-  - 'APM'
+tagsGroup: 'Observability Tools'
+tags:
+  - 'METRICS'
   - 'TRACING'
 __int_icon      : 'icon/pinpoint'
 dashboard :

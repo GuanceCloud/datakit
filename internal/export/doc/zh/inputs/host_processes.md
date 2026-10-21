@@ -1,8 +1,11 @@
 ---
 title     : '进程'
 summary   : '采集进程的指标和对象数据'
+tagsGroup: '基础设施'
 tags:
-  - '主机'
+  - '操作系统'
+  - '基础设施'
+  - '指标'
 __int_icon      : 'icon/process'
 dashboard :
   - desc  : '进程'

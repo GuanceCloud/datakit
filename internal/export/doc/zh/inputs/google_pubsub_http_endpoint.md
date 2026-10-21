@@ -1,8 +1,10 @@
 ---
 title: '通过 Pub/Sub 接入 Google Cloud 日志'
 summary: '通过 Pub/Sub 和私网 DataKit，将指定的 Google Cloud 应用日志发送到<<<custom_key.brand_name>>>。'
+tagsGroup: '云技术'
 tags:
-  - 'GOOGLE CLOUD'
+  - 'CLOUD'
+  - 'GCP'
   - '日志'
 __int_icon: 'icon/logstreaming'
 dashboard:

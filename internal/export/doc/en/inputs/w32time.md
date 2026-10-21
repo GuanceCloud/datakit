@@ -1,9 +1,12 @@
 ---
 title     : 'W32Time'
 summary   : 'Collect Windows Time Service metrics'
+tagsGroup: 'Infrastructure'
 tags:
+  - 'OPERATING SYSTEM'
   - 'WINDOWS'
-  - 'TIME'
+  - 'INFRASTRUCTURE'
+  - 'METRICS'
 __int_icon: 'icon/windows'
 dashboard :
   - desc  : 'N/A'

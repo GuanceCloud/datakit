@@ -49,6 +49,7 @@ func TestSampleConfigRuleAndQPS(t *testing.T) {
 	// Activate the two examples together so a misplaced rule table cannot capture QPS settings.
 	active := strings.NewReplacer(
 		"  # tracing_metric_qps_enable = false", "  tracing_metric_qps_enable = true",
+		"  # tracing_metric_interval = \"60s\"", "  tracing_metric_interval = \"1s\"",
 		"  # [[inputs.ddtrace.tracing_metric_latency_bucket_rules]]", "  [[inputs.ddtrace.tracing_metric_latency_bucket_rules]]",
 		"  #   service = \"checkout\"", "    service = \"checkout\"",
 		"  #   resource = \"GET /pay\"", "    resource = \"GET /pay\"",
@@ -65,9 +66,11 @@ func TestSampleConfigRuleAndQPS(t *testing.T) {
 	if len(config.Inputs.DDTrace) != 1 {
 		t.Fatalf("decoded %d ddtrace inputs, want 1", len(config.Inputs.DDTrace))
 	}
-	input := config.Inputs.DDTrace[0]
-	if !input.TracingMetricQPSEnable || len(input.TracingMetricLatencyBucketRules) != 1 {
-		t.Errorf("QPS or latency rule lost in sample config: qps=%t, rules=%d", input.TracingMetricQPSEnable, len(input.TracingMetricLatencyBucketRules))
+	input := &config.Inputs.DDTrace[0]
+	if !input.TracingMetricQPSEnable || input.TracingMetricInterval.Duration != time.Second ||
+		len(input.TracingMetricLatencyBucketRules) != 1 {
+		t.Errorf("metric settings lost in sample config: qps=%t, interval=%s, rules=%d",
+			input.TracingMetricQPSEnable, input.TracingMetricInterval.Duration, len(input.TracingMetricLatencyBucketRules))
 	}
 }
 

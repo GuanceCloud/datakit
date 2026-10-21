@@ -1,9 +1,9 @@
 ---
 title     : 'DDTrace NodeJS'
 summary   : 'DDTrace NodeJS 集成'
-tags      :
-  - 'DDTRACE'
-  - 'NODEJS'
+tagsGroup: '可观测工具'
+tags:
+  - '语言'
   - '链路追踪'
 __int_icon: 'icon/ddtrace'
 ---
@@ -118,3 +118,5 @@ node server.js
 - **DD_TRACE_ENABLED**
 
     控制自动插桩和 trace 生成。排障时确认它没有被设置为 `false`。
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

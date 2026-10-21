@@ -1,8 +1,13 @@
 ---
 title     : 'AWS Lambda 扩展'
 summary   : '通过 AWS Lambda 扩展采集数据'
+tagsGroup: '云技术'
 tags:
+  - 'CLOUD'
   - 'AWS'
+  - '指标'
+  - '日志'
+  - '链路追踪'
 __int_icon      : 'icon/awslambda'
 dashboard :
   - desc  : '暂无'
@@ -89,3 +94,5 @@ AWS Lambda 采集器是通过 AWS Lambda Extension 的方式采集 AWS Lambda �
 - OpenTelemetry
 - statsd
 - ddtrace # 目前只支持 golang。由于 ddtrace 在 lambda 环境下会有特殊操作，需要添加 `tracer.WithLambdaMode(false)`。
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

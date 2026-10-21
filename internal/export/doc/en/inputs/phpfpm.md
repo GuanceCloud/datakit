@@ -1,8 +1,10 @@
 ---
 title     : 'PHP-FPM'
 summary   : 'Collect metrics of PHP-FPM'
+tagsGroup: 'Applications & Middleware'
 tags:
   - 'MIDDLEWARE'
+  - 'METRICS'
 __int_icon      : 'icon/php_fpm'
 dashboard :
   - desc  : 'PHP-FPM'

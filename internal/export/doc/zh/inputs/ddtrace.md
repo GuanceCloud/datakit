@@ -2,8 +2,9 @@
 title     : 'DDTrace'
 summary   : '接收 DDTrace 的 APM 数据'
 __int_icon: 'icon/ddtrace'
-tags      :
-  - 'DDTRACE'
+tagsGroup: '可观测工具'
+tags:
+  - '指标'
   - '链路追踪'
 dashboard :
   - desc  : '暂无'
@@ -144,6 +145,12 @@ DataKit 的 `ddtrace` 采集器是一个 **DataDog Trace 协议接收端**：应
 
 DataKit 自身指标 `datakit_input_ddtrace_sampling_priority_trace_total` 和 `datakit_input_ddtrace_sampling_priority_span_total` 通过 `priority`、`action` (`drop`/`bypass`) 和 `service` 标签记录这一决策。它们能证明 DataKit 收到并删除或放行了多少数据，但不能证明 priority=0 的值一定来自 W3C `traceparent`。
 
+### 链路指标统计与上报间隔 {#tracing-metric-interval}
+
+在 `[[inputs.ddtrace]]` 中设置 `tracing_metric_interval = "30s"`，可将 `tracing_metrics` 的常规指标统计窗口设为 30 秒。默认 60 秒，支持 1–60 秒；越界值会记录告警并回退到 60 秒。环境变量为 `ENV_INPUT_DDTRACE_TRACING_METRIC_INTERVAL`，例如 `30s`。
+
+上报间隔为统计窗口与 10 秒中的较大值。例如，设置 `1s` 时每秒生成一个统计窗口、每 10 秒批量上报；设置 `30s` 时每 30 秒生成并上报。启用 `tracing_metric_qps_enable` 后，QPS 仍按秒分桶，只改变批量上报间隔。
+
 ### 链路指标时长单位 {#tracing-metric-duration}
 
 启用 `tracing_metric_enable` 后，`tracing_metrics.latency_sum` 和 `latency_bucket` 的 `le` 上界都以微秒为单位。例如，500 毫秒对应 `latency_sum=500000`，并计入 `le="500000"` 及更大的桶；每个上报的直方图序列都会输出 `le="+Inf"`，其值等于 `latency_count`。Apdex 使用 2 秒和 8 秒阈值。
@@ -186,7 +193,7 @@ tracing_metric_qps_max_series = 1000
 
 - 统计 DataKit 收到的 HTTP span：只要 `http.method` 或 `http.status_code` 非空即计数，兼容对应的下划线字段名。客户端和服务端 span 都会计数，不限于入口 span，因此不等于去重后的业务请求数。
 - 在 DataKit 的 trace 截断、采样和 `sampling_priority` 丢弃之前计数；应用侧未上报的 span 无法统计。
-- 按秒统计，每 60 秒批量上报，每个点的 `qps` 是该秒内的 span 数量；没有数据的秒不补零。通常按接收时间分桶，启用本地缓存时按消费时间统计，不使用 span 的开始时间。SDK 批量发送或缓存积压可能使数据集中在某些秒内。
+- 按秒统计，按上述上报间隔批量上报，每个点的 `qps` 是该秒内的 span 数量；没有数据的秒不补零。通常按接收时间分桶，启用本地缓存时按消费时间统计，不使用 span 的开始时间。SDK 批量发送或缓存积压可能使数据集中在某些秒内。
 - `tracing_metric_qps_tags` 决定分组维度。达到 `tracing_metric_qps_max_series` 限制后，新增标签组合会合并到带有 `qps_overflow=true` 的序列中。避免使用 URL、用户 ID 等高基数标签。
 
 ### 多线路工具串联注意事项 {#trace_propagator}
@@ -361,6 +368,7 @@ Java Agent 可以通过 `/telemetry/proxy/api/v2/apmtelemetry` 上报启动配�
 | 原始 Meta 字段          | 提取出来的字段名            | 说明                     |
 |:--------------------|:--------------------|:-----------------------|
 | `http.url`          | `http_url`          | HTTP 请求完整路径            |
+| `http.host`         | `http_hostname`     | hostname               |
 | `http.hostname`     | `http_hostname`     | hostname               |
 | `http.route`        | `http_route`        | 路由                     |
 | `http.status_code`  | `http_status_code`  | 状态码                    |
@@ -468,3 +476,5 @@ Java Agent 可以通过 `/telemetry/proxy/api/v2/apmtelemetry` 上报启动配�
 - [多链路串联](tracing-propagator.md)
 - [Java 接入与异常说明](ddtrace-java.md)
 - [DDTrace 采样策略和多链路工具串联注意事项](tracing-sample.md)
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

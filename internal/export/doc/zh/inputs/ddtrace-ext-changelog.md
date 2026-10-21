@@ -47,6 +47,27 @@ skip: 'not-searchable-on-index-page'
 
 --->
 
+## v1.66.1-ext (2026/10/15) {#cl-1.66.1-ext}
+
+### 修复 {#cl-1.66.1-ext-fix}
+
+- 修复 Logback 事件 MDC 中零值 `dd.trace_id` 或 `dd.span_id` 覆盖有效链路 ID 的问题，同时保留其他业务 MDC 和有效的手工关联 ID。
+- 修复 Oracle PreparedStatement 和 CallableStatement 的 `executeBatch()` 未生成 INSERT/UPDATE SQL Span 的问题，无需再额外配置 PreparedStatement 类名。
+- 修复启用响应体采集后，Reactor Netty / Spring WebFlux 的 `response_body` 标签为空或缺失的问题，并支持在现有大小限制内采集 `text/event-stream` 响应。
+
+## v1.66.0-ext (2026/9/23) {#cl-1.66.0-ext}
+
+### 更新 {#cl-1.66.0-ext-update}
+
+- 合并 DataDog `dd-trace-java` v1.66.0，并保留 GuanceCloud 定制内容。
+- Spring Cloud Gateway 入口 Span 可根据最终选中的 Route Path predicate 设置低基数 `http.route` 和资源名称。
+- 调整 RocketMQ 生产者和消费者 Hook，以适配新版 `ContextStore` API 并维持消息上下文关联。
+- 新增 Trace、Profile、Metrics 单独及组合启用的 K6 压测报告；报告使用 `v1.65.6-ext`，不能直接作为本版本的性能结果。
+
+### 兼容调整 {#cl-1.66.0-ext-brk}
+
+- 停止在每个 Span 上写入额外的 `trace_128_bit_id` Tag；依赖该 Tag 查询或处理链路数据的场景需要调整。`dd_ext_version` Tag 保持不变。
+
 ## v1.65.7-ext (2026/9/17) {#cl-1.65.7-ext}
 
 ### 更新 {#cl-1.65.7-ext-update}
@@ -499,3 +520,5 @@ skip: 'not-searchable-on-index-page'
 - 增加 RocketMq 探针 支持的版本(不低于 4.8.0)。
 - 增加 Dubbo 探针 支持的版本(不低于 2.7.0)。
 - 增加 SQL 脱敏功能：开启后将原始的 SQL 语句添加到链路中以方便排查问题，启动 Agent 时增加配置参数 `-Ddd.jdbc.sql.obfuscation=true`
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

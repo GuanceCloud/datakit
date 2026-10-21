@@ -1,8 +1,12 @@
 ---
 title     : '主机健康检查'
 summary   : '定期检查主机进程和网络健康状况'
+tagsGroup: '可观测工具'
 tags:
-  - '主机'
+  - '操作系统'
+  - '可用性监测'
+  - '基础设施'
+  - '指标'
 __int_icon      : 'icon/healthcheck'
 dashboard :
   - desc  : '暂无'

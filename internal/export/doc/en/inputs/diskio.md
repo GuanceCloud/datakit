@@ -1,8 +1,11 @@
 ---
 title     : 'Disk IO'
 summary   : 'Collect metrics of disk io'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'HOST'
+  - 'OPERATING SYSTEM'
+  - 'INFRASTRUCTURE'
+  - 'METRICS'
 __int_icon      : 'icon/diskio'
 dashboard :
   - desc  : 'Disk IO'

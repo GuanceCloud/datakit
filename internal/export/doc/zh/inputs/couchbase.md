@@ -1,8 +1,10 @@
 ---
 title     : 'Couchbase'
 summary   : '采集 Couchbase 服务器相关的指标数据'
+tagsGroup: '数据层'
 tags:
   - '数据库'
+  - '指标'
 __int_icon      : 'icon/couchbase'
 dashboard :
   - desc  : 'Couchbase 内置视图'

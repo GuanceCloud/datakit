@@ -2,9 +2,9 @@
 title      : 'OpenTelemetry Extensions'
 summary    : '<<<custom_key.brand_name>>> adds extra plugins for OpenTelemetry'
 __int_icon : 'icon/opentelemetry'
-tags       :
-  - 'OTEL'
-  - 'APM'
+tagsGroup: 'Observability Tools'
+tags:
+  - 'LANGUAGE'
   - 'TRACING'
 ---
 

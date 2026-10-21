@@ -1,9 +1,9 @@
 ---
 title     : 'Prometheus Remote Write'
 summary   : 'Receive metrics via Prometheus Remote Write'
+tagsGroup: 'Observability Tools'
 tags:
-  - 'THIRD PARTY'
-  - 'PROMETHEUS'
+  - 'METRICS'
 __int_icon      : 'icon/prometheus'
 dashboard :
   - desc  : 'N/A'

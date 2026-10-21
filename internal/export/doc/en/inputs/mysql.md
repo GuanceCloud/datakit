@@ -1,8 +1,11 @@
 ---
 title     : 'MySQL'
 summary   : 'Collect MySQL metrics and logs'
+tagsGroup: 'Data Layer'
 tags:
   - 'DATABASE'
+  - 'METRICS'
+  - 'LOG'
 __int_icon      : 'icon/mysql'
 dashboard :
   - desc  : 'MySQL'

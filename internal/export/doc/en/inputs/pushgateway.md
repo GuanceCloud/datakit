@@ -1,9 +1,9 @@
 ---
 title     : 'Prometheus Push Gateway'
 summary   : 'Enable Pushgateway API to receive Prometheus metric data'
+tagsGroup: 'Observability Tools'
 tags:
-  - 'THIRD PARTY'
-  - 'PROMETHEUS'
+  - 'METRICS'
 __int_icon      : 'icon/pushgateway'
 dashboard :
   - desc  : 'N/A'

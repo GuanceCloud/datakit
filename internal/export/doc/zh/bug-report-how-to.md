@@ -212,3 +212,5 @@ gtp profile/heap
 ## 总结 {#conclude}
 
 虽然 BR 不一定能解决所有问题，但能避免很多沟通上的信息差以及误导，还是建议大家在反馈问题的时候，提供对应的 BR。同时现有的 BR 也会不断改进，通过暴露更多的指标，收集更多其它方面的环境信息（比如 Tracing 有关的客户端信息等），进一步优化问题排查的体验。
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

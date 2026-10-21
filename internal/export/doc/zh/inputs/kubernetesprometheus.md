@@ -1,9 +1,10 @@
 ---
 title     : 'Kubernetes Prometheus Discovery'
 summary   : '支持发现 Kubernetes 中的 Prometheus 指标暴露并采集'
-tags      :
-  - 'PROMETHEUS'
-  - 'KUBERNETES'
+tagsGroup: '基础设施'
+tags:
+  - 'Kubernetes'
+  - '指标'
 __int_icon: 'icon/kubernetes'
 ---
 

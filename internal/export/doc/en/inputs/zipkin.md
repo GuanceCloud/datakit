@@ -1,9 +1,8 @@
 ---
 title     : 'Zipkin'
 summary   : 'Zipkin Tracing Data Ingestion'
-tags      :
-  - 'ZIPKIN'
-  - 'APM'
+tagsGroup: 'Observability Tools'
+tags:
   - 'TRACING'
 __int_icon      : 'icon/zipkin'
 dashboard :

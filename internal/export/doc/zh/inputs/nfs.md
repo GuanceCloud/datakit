@@ -1,8 +1,12 @@
 ---
 title     : 'NFS'
 summary   : 'NFS 指标采集'
+tagsGroup: '基础设施'
 tags:
-  - '主机'
+  - '操作系统'
+  - '存储'
+  - '基础设施'
+  - '指标'
 __int_icon      : 'icon/nfs'
 dashboard :
   - desc  : '暂无'

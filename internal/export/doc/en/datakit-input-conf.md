@@ -344,3 +344,5 @@ http://username:pa55w%23rd@github.com/path/to/repository.git
 
 - [DataKit K8s Installation and Configuration](datakit-daemonset-deploy.md)
 - [Manage collector configuration through Git](git-config-how-to.md)
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

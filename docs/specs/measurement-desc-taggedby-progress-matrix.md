@@ -171,3 +171,5 @@ Metric descriptions and field tags support dashboard creation and diagnostics. V
 - `Taggedby` is not derived from SQL `GROUP BY` by itself. The source of truth is the tag keys actually used when constructing emitted points.
 - Collector-owned dimension tags should be listed in `Taggedby`; global host tags, election tags, and user-configured global tags should not be copied into every field.
 - Point tag construction may use `AddTag`, `point.NewTags(...)`, tag maps, helper wrappers, or `point.KVs` construction. Each collector batch should inspect the actual construction path before editing metadata.
+
+![Notice](../assets/announcement.svg) DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. Guance supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

@@ -1,9 +1,10 @@
 ---
 title     : 'Journald'
 summary   : '收集 systemd 日志'
+tagsGroup: '基础设施'
 tags:
-  - 'HOST'
-  - 'LOG'
+  - '操作系统'
+  - '日志'
 __int_icon      : 'icon/system'
 dashboard :
   - desc  : 'N/A'

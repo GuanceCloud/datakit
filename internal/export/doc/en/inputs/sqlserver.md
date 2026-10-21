@@ -1,8 +1,11 @@
 ---
 title     : 'SQLServer'
 summary   : 'Collect SQLServer Metrics'
+tagsGroup: 'Data Layer'
 tags:
   - 'DATABASE'
+  - 'METRICS'
+  - 'LOG'
 __int_icon      : 'icon/sqlserver'
 dashboard :
   - desc  : 'SQLServer'

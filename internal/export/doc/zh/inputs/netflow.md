@@ -1,8 +1,10 @@
 ---
 title     : 'NetFlow'
 summary   : 'NetFlow 采集器可以用来可视化和监控已开启 NetFlow 的设备'
+tagsGroup: '基础设施'
 tags:
   - '网络'
+  - '日志'
 __int_icon      : 'icon/netflow'
 dashboard :
   - desc  : 'NetFlow'

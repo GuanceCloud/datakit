@@ -2,9 +2,11 @@
 title     : 'Dianping CAT'
 summary   : 'The performance, capacity, and business indicator monitoring system of Meituan Dianping'
 __int_icon      : 'icon/cat'
+tagsGroup: 'Observability Tools'
 tags:
+  - 'MONITORING PLATFORM'
+  - 'METRICS'
   - 'TRACING'
-  - 'APM'
 dashboard :
   - desc  : 'Cat dashboard'
     path  : 'dashboard/en/cat'

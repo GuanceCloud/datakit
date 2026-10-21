@@ -1,10 +1,9 @@
 ---
 title     : 'Tracing Sample'
 summary   : 'Tracing Sampling Practice Guide'
-tags      :
-  - 'sample'
-  - 'ddtrace'
-  - 'otel'
+tagsGroup: 'Observability Tools'
+tags:
+  - 'TRACING'
 __int_icon: ''
 ---
 
@@ -116,3 +115,4 @@ For concatenated protocol configuration using `tracecontext`, refer to:
 - [DDTrace sample config](https://docs.datadoghq.com/tracing/trace_pipeline/ingestion_mechanisms/?tab=java#in-tracing-libraries-user-defined-rules){:target="_blank"}
 - [Multi-Trace Concatenation Guide](tracing-propagator.md){:target="_blank"}
 
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

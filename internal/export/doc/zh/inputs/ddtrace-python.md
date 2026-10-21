@@ -1,10 +1,12 @@
 ---
 title     : 'DDTrace Python'
 summary   : 'DDTrace Python 集成'
-tags      :
-  - 'DDTRACE'
-  - 'PYTHON'
+tagsGroup: '可观测工具'
+tags:
+  - '语言'
+  - '指标'
   - '链路追踪'
+  - '性能分析'
 __int_icon: 'icon/ddtrace'
 ---
 
@@ -180,3 +182,5 @@ kill "$SERVICE_A_PID" "$SERVICE_B_PID"
 - `DD_TRACE_AGENT_PORT`: trace 接收端端口；上游默认通常为 `8126`，DataKit 使用 `9529`。
 - `DD_TRACE_SAMPLE_RATE`: 设置 SDK 侧采样率，范围为 `0.0`（0%）到 `1.0`（100%）。
 - `DD_TRACE_ENABLED`: 控制 trace 生成/发送；排障时确认没有被设置为 `false`。
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

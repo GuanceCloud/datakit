@@ -1,9 +1,11 @@
 ---
 title     : 'GitLab'
 summary   : 'Collect GitLab metrics and logs'
+tagsGroup: 'Software Delivery'
 tags:
-  - 'GITLAB'
   - 'CI/CD'
+  - 'METRICS'
+  - 'LOG'
 __int_icon      : 'icon/gitlab'
 dashboard :
   - desc  : 'GitLab'

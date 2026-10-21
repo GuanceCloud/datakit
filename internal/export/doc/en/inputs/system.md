@@ -1,8 +1,11 @@
 ---
 title     : 'System'
 summary   : 'Collecting metrics data related to the host system'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'HOST'
+  - 'OPERATING SYSTEM'
+  - 'INFRASTRUCTURE'
+  - 'METRICS'
 __int_icon      : 'icon/system'
 dashboard :
   - desc  : 'System'

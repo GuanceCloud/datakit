@@ -1,9 +1,11 @@
 ---
 title     : 'GitLab'
 summary   : '采集 GitLab 的指标数据'
+tagsGroup: '软件交付'
 tags:
-  - 'GITLAB'
   - 'CI/CD'
+  - '指标'
+  - '日志'
 __int_icon      : 'icon/gitlab'
 dashboard :
   - desc  : 'GitLab'

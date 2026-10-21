@@ -1,11 +1,12 @@
 ---
 title     : 'DDTrace Java'
 summary   : 'Trace Java applications with the DDTrace Java Agent'
-tags      :
-  - 'DDTRACE'
-  - 'JAVA'
-  - 'APM'
+tagsGroup: 'Observability Tools'
+tags:
+  - 'LANGUAGE'
+  - 'METRICS'
   - 'TRACING'
+  - 'PROFILE'
 __int_icon: 'icon/ddtrace'
 ---
 
@@ -182,3 +183,5 @@ To investigate, reproduce a minimal request and inspect the application log, Age
 - [Profiling collector](profile.md)
 - [Multi-Tracing Propagation](tracing-propagator.md)
 - [DDTrace sampling strategies](tracing-sample.md)
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

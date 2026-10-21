@@ -1,8 +1,11 @@
 ---
 title     : 'InfluxDB'
 summary   : 'Collect InfluxDB metrics'
+tagsGroup: 'Data Layer'
 tags:
   - 'DATABASE'
+  - 'METRICS'
+  - 'LOG'
 __int_icon      : 'icon/influxdb'
 dashboard :
   - desc  : 'InfluxDB'

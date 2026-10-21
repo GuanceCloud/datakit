@@ -2,8 +2,10 @@
 title     : 'CockroachDB'
 summary   : '采集 CockroachDB 的指标数据'
 __int_icon      : 'icon/cockroachdb'
+tagsGroup: '数据层'
 tags:
   - '数据库'
+  - '指标'
 dashboard :
   - desc  : 'CockroachDB'
     path  : 'dashboard/zh/cockroachdb'

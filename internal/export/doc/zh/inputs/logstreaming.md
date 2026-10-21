@@ -1,6 +1,7 @@
 ---
 title     : 'Log Streaming'
 summary   : '通过 HTTP 上报日志数据'
+tagsGroup: '可观测工具'
 tags:
   - '日志'
 __int_icon      : 'icon/logstreaming'

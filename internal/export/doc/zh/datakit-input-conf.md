@@ -398,3 +398,5 @@ some_config = '''this-string-contains-"-and-others'''
 
 - [DataKit K8s 安装以及配置](datakit-daemonset-deploy.md)
 - [通过 Git 管理采集器配置](git-config-how-to.md)
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

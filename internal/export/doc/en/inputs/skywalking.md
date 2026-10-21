@@ -1,10 +1,11 @@
 ---
 title     : 'SkyWalking'
 summary   : 'SkyWalking Tracing Data Ingestion'
+tagsGroup: 'Observability Tools'
 tags:
-  - 'APM'
+  - 'METRICS'
+  - 'LOG'
   - 'TRACING'
-  - 'SKYWALKING'
 __int_icon      : 'icon/skywalking'
 dashboard :
   - desc  : 'Skywalking JVM Monitoring View'

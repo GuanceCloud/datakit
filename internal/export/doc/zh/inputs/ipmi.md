@@ -1,8 +1,11 @@
 ---
 title     : 'IPMI'
 summary   : 'IPMI 指标展示被监测设备的电流、电压、功耗、占用率、风扇转速、温度以及设备状态等信息'
+tagsGroup: '基础设施'
 tags:
-  - 'IPMI'
+  - '操作系统'
+  - '基础设施'
+  - '指标'
 __int_icon      : 'icon/ipmi'
 dashboard :
   - desc  : '暂无'

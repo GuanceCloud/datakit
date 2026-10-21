@@ -1076,3 +1076,28 @@ func legacyResetDDTracesForTest(traces DDTraces) {
 		}
 	}
 }
+
+func TestDDTraceHTTPHostname(t *testing.T) {
+	for _, key := range []string{"http.host", "http.hostname"} {
+		t.Run(key, func(t *testing.T) {
+			ipt := defaultInput()
+			ipt.customTagsX = itrace.NewCustomTags(nil, ddTags)
+			span := &DDSpan{
+				Service:  "service",
+				Name:     "operation",
+				Resource: "resource",
+				TraceID:  1,
+				SpanID:   2,
+				Start:    time.Unix(1, 0).UnixNano(),
+				Duration: int64(time.Millisecond),
+				Meta:     map[string]string{key: "example.com"},
+			}
+
+			got := ipt.ddtraceToDkTrace(DDTrace{span}, nil, "127.0.0.1", time.Time{})
+			require.Len(t, got, 1)
+			assert.Equal(t, "example.com", got[0].GetTag("http_hostname"))
+			assert.Nil(t, got[0].Get("http_host"))
+			assert.NotContains(t, got[0].Get("message"), key)
+		})
+	}
+}

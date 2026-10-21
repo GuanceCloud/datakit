@@ -1,8 +1,12 @@
 ---
 title     : 'NFS'
 summary   : 'Collect metrics of NFS'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'HOST'
+  - 'OPERATING SYSTEM'
+  - 'STORAGE'
+  - 'INFRASTRUCTURE'
+  - 'METRICS'
 __int_icon      : 'icon/nfs'
 dashboard :
   - desc  : 'N/A'

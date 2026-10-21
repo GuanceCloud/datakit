@@ -38,6 +38,10 @@ var (
 const (
 	inputName = "ddtrace"
 
+	defaultTracingMetricInterval = time.Minute
+	minTracingMetricInterval     = time.Second
+	minTracingMetricReportTime   = 10 * time.Second
+
 	// TraceIDUpper Tag used to propagate the higher-order 64 bits of a 128-bit trace id encoded as a
 	// lower-case hexadecimal string with no zero-padding or `0x` prefix.
 	TraceIDUpper = "_dd.p.tid"
@@ -99,6 +103,10 @@ const (
   ## Extract the above metrics from the collection traces.
   # tracing_metric_enable = true
 
+  ## Metric aggregation window, from 1s to 60s. Default is 60s.
+  ## Metrics are reported every max(10s, tracing_metric_interval).
+  # tracing_metric_interval = "60s"
+
   ## Blacklist of metric tags: There are many labels in the metric: "tracing_metrics".
   ## If you want to remove certain tag, you can use the blacklist to remove them.
   ## By default, it includes: source,span_name,env,service,status,version,resource,http_status_code,http_status_class
@@ -114,7 +122,7 @@ const (
   # tracing_metric_latency_span_kinds = ["server"]
 
   ## Collect the QPS of spans that contain http.method or http.status_code.
-  ## The points use one-second buckets and are reported every 60 seconds.
+  ## The points use one-second buckets and follow the metric reporting interval.
   # tracing_metric_qps_enable = false
 
   ## Tags used to group QPS. Avoid high-cardinality tags such as http_url and user ID.
@@ -192,7 +200,8 @@ type Input struct {
 	CompatibleOTEL                  bool                             `toml:"compatible_otel"`
 	TraceID64BitHex                 bool                             `toml:"trace_id_64_bit_hex"`
 	Trace128BitID                   bool                             `toml:"trace_128_bit_id"`
-	TracingMetricEnable             bool                             `toml:"tracing_metric_enable"`        // 开关，默认false。
+	TracingMetricEnable             bool                             `toml:"tracing_metric_enable"` // 开关，默认false。
+	TracingMetricInterval           datakit.Duration                 `toml:"tracing_metric_interval"`
 	ApmTelemetryRouteEnable         bool                             `toml:"apmtelemetry_route_enable"`    // 是否接收 api/apmtelemetry 的JVM 数据。
 	TracingMetricTagBlacklist       []string                         `toml:"tracing_metric_tag_blacklist"` // 指标黑名单。
 	TracingMetricTagWhitelist       []string                         `toml:"tracing_metric_tag_whitelist"` // 指标白名单。
@@ -421,8 +430,18 @@ func (ipt *Input) normalizeSamplingPriorityDropExcludes() {
 }
 
 func (ipt *Input) Run() {
-	ticker := time.NewTicker(time.Second * 60)
-	defer ticker.Stop()
+	collectInterval, reportInterval := ipt.metricIntervals()
+	collectTicker := time.NewTicker(collectInterval)
+	defer collectTicker.Stop()
+	var reportTicker *time.Ticker
+	var reportC <-chan time.Time
+	if reportInterval != collectInterval {
+		reportTicker = time.NewTicker(reportInterval)
+		reportC = reportTicker.C
+		defer reportTicker.Stop()
+	}
+
+	var pending []*point.Point
 	for {
 		select {
 		case <-datakit.Exit.Wait():
@@ -435,12 +454,33 @@ func (ipt *Input) Run() {
 			log.Info("ddtrace return")
 
 			return
-		case <-ticker.C:
+		case <-collectTicker.C:
 			if ipt.TracingMetricEnable || ipt.TracingMetricQPSEnable {
-				ipt.gatherMetrics()
+				if reportC == nil {
+					ipt.gatherMetrics()
+				} else {
+					pending = append(pending, ipt.collectMetricPoints(time.Now())...)
+				}
 			}
+		case <-reportC:
+			ipt.reportMetrics(pending, time.Now())
+			pending = nil
 		}
 	}
+}
+
+func (ipt *Input) metricIntervals() (time.Duration, time.Duration) {
+	collectInterval := ipt.TracingMetricInterval.Duration
+	if collectInterval < minTracingMetricInterval || collectInterval > defaultTracingMetricInterval {
+		log.Warnf("invalid tracing_metric_interval %s; using %s", collectInterval, defaultTracingMetricInterval)
+		collectInterval = defaultTracingMetricInterval
+	}
+
+	reportInterval := collectInterval
+	if reportInterval < minTracingMetricReportTime {
+		reportInterval = minTracingMetricReportTime
+	}
+	return collectInterval, reportInterval
 }
 
 func (ipt *Input) exit() {
@@ -484,12 +524,16 @@ func (ipt *Input) Terminate() {
 
 func (ipt *Input) gatherMetrics() {
 	startTime := time.Now()
+	ipt.reportMetrics(ipt.collectMetricPoints(startTime), startTime)
+}
+
+func (ipt *Input) collectMetricPoints(at time.Time) []*point.Point {
 	var pts []*point.Point
 	if ipt.TracingMetricEnable {
 		ipt.metricMu.Lock()
-		pts = itrace.GatherPointsAt(reg, ipt.Tags, startTime)
+		pts = itrace.GatherPointsAt(reg, ipt.Tags, at)
 		for _, rule := range ipt.metricRules {
-			pts = append(pts, itrace.GatherPointsAt(rule.registry, ipt.Tags, startTime)...)
+			pts = append(pts, itrace.GatherPointsAt(rule.registry, ipt.Tags, at)...)
 		}
 		reset()
 		for _, rule := range ipt.metricRules {
@@ -497,6 +541,10 @@ func (ipt *Input) gatherMetrics() {
 		}
 		ipt.metricMu.Unlock()
 	}
+	return pts
+}
+
+func (ipt *Input) reportMetrics(pts []*point.Point, startTime time.Time) {
 	if ipt.qpsAggregator != nil {
 		pts = append(pts, ipt.qpsAggregator.Drain(startTime)...)
 	}
@@ -538,6 +586,7 @@ func defaultInput() *Input {
 		spanBase:                  10,
 		ApmTelemetryRouteEnable:   true,
 		TracingMetricTagBlacklist: []string{"resource", "operation"},
+		TracingMetricInterval:     datakit.Duration{Duration: defaultTracingMetricInterval},
 		TracingMetricQPSTags:      defaultQPSTagNames(),
 		TracingMetricQPSMaxSeries: defaultQPSMaxSeries,
 		lambdaDeduper:             newLambdaSpanDeduper(1024),

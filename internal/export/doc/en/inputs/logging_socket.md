@@ -1,6 +1,7 @@
 ---
 title     : 'Socket Logging'
 summary   : 'Send Java, Go, and Python application logs to DataKit over a socket'
+tagsGroup: 'Observability Tools'
 tags:
   - 'LOG'
 __int_icon      : 'icon/socket'

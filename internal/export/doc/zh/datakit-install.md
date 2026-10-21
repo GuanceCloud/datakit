@@ -498,7 +498,7 @@ DK_APM_INSTRUMENTATION_ENABLED=docker \
 | `DK_PROXY_TYPE`                  | -                           | 代理类型。选项有：`datakit` 或 `nginx`，均为小写                                                                                 |
 | `DK_NGINX_IP`                    | -                           | 代理服务器 IP 地址（只需要填 IP 不需要填端口）。这个与上面的 "HTTP_PROXY" 和 "HTTPS_PROXY" 互斥，而且优先级最高，会覆盖以上两者  |
 | `DK_INSTALL_LOG`                 | -                           | 设置安装程序日志路径，默认为当前目录下的 *install.log*，如果设置为 `stdout` 则输出到命令行终端                                   |
-| `HTTPS_PROXY`                    | `IP:Port`                   | 通过 DataKit 代理安装                                                                                                            |
+| `HTTPS_PROXY`                    | `IP:Port`                   | 通过 DataKit 代理安装，请使用[完整的代理安装命令](datakit-offline-install.md#install-via-proxy)                                     |
 | `DK_INSTALL_RUM_SYMBOL_TOOLS`    | `on`                        | 是否安装 RUM source map 工具集，从 DataKit [1.9.2](changelog.md#cl-1.9.2) 开始支持                                               |
 | `DK_VERBOSE`                     | `on`                        | 打开安装过程中的 verbose 选项（仅 Linux/Mac 支持），将输出更多调试信息[:octicons-tag-24: Version-1.19.0](changelog.md#cl-1.19.0) |
 | `DK_CRYPTO_AES_KEY`              | `0123456789abcdfg`          | 使用加密后的密码解密秘钥，用于采集器中明文密码的保护 [:octicons-tag-24: Version-1.31.0](changelog.md#cl-1.31.0)                  |
@@ -584,3 +584,5 @@ DataKit 在运行过程中，暴露了很多[自身的指标](datakit-metrics.md
 ## 扩展阅读 {#more-reading}
 
 - [DataKit 使用入门](datakit-service-how-to.md)
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

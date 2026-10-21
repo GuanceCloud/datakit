@@ -1,8 +1,11 @@
 ---
 title     : '主机配置变更'
 summary   : '监控主机配置的变更，并上报变更事件数据'
+tagsGroup: '基础设施'
 tags:
-  - '主机'
+  - '操作系统'
+  - '基础设施'
+  - '变更事件'
 __int_icon: ''
 dashboard :
   - desc  : '暂无'

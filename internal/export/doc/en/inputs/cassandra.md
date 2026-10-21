@@ -1,8 +1,10 @@
 ---
 title   : 'Cassandra'
 summary : 'Collect Cassandra metrics'
-tags    :
+tagsGroup: 'Data Layer'
+tags:
   - 'DATABASE'
+  - 'METRICS'
 __int_icon : 'icon/cassandra'
 dashboard  :
   - desc   : 'Cassandra'
@@ -96,3 +98,5 @@ Restart DataKit to make configuration take effect.
 
 {{ end }}
 <!-- markdownlint-enable MD024 -->
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

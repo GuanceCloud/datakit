@@ -1,8 +1,11 @@
 ---
 title     : 'ElasticSearch'
 summary   : 'Collect ElasticSearch metrics'
+tagsGroup: 'Data Layer'
 tags:
   - 'DATABASE'
+  - 'METRICS'
+  - 'LOG'
 __int_icon      : 'icon/elasticsearch'
 dashboard :
   - desc  : 'ElasticSearch'

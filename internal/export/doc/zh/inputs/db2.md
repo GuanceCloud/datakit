@@ -1,8 +1,10 @@
 ---
 title     : 'DB2'
 summary   : '采集 IBM DB2 的指标数据'
+tagsGroup: '数据层'
 tags:
   - '数据库'
+  - '指标'
 __int_icon      : 'icon/db2'
 dashboard :
   - desc  : 'IBM Db2'

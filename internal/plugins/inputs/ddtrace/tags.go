@@ -9,6 +9,7 @@ package ddtrace
 // ddTags DDtrace.
 var ddTags = map[string]string{
 	"http.url":          "http_url",
+	"http.host":         "http_hostname",
 	"http.hostname":     "http_hostname",
 	"http.route":        "http_route",
 	"http.status_code":  "http_status_code",

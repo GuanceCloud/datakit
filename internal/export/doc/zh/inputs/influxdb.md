@@ -1,8 +1,11 @@
 ---
 title     : 'InfluxDB'
 summary   : '采集 InfluxDB 指标数据'
+tagsGroup: '数据层'
 tags:
   - '数据库'
+  - '指标'
+  - '日志'
 __int_icon      : 'icon/influxdb'
 dashboard :
   - desc  : 'InfluxDB'

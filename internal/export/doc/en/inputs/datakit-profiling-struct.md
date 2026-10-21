@@ -42,3 +42,5 @@ source_name,key1=value1,key2=value2 field1=value1,field2=value2 ts
 | Field                                        | `process_id`                                |                                           | process id                                              |
 | Field                                        | `format`                                    |                                           | profiling file format                                   |
 | Field                                        | `__file_size`                               | Byte                                      | profiling file total size                               |
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

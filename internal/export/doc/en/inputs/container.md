@@ -1,9 +1,13 @@
 ---
 title: 'Kubernetes'
 summary: 'Collect metrics, objects, and log data for Container and Kubernetes'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'KUBERNETES'
   - 'CONTAINER'
+  - 'KUBERNETES'
+  - 'INFRASTRUCTURE'
+  - 'METRICS'
+  - 'LOG'
 __int_icon:    'icon/kubernetes/'  
 dashboard:
   - desc: 'Kubernetes Cluster Overview'

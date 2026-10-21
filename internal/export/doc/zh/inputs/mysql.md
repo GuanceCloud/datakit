@@ -1,8 +1,11 @@
 ---
 title     : 'MySQL'
 summary   : '采集 MySQL 的指标数据'
+tagsGroup: '数据层'
 tags:
   - '数据库'
+  - '指标'
+  - '日志'
 __int_icon      : 'icon/mysql'
 dashboard :
   - desc  : 'MySQL'

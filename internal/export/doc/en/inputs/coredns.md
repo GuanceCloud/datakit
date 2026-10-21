@@ -1,8 +1,11 @@
 ---
 title     : 'CoreDNS'
 summary   : 'Collect CoreDNS metrics and logs'
+tagsGroup: 'Applications & Middleware'
 tags:
   - 'MIDDLEWARE'
+  - 'NETWORK'
+  - 'METRICS'
 __int_icon      : 'icon/coredns'
 dashboard :
   - desc  : 'CoreDNS'

@@ -1,8 +1,11 @@
 ---
 title     : 'Disk S.M.A.R.T'
 summary   : 'Collect disk metrics through smartctl'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'HOST'
+  - 'OPERATING SYSTEM'
+  - 'INFRASTRUCTURE'
+  - 'METRICS'
 __int_icon      : 'icon/smartctl'
 dashboard :
   - desc  : 'N/A'

@@ -1,10 +1,11 @@
 ---
 title: 'Configuring Container Log Collection via Kubernetes CRD'
 summary: 'Configure container log collection based on Kubernetes CRD'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'Logs'
-  - 'Container'
+  - 'CONTAINER'
   - 'KUBERNETES'
+  - 'LOG'
 __int_icon:    'icon/kubernetes/'
 ---
 

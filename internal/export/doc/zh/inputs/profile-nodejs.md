@@ -1,9 +1,10 @@
 ---
 title     : 'Profiling NodeJS'
 summary   : 'NodeJS Profiling 集成'
+tagsGroup: '可观测工具'
 tags:
-  - 'NODEJS'
-  - 'PROFILE'
+  - '语言'
+  - '性能分析'
 __int_icon: 'icon/profiling'
 ---
 

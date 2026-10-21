@@ -1,9 +1,9 @@
 ---
 title     : 'Prometheus Service Discovery'
 summary   : 'Collect metrics exposed by Prometheus Exporter'
+tagsGroup: 'Observability Tools'
 tags:
-  - 'PROMETHEUS'
-  - 'THIRD PARTY'
+  - 'METRICS'
 __int_icon      : 'icon/prometheus'
 dashboard :
   - desc  : 'N/A'

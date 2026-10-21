@@ -2,10 +2,10 @@
 title      : 'OpenTelemetry 扩展'
 summary    : '<<<custom_key.brand_name>>> 对 OpenTelemetry 做了额外扩展'
 __int_icon : 'icon/opentelemetry'
-tags       :
-  - 'OTEL'
+tagsGroup: '可观测工具'
+tags:
+  - '语言'
   - '链路追踪'
-  - 'APM'
 ---
 
 > *作者：宋龙奇*

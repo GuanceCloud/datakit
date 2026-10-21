@@ -1,9 +1,12 @@
 ---
 title     : 'Redis'
 summary   : 'Collect Redis metrics and logs'
+tagsGroup: 'Data Layer'
 tags:
   - 'CACHING'
   - 'MIDDLEWARE'
+  - 'METRICS'
+  - 'LOG'
 __int_icon      : 'icon/redis'
 dashboard :
   - desc  : 'Redis'

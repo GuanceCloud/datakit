@@ -1,10 +1,11 @@
 ---
 title: 'Kubernetes 日志'
 summary: '采集 Container 和 Kubernetes 日志数据'
+tagsGroup: '基础设施'
 tags:
-  - '日志'
   - '容器'
-  - 'KUBERNETES'
+  - 'Kubernetes'
+  - '日志'
 __int_icon:    'icon/kubernetes/'
 ---
 

@@ -641,3 +641,5 @@ graph TD
   debug_fail --> trouble_shooting;
   trouble_shooting --> iss;
 ```
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

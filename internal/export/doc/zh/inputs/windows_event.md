@@ -1,8 +1,12 @@
 ---
 title     : 'Windows 事件'
 summary   : '采集 Windows 中的事件日志'
+tagsGroup: '基础设施'
 tags:
-  - 'WINDOWS'
+  - '操作系统'
+  - 'Windows'
+  - '基础设施'
+  - '日志'
 __int_icon      : 'icon/windows'
 dashboard :
   - desc  : '暂无'

@@ -1,8 +1,9 @@
 ---
 title     : 'Profiling Ruby'
 summary   : 'Profile Ruby applications'
+tagsGroup: 'Observability Tools'
 tags:
-  - 'RUBY'
+  - 'LANGUAGE'
   - 'PROFILE'
 __int_icon: 'icon/profiling'
 ---
@@ -147,3 +148,5 @@ DataKit recognizes `language: ruby` in the SDK payload and forwards the original
 - **Native extension fails to load**: Confirm that CRuby and a supported Linux architecture are in use. For older gem versions, also confirm that `pkg-config` or `pkgconf` is installed, and inspect the gem installation output and `mkmf.log`.
 - **Request body is too large**: If the DataKit log reports that the request exceeds the limit, increase `body_size_limit_mb` as needed and restart DataKit.
 - **Sampling signal conflict**: The Ruby Profiler uses `SIGPROF`. If the application or another library also uses this signal, see [Troubleshooting the Ruby Profiler](https://docs.datadoghq.com/profiler/profiler_troubleshooting/ruby/){:target="_blank"}.
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

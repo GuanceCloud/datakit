@@ -1,9 +1,13 @@
 ---
 title     : 'KafkaMQ'
 summary   : 'Collect metrics and log data via Kafka'
+tagsGroup: 'Observability Tools'
 tags:
   - 'MESSAGE QUEUES'
+  - 'METRICS'
   - 'LOG'
+  - 'TRACING'
+  - 'USER EXPERIENCE'
 __int_icon      : 'icon/kafka'
 dashboard :
   - desc  : 'N/A'

@@ -1,8 +1,10 @@
 ---
 title     : 'Profiling Python'
 summary   : 'Profling Python applications'
+tagsGroup: 'Observability Tools'
 tags:
-  - 'PYTHON'
+  - 'LANGUAGE'
+  - 'METRICS'
   - 'PROFILE'
 __int_icon: 'icon/profiling'
 ---
@@ -171,3 +173,5 @@ py-spy-for-datakit datakit \
 ```
 
 After a minute or two, you can visualize your profiles on the [profile](https://console.<<<custom_key.brand_main_domain>>>/tracing/profile){:target="_blank"}.
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

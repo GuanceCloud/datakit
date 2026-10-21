@@ -1,8 +1,10 @@
 ---
 title     : 'TDengine'
 summary   : 'Collect TDengine metrics'
+tagsGroup: 'Data Layer'
 tags:
   - 'DATABASE'
+  - 'METRICS'
 __int_icon      : 'icon/tdengine'
 dashboard :
   - desc  : 'TDengine'

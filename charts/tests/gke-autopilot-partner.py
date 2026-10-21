@@ -150,6 +150,125 @@ def check_tolerations(chart, work):
             assert pod_spec.get("tolerations", []) == tolerations, (profile, name)
 
 
+def check_extra_volumes(chart, work):
+    extra = {
+        "extraVolumes": [
+            {"name": "internal-ca", "secret": {"secretName": "internal-ca", "defaultMode": 420}},
+            {"name": "extra-config", "configMap": {"name": "extra-config"}},
+        ],
+        "extraVolumeMounts": [
+            {"name": "internal-ca", "mountPath": "/etc/ssl/certs/internal-ca.crt",
+             "subPath": "internal-ca.crt", "readOnly": True},
+            {"name": "extra-config", "mountPath": "/etc/extra-config", "readOnly": True},
+        ],
+    }
+    values = work / "extra-volumes.yaml"
+    legacy = work / "existing-mounts.yaml"
+    legacy.write_text(yaml.safe_dump({
+        "iploc": {"enable": True},
+        "git_repos": {"enable": True, "git_key_path": "test-key"},
+        "dkconfig": [None, {}, {"name": "cpu.conf", "path": "/usr/local/datakit/conf.d/cpu.conf",
+                      "value": "[[inputs.cpu]]"}],
+    }))
+    for profile, kind, args in [
+        ("regular", "DaemonSet", []),
+        ("deployment", "Deployment", ["--set", "workload.kind=Deployment"]),
+        ("cloud", "Deployment", ["-f", chart / "values-gke-autopilot.yaml"]),
+        ("partner", "DaemonSet", ["-f", chart / PRESET]),
+    ]:
+        baseline = resource(render(chart, *args), kind)["spec"]["template"]["spec"]
+        for empty in ([], None):
+            values.write_text(yaml.safe_dump({key: empty for key in extra}))
+            actual = resource(render(chart, *args, "-f", values), kind)["spec"]["template"]["spec"]
+            assert actual == baseline, (profile, empty)
+        # Preserve all previously accepted ways of disabling dkconfig.
+        for empty in (None, [], {}, False, 0, ""):
+            values.write_text(yaml.safe_dump({"dkconfig": empty}))
+            actual = resource(render(chart, *args, "-f", values), kind)["spec"]["template"]["spec"]
+            assert actual == baseline, (profile, "dkconfig", empty)
+        if profile == "partner":
+            for key, entries in extra.items():
+                values.write_text(yaml.safe_dump({key: entries}))
+                helm("template", "datakit", chart, *args, "-f", values,
+                     error="GKE Autopilot Partner v2 does not support extraVolumes or extraVolumeMounts")
+            continue
+        # Extra mounts must coexist with the optional mounts and leave init containers unchanged.
+        args = [*args, "-f", legacy]
+        baseline = resource(render(chart, *args), kind)["spec"]["template"]["spec"]
+        for additions in ({"extraVolumes": extra["extraVolumes"]}, extra,
+                          {"extraVolumeMounts": [{"name": "cache", "mountPath": "/custom/cache"}]}):
+            values.write_text(yaml.safe_dump(additions))
+            docs = render(chart, *args, "-f", values)
+            actual = resource(docs, kind)["spec"]["template"]["spec"]
+            assert actual["volumes"] == baseline["volumes"] + additions.get("extraVolumes", [])
+            mounts = additions.get("extraVolumeMounts", [])
+            assert actual["containers"][0]["volumeMounts"] == \
+                baseline["containers"][0]["volumeMounts"] + mounts
+            assert not any(doc["kind"] == "Secret" for doc in docs)
+            actual["volumes"] = baseline["volumes"]
+            actual["containers"][0]["volumeMounts"] = baseline["containers"][0]["volumeMounts"]
+            assert actual == baseline, profile
+        helm("lint", chart, *args, "-f", values)
+
+
+def check_extra_volume_conflicts(chart, work):
+    values = work / "volume-conflicts.yaml"
+    optional = {
+        "iploc": {"enable": True},
+        "git_repos": {"enable": True, "git_key_path": "test-key"},
+        "dkconfig": [{"name": "cpu.conf", "path": "/custom/cpu.conf", "value": "[[inputs.cpu]]"}],
+    }
+    for kind, args in [
+        ("DaemonSet", []),
+        ("Deployment", ["--set", "workload.kind=Deployment"]),
+        ("Deployment", ["-f", chart / "values-gke-autopilot.yaml"]),
+    ]:
+        for settings in ({}, optional):
+            values.write_text(yaml.safe_dump(settings))
+            pod = resource(render(chart, *args, "-f", values), kind)["spec"]["template"]["spec"]
+            for option, key, entries in [
+                ("extraVolumes", "name", pod["volumes"]),
+                ("extraVolumeMounts", "mountPath", pod["containers"][0]["volumeMounts"]),
+            ]:
+                for entry in entries:
+                    values.write_text(yaml.safe_dump({**settings, option: [entry]}))
+                    helm("template", "datakit", chart, *args, "-f", values,
+                         error=f'{option}[0].{key} "{entry[key]}" conflicts with an existing entry')
+                # An otherwise valid entry must also be rejected when repeated in the extra list.
+                entry = ({"name": "custom", "emptyDir": {}} if option == "extraVolumes" else
+                         {"name": "cache", "mountPath": "/custom/cache"})
+                values.write_text(yaml.safe_dump({**settings, option: [entry, entry]}))
+                helm("template", "datakit", chart, *args, "-f", values,
+                     error=f'{option}[1].{key} "{entry[key]}" conflicts with an existing entry')
+
+        # Disabled optional volumes do not reserve names or paths. A single volume may
+        # be mounted at several paths, and nested mount paths are valid Kubernetes input.
+        additions = {
+            "extraVolumes": [{"name": name, "emptyDir": {}}
+                             for name in ("datakit-ipdb", "id-rsa", "datakit-conf")],
+            "extraVolumeMounts": [
+                {"name": "datakit-ipdb", "mountPath": "/usr/local/datakit/data/ipdb/iploc/"},
+                {"name": "id-rsa", "mountPath": "/usr/local/datakit/id_rsa"},
+                {"name": "datakit-conf", "mountPath": "/custom/cpu.conf"},
+                {"name": "cache", "mountPath": "/custom/cache"},
+                {"name": "cache", "mountPath": "/custom/cache/nested"},
+                {"name": "cache", "mountPath": "/host-cache"},
+            ],
+            "datakit": {"cache": {"mountPath": "/host-cache"}},
+        }
+        values.write_text(yaml.safe_dump(additions))
+        pod = resource(render(chart, *args, "-f", values), kind)["spec"]["template"]["spec"]
+        assert pod["volumes"][-3:] == additions["extraVolumes"]
+        assert pod["containers"][0]["volumeMounts"][-6:] == additions["extraVolumeMounts"]
+        helm("lint", chart, *args, "-f", values)
+    # Cloud API mode does not render the host mounts from the regular mode.
+    values.write_text(yaml.safe_dump({
+        "extraVolumes": [{"name": "rootfs", "emptyDir": {}}],
+        "extraVolumeMounts": [{"name": "rootfs", "mountPath": "/rootfs"}],
+    }))
+    render(chart, "-f", chart / "values-gke-autopilot.yaml", "-f", values)
+
+
 def check_external_dataway_secret(chart):
     for kind, args in [
         ("DaemonSet", []),
@@ -247,6 +366,8 @@ def main():
         helm("lint", chart)
         helm("lint", chart, *preset)
         check_tolerations(chart, work)
+        check_extra_volumes(chart, work)
+        check_extra_volume_conflicts(chart, work)
         check_external_dataway_secret(chart)
         check_dataway_secret_compatibility(chart)
         check_dataway_secret_validation(chart, work)
@@ -320,7 +441,7 @@ def main():
         assert workload["spec"]["template"]["spec"]["containers"][0]["image"] == \
             "pubrepo.truewatch.com/truewatch/datakit:2.14.0"
     print(f"PASS: chart lint, regular/Cloud API modes, Partner V2, CI_VERSION={version}, "
-          "tolerations (15 cases), next release image, ENV references, Secret rollout, "
+          "tolerations (15 cases), extra volumes and mounts (including conflicts), next release image, ENV references, Secret rollout, "
           "external/managed/literal DataWay modes, invalid settings, package and YAML, Chart-only release")
 
 

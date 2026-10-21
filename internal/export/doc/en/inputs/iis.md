@@ -1,10 +1,12 @@
 ---
 title     : 'IIS'
 summary   : 'Collect IIS metrics'
+tagsGroup: 'Applications & Middleware'
 tags:
   - 'WINDOWS'
-  - 'IIS'
-  - 'WEB SERVER'
+  - 'WEB'
+  - 'METRICS'
+  - 'LOG'
 __int_icon      : 'icon/windows'
 dashboard :
   - desc  : 'IIS'

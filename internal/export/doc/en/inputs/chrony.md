@@ -1,6 +1,11 @@
 ---
 title     : 'Chrony'
 summary   : 'Collect metrics related to Chrony server'
+tagsGroup: 'Infrastructure'
+tags:
+  - 'OPERATING SYSTEM'
+  - 'INFRASTRUCTURE'
+  - 'METRICS'
 __int_icon: 'icon/chrony'
 dashboard :
   - desc  : 'N/A'

@@ -2,8 +2,10 @@
 title      : 'ClickHouse'
 summary    : 'Collect metrics of ClickHouse'
 __int_icon : 'icon/clickhouse'
+tagsGroup: 'Data Layer'
 tags:
   - 'DATABASE'
+  - 'METRICS'
 dashboard :
   - desc  : 'ClickHouse'
     path  : 'dashboard/en/clickhouse'

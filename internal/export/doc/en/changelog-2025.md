@@ -836,3 +836,5 @@ This release is an iterative release. The main updates are as follows:
 - Added a configuration entry for trimming metric names for Prometheus metrics collected by KubernetesPrometheus (#2533)
 - DDTrace/OpenTelemetry collectors now support actively extracting the `pod_namespace` tag (#2534)
 - Enhanced the log collection scan mechanism by mandating a 1-minute scan interval to prevent log file missing in extreme scenarios (#2536).
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

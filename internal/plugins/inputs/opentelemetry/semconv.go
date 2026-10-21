@@ -75,6 +75,8 @@ var (
 		"network.local.port":       "network_local_port",
 
 		// HTTP
+		"http.host":                 "http_hostname",
+		"http.hostname":             "http_hostname",
 		"http.request.method":       "http_method", // V2 版本重大变更。
 		"http.method":               "http_method",
 		"error.type":                "error_type",

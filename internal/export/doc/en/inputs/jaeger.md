@@ -1,9 +1,8 @@
 ---
 title     : 'Jaeger'
 summary   : 'Receive Jaeger APM Data'
+tagsGroup: 'Observability Tools'
 tags:
-  - 'JAEGER'
-  - 'APM'
   - 'TRACING'
 __int_icon      : 'icon/jaeger'
 dashboard :

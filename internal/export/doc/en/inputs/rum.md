@@ -1,8 +1,10 @@
 ---
 title     : 'RUM'
 summary   : 'Collect user behavior data'
+tagsGroup: 'Applications & Middleware'
 tags:
-  - 'RUM'
+  - 'WEB'
+  - 'USER EXPERIENCE'
 __int_icon      : 'icon/rum'
 dashboard :
   - desc  : 'N/A'

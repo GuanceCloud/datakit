@@ -237,3 +237,5 @@ If you are changing handler span correlation:
 - `test/input_ddtrace_test.go`
 - `internal/plugins/inputs/ddtrace/input.go`
 - `internal/plugins/inputs/ddtrace/ddtrace_http.go`
+
+![Notice](../../../../docs/assets/announcement.svg) DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. Guance supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

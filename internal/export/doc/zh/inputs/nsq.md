@@ -1,9 +1,11 @@
 ---
 title     : 'NSQ'
 summary   : '采集 NSQ 的指标数据'
+tagsGroup: '数据层'
 tags:
   - '消息队列'
   - '中间件'
+  - '指标'
 __int_icon      : 'icon/nsq'
 dashboard :
   - desc  : 'NSQ'

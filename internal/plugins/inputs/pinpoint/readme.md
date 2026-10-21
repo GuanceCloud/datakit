@@ -98,3 +98,5 @@ spanEvent:{sequence:12 depth:3 startElapsed:27 endElapsed:1 serviceType:5011 api
 
 ## 总结
 综上所述，dataKit 在接收并处理 PinPoint 发来的数据具有关联性，与ddtrace 和 OTEL 有这很大的区别。所以 在实际的测试环境和生产环境中，应当***有且只有一台dk***来处理PinPoint，才能使链路完美的串联起来。
+
+![声明](../../../../docs/assets/announcement.svg) DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。观测云支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

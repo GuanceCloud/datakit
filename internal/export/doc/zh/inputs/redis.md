@@ -1,9 +1,12 @@
 ---
 title     : 'Redis'
 summary   : 'Redis 指标和日志采集'
+tagsGroup: '数据层'
 tags:
   - '缓存'
   - '中间件'
+  - '指标'
+  - '日志'
 __int_icon      : 'icon/redis'
 dashboard :
   - desc  : 'Redis'

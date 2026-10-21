@@ -1,9 +1,12 @@
 ---
 title     : 'Kafka'
 summary   : '采集 Kafka 的指标数据'
+tagsGroup: '数据层'
 tags:
-  - '中间件'
   - '消息队列'
+  - '中间件'
+  - '指标'
+  - '日志'
 __int_icon      : 'icon/kafka'
 dashboard :
   - desc  : 'Kafka'

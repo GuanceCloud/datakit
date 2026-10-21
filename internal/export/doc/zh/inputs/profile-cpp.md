@@ -1,9 +1,10 @@
 ---
 title     : 'Profiling C++'
 summary   : 'C++ Profiling 集成'
+tagsGroup: '可观测工具'
 tags:
-  - 'C/C++'
-  - 'PROFILE'
+  - '语言'
+  - '性能分析'
 __int_icon: 'icon/profiling'
 ---
 

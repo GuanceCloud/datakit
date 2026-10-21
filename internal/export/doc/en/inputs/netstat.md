@@ -1,9 +1,12 @@
 ---
 title     : 'NetStat'
 summary   : 'Collect NIC traffic metrics data'
+tagsGroup: 'Infrastructure'
 tags:
+  - 'OPERATING SYSTEM'
   - 'NETWORK'
-  - 'HOST'
+  - 'INFRASTRUCTURE'
+  - 'METRICS'
 __int_icon      : 'icon/netstat'
 dashboard :
   - desc  : 'NetStat'

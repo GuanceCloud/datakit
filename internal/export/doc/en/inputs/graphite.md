@@ -1,8 +1,9 @@
 ---
 title     : 'Graphite Exporter'
 summary   : 'Collect Graphite Exporter exposed by Graphite Exporter'
+tagsGroup: 'Observability Tools'
 tags:
-  - 'THIRD PARTY'
+  - 'METRICS'
 __int_icon      : 'icon/graphite'
 dashboard :
   - desc  : 'N/A'

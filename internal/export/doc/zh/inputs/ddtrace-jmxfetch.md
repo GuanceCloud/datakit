@@ -1,10 +1,10 @@
 ---
 title     : 'DDTrace JMX'
 summary   : '通过 DDTrace Java Agent 采集 JVM JMX 指标'
-tags      :
-  - 'DDTRACE'
-  - 'JAVA'
-  - 'JMX'
+tagsGroup: '可观测工具'
+tags:
+  - '语言'
+  - '指标'
 __int_icon: 'icon/ddtrace'
 ---
 
@@ -127,3 +127,5 @@ java -javaagent:/opt/dd-java-agent.jar \
 | `dd.jmxfetch.statsd.port` | `DD_JMXFETCH_STATSD_PORT` | DataKit StatsD 端口，通常为 `8125`。 |
 
 完整参数与内置集成以 [Datadog Java 配置文档](https://docs.datadoghq.com/tracing/trace_collection/library_config/java/){:target="_blank"} 和所用 Agent 版本为准。
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

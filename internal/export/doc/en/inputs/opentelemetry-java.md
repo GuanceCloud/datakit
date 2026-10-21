@@ -1,10 +1,9 @@
 ---
 title     : 'OpenTelemetry Java'
 summary   : 'Tracing Java applications with OpenTelemetry'
-tags      :
-  - 'JAVA'
-  - 'OTEL'
-  - 'APM'
+tagsGroup: 'Observability Tools'
+tags:
+  - 'LANGUAGE'
   - 'TRACING'
 __int_icon: 'icon/opentelemetry'
 ---

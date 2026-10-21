@@ -1,8 +1,11 @@
 ---
 title     : 'Consul'
 summary   : 'Collect metrics of Consul'
+tagsGroup: 'Applications & Middleware'
 tags:
   - 'MIDDLEWARE'
+  - 'METRICS'
+  - 'LOG'
 __int_icon      : 'icon/consul'
 dashboard :
   - desc  : 'Consul'

@@ -1,9 +1,11 @@
 ---
 title     : 'Memcached'
 summary   : '采集 Memcached 的指标数据'
+tagsGroup: '数据层'
 tags:
   - '缓存'
   - '中间件'
+  - '指标'
 __int_icon      : 'icon/memcached'
 dashboard :
   - desc  : 'Memcached'

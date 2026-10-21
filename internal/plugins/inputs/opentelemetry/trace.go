@@ -41,6 +41,9 @@ func (ipt *Input) parseResourceSpans(resspans []*trace.ResourceSpans, remoteIP s
 		DecorateKVs:    ipt.decorateTraceKVs,
 		MessageEncoder: ipt.traceMessageEncoder,
 	}
+	if ipt.CustomerTagsAll {
+		opts.SelectSpanAttrs = ipt.selectSpanAttrs
+	}
 	if ipt.CleanMessage {
 		opts.CleanSpan = ipt.cleanTraceSpanForMessage
 	}

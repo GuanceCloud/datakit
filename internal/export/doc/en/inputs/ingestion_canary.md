@@ -1,10 +1,12 @@
 ---
 title     : 'Ingestion Canary'
 summary   : 'Detect data ingestion availability and latency by automatically generating and querying probe data'
+tagsGroup: 'Observability Tools'
 tags:
   - 'AVAILABILITY'
-  - 'LATENCY'
-  - 'MONITORING'
+  - 'METRICS'
+  - 'LOG'
+  - 'TRACING'
 __int_icon      : 'icon/ingestion_canary'
 dashboard :
   - desc  : 'N/A'

@@ -1,8 +1,11 @@
 ---
 title: 'DataKit 自身指标采集'
 summary: '采集 DataKit 自身运行指标'
+tagsGroup: '基础设施'
 tags:
-  - '主机'
+  - '操作系统'
+  - '指标'
+  - '性能分析'
 __int_icon: 'icon/dk'
 dashboard:
   - desc: 'DataKit 内置视图'

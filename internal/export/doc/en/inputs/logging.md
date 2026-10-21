@@ -1,6 +1,7 @@
 ---
 title     : 'Log Collector'
 summary   : 'Collect log data on the host'
+tagsGroup: 'Observability Tools'
 tags:
   - 'LOG'
 __int_icon      : 'icon/logging'

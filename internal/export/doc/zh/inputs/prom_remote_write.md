@@ -1,9 +1,9 @@
 ---
 title     : 'Prometheus Remote Write'
 summary   : '通过 Prometheus Remote Write 汇集指标数据'
+tagsGroup: '可观测工具'
 tags:
-  - '外部数据接入'
-  - 'PROMETHEUS'
+  - '指标'
 __int_icon: 'icon/prometheus'
 dashboard :
   - desc  : '暂无'

@@ -1929,3 +1929,4 @@ This release is an iterative release with the following updates:
 
 - Removed unnecessary `datakit install --datakit-ebpf` (#1400) due to built-in eBPF input.
 
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

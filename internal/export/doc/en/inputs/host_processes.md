@@ -1,8 +1,11 @@
 ---
 title     : 'Process'
 summary   : 'Collect host process metrics'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'HOST'
+  - 'OPERATING SYSTEM'
+  - 'INFRASTRUCTURE'
+  - 'METRICS'
 __int_icon      : 'icon/process'
 dashboard :
   - desc  : 'process'

@@ -1,8 +1,12 @@
 ---
 title     : 'Health Check'
 summary   : 'Regularly check the host process and network health status'
+tagsGroup: 'Observability Tools'
 tags:
-  - 'HOST'
+  - 'OPERATING SYSTEM'
+  - 'AVAILABILITY'
+  - 'INFRASTRUCTURE'
+  - 'METRICS'
 __int_icon      : 'icon/healthcheck'
 dashboard :
   - desc  : 'N/A'

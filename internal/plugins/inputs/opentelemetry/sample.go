@@ -9,13 +9,14 @@ const (
 	inputName    = "opentelemetry"
 	sampleConfig = `
 [[inputs.opentelemetry]]
-  ## customer_tags will work as a whitelist to prevent tags send to data center.
-  ## All . will replace to _ ,like this :
-  ## "project.name" to send to center is "project_name"
+  ## When customer_tags_all is false, customer_tags selects extra trace attributes.
+  ## Dots in extracted keys are replaced with underscores:
+  ## "project.name" becomes "project_name".
   # customer_tags = ["sink_project", "custom.otel.tag", "reg:key_*"]
 
-  ## If set to true, all Attributes will be extracted and message.Attributes will be empty.
-  # customer_tags_all = false
+  ## Extract attributes by default, up to 500 distinct keys per span.
+  ## Extra attributes remain in message. Set to false to use only public/customer_tags.
+  # customer_tags_all = true
 
   ## Keep rare tracing resources list switch.
   ## If some resources are rare enough(not presend in 1 hour), those resource will always send

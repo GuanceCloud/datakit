@@ -1,9 +1,12 @@
 ---
 title     : 'Apache'
 summary   : 'Apache collector can collect the number of requests, connections, etc. from the Apache service'
+tagsGroup: 'Applications & Middleware'
 tags:
+  - 'WEB'
   - 'MIDDLEWARE'
-  - 'WEB SERVER'
+  - 'METRICS'
+  - 'LOG'
 __int_icon      : 'icon/apache'
 dashboard :
   - desc  : 'Apache'

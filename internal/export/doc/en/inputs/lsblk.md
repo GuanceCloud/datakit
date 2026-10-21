@@ -1,8 +1,11 @@
 ---
 title     : 'Lsblk'
 summary   : 'Collect metrics of block device'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'HOST'
+  - 'OPERATING SYSTEM'
+  - 'INFRASTRUCTURE'
+  - 'METRICS'
 __int_icon      : 'icon/disk'
 dashboard :
   - desc  : 'Lsblk'

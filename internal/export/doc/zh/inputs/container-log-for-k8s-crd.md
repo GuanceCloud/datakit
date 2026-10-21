@@ -1,10 +1,11 @@
 ---
 title: 'Kubernetes CRD 方式配置容器日志采集'
 summary: '基于 Kubernetes CRD 方式配置容器日志采集'
+tagsGroup: '基础设施'
 tags:
-  - '日志'
   - '容器'
-  - 'KUBERNETES'
+  - 'Kubernetes'
+  - '日志'
 __int_icon:    'icon/kubernetes/'
 ---
 

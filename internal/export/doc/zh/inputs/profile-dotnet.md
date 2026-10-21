@@ -1,9 +1,10 @@
 ---
 title     : 'Profiling .Net'
 summary   : '.Net Profiling 集成'
+tagsGroup: '可观测工具'
 tags:
-  - '.Net'
-  - 'PROFILE'
+  - '语言'
+  - '性能分析'
 __int_icon: 'icon/profiling'
 ---
 
@@ -159,3 +160,5 @@ net start w3svc
 ```
 
 稍等几分钟后便可以在 [<<<custom_key.brand_name>>>控制台](https://console.<<<custom_key.brand_main_domain>>>/tracing/profile){:target="_blank"} 查看相关数据。
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

@@ -1,8 +1,11 @@
 ---
 title     : 'Swap'
 summary   : 'Collect metrics of host swap'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'HOST'
+  - 'OPERATING SYSTEM'
+  - 'INFRASTRUCTURE'
+  - 'METRICS'
 __int_icon      : 'icon/swap'
 dashboard :
   - desc  : 'Swap'

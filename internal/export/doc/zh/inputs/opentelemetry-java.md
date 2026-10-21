@@ -1,11 +1,10 @@
 ---
 title     : 'OpenTelemetry Java'
 summary   : 'OpenTelemetry Java 集成'
-tags      :
-  - 'JAVA'
-  - 'OTEL'
+tagsGroup: '可观测工具'
+tags:
+  - '语言'
   - '链路追踪'
-  - 'APM'
 __int_icon: 'icon/opentelemetry'
 ---
 

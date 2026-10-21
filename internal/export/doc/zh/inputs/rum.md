@@ -1,8 +1,10 @@
 ---
 title     : 'RUM'
 summary   : '采集用户行为数据'
+tagsGroup: '应用与中间件'
 tags:
-  - 'RUM'
+  - 'Web'
+  - '用户体验'
 __int_icon      : 'icon/rum'
 dashboard :
   - desc  : '暂无'

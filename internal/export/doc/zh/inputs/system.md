@@ -1,8 +1,11 @@
 ---
 title     : 'System'
 summary   : '采集主机系统相关的指标数据'
+tagsGroup: '基础设施'
 tags:
-  - '主机'
+  - '操作系统'
+  - '基础设施'
+  - '指标'
 __int_icon      : 'icon/system'
 dashboard :
   - desc  : 'System'

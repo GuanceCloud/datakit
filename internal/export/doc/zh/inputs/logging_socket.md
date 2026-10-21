@@ -1,6 +1,7 @@
 ---
 title     : 'Socket Logging'
 summary   : '通过 Socket 将 Java、Go、Python 应用日志发送到 DataKit'
+tagsGroup: '可观测工具'
 tags:
   - '日志'
 __int_icon      : 'icon/socket'

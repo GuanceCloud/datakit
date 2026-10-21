@@ -247,6 +247,36 @@ func (m *tcpMeasurement) Info() *inputs.MeasurementInfo {
 			"proto":     &inputs.TagInfo{Desc: "The protocol of the task"},
 		}),
 		Fields: withTaskIDField(map[string]interface{}{
+			"connection_status": &inputs.FieldInfo{
+				DataType: inputs.String,
+				Type:     inputs.String,
+				Unit:     inputs.NoUnit,
+				Desc:     "The actual connection outcome: established, refused, timeout; empty when no valid connection outcome is available",
+			},
+			"effective_timeout": &inputs.FieldInfo{
+				DataType: inputs.Int,
+				Type:     inputs.Gauge,
+				Unit:     inputs.DurationUS,
+				Desc:     "The configured timeout in effect for this run; connection assertions share this budget with DNS",
+			},
+			"connection_error": &inputs.FieldInfo{
+				DataType: inputs.String,
+				Type:     inputs.String,
+				Unit:     inputs.NoUnit,
+				Desc:     "The connection error, including expected refusal or timeout",
+			},
+			"message_error": &inputs.FieldInfo{
+				DataType: inputs.String,
+				Type:     inputs.String,
+				Unit:     inputs.NoUnit,
+				Desc:     "The error sending or receiving a message after connection establishment",
+			},
+			"traceroute_error": &inputs.FieldInfo{
+				DataType: inputs.String,
+				Type:     inputs.String,
+				Unit:     inputs.NoUnit,
+				Desc:     "The traceroute execution error",
+			},
 			"message": &inputs.FieldInfo{
 				DataType: inputs.String,
 				Type:     inputs.String,

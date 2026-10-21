@@ -173,6 +173,26 @@ extraEnvs:
 
 If `extraEnvs` already exists, append entries to that list. Use the dedicated DataWay settings described above. For other variables, see [Container Environment Variables](datakit-daemonset-deploy.md#using-k8-env) and the relevant collector documentation.
 
+### Mount Extra Files {#helm-extra-volumes}
+
+`extraVolumes` defines additional Pod volumes, and `extraVolumeMounts` mounts them in the DataKit container. Both default to empty lists and preserve existing mounts. Volume names and mount paths must not duplicate existing entries. GKE Autopilot Partner mode does not support these options.
+
+For example, store your internal CA certificate in PEM format in a `datakit-internal-ca` Secret in the same namespace, under the key `internal-ca.crt`, then configure:
+
+```yaml
+extraVolumes:
+  - name: datakit-internal-ca
+    secret:
+      secretName: datakit-internal-ca
+extraVolumeMounts:
+  - name: datakit-internal-ca
+    mountPath: /etc/ssl/certs/internal-ca.crt
+    subPath: internal-ca.crt
+    readOnly: true
+```
+
+The user manages the Secret; the Chart only references it. Use an HTTPS DataWay URL and keep certificate verification enabled: set `tls_insecure=false` and leave `ENV_DATAWAY_TLS_INSECURE` unset (even the string `false` skips verification). The DataWay server certificate must match the URL hostname, be within its validity period, and include the complete certificate chain. After updating a Secret mounted with `subPath`, recreate Pods through a rolling restart.
+
 ### Mount Collector Configuration {#helm-config}
 
 Use `dkconfig` to mount collector configuration files. `path` is the file path inside the container, under */usr/local/datakit/conf.d/*; `name` is the file name; `value` contains its configuration.
@@ -259,6 +279,8 @@ The table lists common parameters for the standard DataKit Chart. For the comple
 | `workload.replicas`              | `1`                             | Number of Deployment replicas                                  |
 | `image.tag`                      | Empty; uses Chart `appVersion`  | DataKit image version                                          |
 | `extraEnvs`                      | No extra environment variables  | Additional environment variable list                           |
+| `extraVolumes`                   | `[]`                            | Additional Pod volumes                                         |
+| `extraVolumeMounts`              | `[]`                            | Additional DataKit container mounts                            |
 | `dkconfig`                       | `[]`                            | Collector configuration and Pipeline files                     |
 | `resources`                      | See selected version's defaults | Container CPU and memory requests and limits                   |
 | `iploc.enable`                   | `false`                         | Install the IP location database                               |

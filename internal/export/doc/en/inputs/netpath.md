@@ -1,8 +1,11 @@
 ---
 title     : 'Network Path'
 summary   : 'Collect network paths and end-to-end quality for TCP, UDP, and ICMP targets'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'Network'
+  - 'NETWORK'
+  - 'SYNTHETIC MONITORING'
+  - 'NETWORK DATA'
 __int_icon      : 'icon/net'
 dashboard :
   - desc  : 'N/A'

@@ -1,8 +1,11 @@
 ---
 title     : 'Oracle'
 summary   : 'Collect Oracle Metric'
+tagsGroup: 'Data Layer'
 tags:
   - 'DATABASE'
+  - 'METRICS'
+  - 'LOG'
 __int_icon      : 'icon/oracle'
 dashboard :
   - desc  : 'Oracle'

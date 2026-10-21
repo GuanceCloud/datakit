@@ -1,9 +1,13 @@
 ---
 title     : 'eBPF'
 summary   : 'Collect Linux network data through eBPF'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'EBPF'
   - 'NETWORK'
+  - 'METRICS'
+  - 'LOG'
+  - 'TRACING'
+  - 'NETWORK DATA'
 __int_icon      : 'icon/ebpf'
 dashboard :
   - desc  : 'N/A'
@@ -733,3 +737,5 @@ Use the following order for diagnosis:
    This usually indicates kernel-side BPF map pressure and may correlate with event drops
 
 <!-- markdownlint-enable MD007 -->
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

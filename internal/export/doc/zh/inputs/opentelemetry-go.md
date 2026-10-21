@@ -1,10 +1,9 @@
 ---
 title     : 'OpenTelemetry Golang'
 summary   : 'OpenTelemetry Golang 集成'
-tags      :
-  - 'GOLANG'
-  - 'OTEL'
-  - 'APM'
+tagsGroup: '可观测工具'
+tags:
+  - '语言'
   - '链路追踪'
 __int_icon: 'icon/opentelemetry'
 ---

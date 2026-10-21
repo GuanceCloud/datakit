@@ -1,6 +1,7 @@
 ---
 title     : 'SCheck'
 summary   : '接收 SCheck 采集的数据'
+tagsGroup: '基础设施'
 tags:
   - '安全'
 __int_icon: 'icon/scheck'

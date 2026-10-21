@@ -1,6 +1,10 @@
 ---
 title     : 'Cloudprober'
 summary   : 'Collect Cloudprober data'
+tagsGroup: 'Observability Tools'
+tags:
+  - 'SYNTHETIC MONITORING'
+  - 'METRICS'
 __int_icon      : 'icon/cloudprober'
 dashboard :
   - desc  : 'N/A'

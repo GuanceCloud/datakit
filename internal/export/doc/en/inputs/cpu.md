@@ -1,8 +1,11 @@
 ---
 title     : 'CPU'
 summary   : 'Collect metric of cpu'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'HOST'
+  - 'OPERATING SYSTEM'
+  - 'INFRASTRUCTURE'
+  - 'METRICS'
 __int_icon      : 'icon/cpu'
 dashboard :
   - desc  : 'CPU'

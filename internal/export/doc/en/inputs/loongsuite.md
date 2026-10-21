@@ -1,10 +1,10 @@
 ---
 title     : 'LoongSuite'
 summary   : 'Receive LoongSuite trace data through OpenTelemetry'
-tags      :
-  - 'GOLANG'
-  - 'OTEL'
-  - 'Distributed Tracing'
+tagsGroup: 'Observability Tools'
+tags:
+  - 'LANGUAGE'
+  - 'TRACING'
 __int_icon: 'icon/opentelemetry'
 ---
 

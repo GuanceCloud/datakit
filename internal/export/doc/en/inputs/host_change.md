@@ -1,8 +1,11 @@
 ---
 title     : 'HostChange'
 summary   : 'Monitor host configuration changes and report event data'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'HOST'
+  - 'OPERATING SYSTEM'
+  - 'INFRASTRUCTURE'
+  - 'CHANGE EVENTS'
 __int_icon: ''
 dashboard :
   - desc  : 'None'

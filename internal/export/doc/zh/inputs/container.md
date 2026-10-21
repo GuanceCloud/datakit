@@ -2,9 +2,13 @@
 title: 'Kubernetes'
 summary: '采集 Container 和 Kubernetes 的指标、对象和日志数据'
 __int_icon:    'icon/kubernetes/'  
+tagsGroup: '基础设施'
 tags:
-  - 'KUBERNETES'
   - '容器'
+  - 'Kubernetes'
+  - '基础设施'
+  - '指标'
+  - '日志'
 dashboard:
   - desc: 'Kubernetes Cluster Overview 监控视图'
     path: 'dashboard/zh/kubernetes'

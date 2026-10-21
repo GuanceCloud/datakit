@@ -1,7 +1,9 @@
 ---
 title     : 'ConfigWatcher'
 summary   : 'Monitor changes in the content of files or directories and report event data'
+tagsGroup: 'Observability Tools'
 tags:
+  - 'CHANGE EVENTS'
 __int_icon      : ''
 dashboard :
   - desc  : 'N/A'

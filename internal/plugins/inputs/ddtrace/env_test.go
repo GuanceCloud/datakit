@@ -106,6 +106,7 @@ func TestReadEnv(t *testing.T) {
 func TestQPSEnvDocNames(t *testing.T) {
 	ipt := &Input{}
 	want := map[string]string{
+		"TracingMetricInterval":           "ENV_INPUT_DDTRACE_TRACING_METRIC_INTERVAL",
 		"TracingMetricLatencyBuckets":     "ENV_INPUT_DDTRACE_TRACING_METRIC_LATENCY_BUCKETS",
 		"TracingMetricLatencyBucketRules": "ENV_INPUT_DDTRACE_TRACING_METRIC_LATENCY_BUCKET_RULES",
 		"TracingMetricLatencySpanKinds":   "ENV_INPUT_DDTRACE_TRACING_METRIC_LATENCY_SPAN_KINDS",

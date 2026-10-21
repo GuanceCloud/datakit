@@ -2,9 +2,9 @@
 title     : 'Pyroscope'
 summary   : 'Grafana Pyroscope 应用程序性能采集器'
 __int_icon: 'icon/profiling'
+tagsGroup: '可观测工具'
 tags:
-  - 'PYROSCOPE'
-  - 'PROFILE'
+  - '性能分析'
 dashboard :
   - desc  : '暂无'
     path  : '-'

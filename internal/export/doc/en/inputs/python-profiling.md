@@ -143,3 +143,5 @@ py-spy-for-datakit datakit \
 ```
 
 If there is no error, wait a minute or two to view the specific performance index data on the <<<custom_key.brand_name>>> platform [Application Performance Monitoring -> Profile](https://console.<<<custom_key.brand_main_domain>>>/tracing/profile){:target="_blank"} page.
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

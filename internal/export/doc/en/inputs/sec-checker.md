@@ -1,6 +1,7 @@
 ---
 title     : 'SCheck'
 summary   : 'Collect Securiry data from SCheck'
+tagsGroup: 'Infrastructure'
 tags:
   - 'SECURITY'
 __int_icon: 'icon/scheck'

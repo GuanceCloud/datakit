@@ -1,9 +1,10 @@
 ---
 title     : 'Prometheus CRD'
 summary   : '支持 Prometheus-Operator CRD 并采集对应指标'
-tags      :
-  - 'PROMETHEUS'
-  - 'KUBERNETES'
+tagsGroup: '基础设施'
+tags:
+  - 'Kubernetes'
+  - '指标'
 __int_icon: 'icon/kubernetes'
 ---
 

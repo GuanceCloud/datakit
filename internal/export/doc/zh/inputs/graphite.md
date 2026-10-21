@@ -1,8 +1,9 @@
 ---
 title     : 'Graphite'
 summary   : '采集 Graphite Exporter 暴露的指标数据'
+tagsGroup: '可观测工具'
 tags:
-  - '外部数据接入'
+  - '指标'
 __int_icon      : 'icon/graphite'
 dashboard :
   - desc  : '暂无'

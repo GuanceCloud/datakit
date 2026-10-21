@@ -1,11 +1,12 @@
 ---
 title     : 'DDTrace Golang'
 summary   : 'Tracing Golang application with DDTrace'
-tags      :
-  - 'DDTRACE'
-  - 'GOLANG'
-  - 'APM'
+tagsGroup: 'Observability Tools'
+tags:
+  - 'LANGUAGE'
+  - 'METRICS'
   - 'TRACING'
+  - 'PROFILE'
 __int_icon: 'icon/ddtrace'
 ---
 
@@ -368,3 +369,5 @@ See [DDTrace-Go documentation](https://docs.datadoghq.com/tracing/trace_collecti
 [4]: ../datakit/datakit-conf.md#config-http-server
 [5]: statsd.md
 <!-- markdownlint-enable MD053 -->
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

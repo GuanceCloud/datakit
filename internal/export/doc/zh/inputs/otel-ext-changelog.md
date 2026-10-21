@@ -1,9 +1,11 @@
 ---
-skip: 'not-searchable-on-index-page'
----
-
-# 更新历史
-
+title     : 'OpenTelemetry 扩展更新历史'
+summary   : 'OpenTelemetry Java 扩展版本的功能更新和问题修复'
+__int_icon: 'icon/opentelemetry'
+tags      :
+  - 'OTEL'
+  - '链路追踪'
+  - 'APM'
 ---
 
 > *作者： 刘锐、宋龙奇*

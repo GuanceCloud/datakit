@@ -1,8 +1,12 @@
 ---
 title     : 'Windows Event'
 summary   : 'Collect event logs in Windows'
+tagsGroup: 'Infrastructure'
 tags:
+  - 'OPERATING SYSTEM'
   - 'WINDOWS'
+  - 'INFRASTRUCTURE'
+  - 'LOG'
 __int_icon      : 'icon/windows'
 dashboard :
   - desc  : 'N/A'

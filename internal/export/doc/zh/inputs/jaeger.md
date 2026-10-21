@@ -2,8 +2,8 @@
 title     : 'Jaeger'
 summary   : '接收 Jaeger APM 数据'
 __int_icon      : 'icon/jaeger'
-tags      :
-  - 'JAEGER'
+tagsGroup: '可观测工具'
+tags:
   - '链路追踪'
 dashboard :
   - desc  : '暂无'

@@ -402,3 +402,5 @@ go_sched_latencies_seconds_sum 0.00988825
 go_sched_latencies_seconds_count 7569
 go_threads 16
 ```
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

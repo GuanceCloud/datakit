@@ -1,8 +1,11 @@
 ---
 title: 'DataKit metrics'
 summary: 'Collect DataKit metrics'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'HOST'
+  - 'OPERATING SYSTEM'
+  - 'METRICS'
+  - 'PROFILE'
 __int_icon: 'icon/dk'
 dashboard:
   - desc: 'DataKit dashboard'

@@ -21,11 +21,12 @@ type CustomTags struct {
 }
 
 func NewCustomTags(configTags []string, publicTags map[string]string) *CustomTags {
-	if publicTags == nil {
-		publicTags = make(map[string]string, len(configTags))
+	commonTags := make(map[string]string, len(publicTags)+len(configTags))
+	for key, alias := range publicTags {
+		commonTags[key] = alias
 	}
 	c := &CustomTags{
-		commonTags:     publicTags,
+		commonTags:     commonTags,
 		configuredTags: make(map[string]string, len(configTags)),
 		regs:           make([]*regexp.Regexp, 0),
 	}
@@ -40,7 +41,9 @@ func NewCustomTags(configTags []string, publicTags map[string]string) *CustomTag
 			}
 		} else {
 			replaceKey := strings.ReplaceAll(key, ".", "_")
-			c.commonTags[key] = replaceKey
+			if _, ok := c.commonTags[key]; !ok {
+				c.commonTags[key] = replaceKey
+			}
 			c.configuredTags[key] = replaceKey
 		}
 	}

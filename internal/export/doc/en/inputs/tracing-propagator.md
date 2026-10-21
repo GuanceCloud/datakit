@@ -1,8 +1,8 @@
 ---
 title     : 'Tracing Propagator'
 summary   : 'Propagation between multiple tracing agents'
-tags      :
-  - 'APM'
+tagsGroup: 'Observability Tools'
+tags:
   - 'TRACING'
 __int_icon: ''
 ---
@@ -107,3 +107,5 @@ The active configuration belongs at `/usr/local/datakit/conf.d/ddtrace.conf`; th
 
     A DDTrace-injected log Span ID may remain decimal. To correlate it with a hexadecimal OpenTelemetry Span ID, convert the extracted field with `parse_int()` and `format_int()` in the log Pipeline. This does not change the original log text.
 <!-- markdownlint-enable MD046 -->
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

@@ -1,8 +1,9 @@
 ---
 title     : 'Telegraf'
 summary   : '接收 Telegraf 采集的数据'
+tagsGroup: '可观测工具'
 tags:
-  - '外部数据接入'
+  - '指标'
 __int_icon: 'icon/telegraf'
 ---
 

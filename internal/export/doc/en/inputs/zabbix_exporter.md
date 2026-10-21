@@ -1,8 +1,10 @@
 ---
 title     : 'Zabbix Export'
 summary   : 'Zabbix real-time data exporter'
+tagsGroup: 'Observability Tools'
 tags:
-  - 'THIRD PARTY'
+  - 'MONITORING PLATFORM'
+  - 'METRICS'
 __int_icon      : 'icon/zabbix'
 dashboard :
   - desc  : 'N/A'

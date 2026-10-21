@@ -1,8 +1,11 @@
 ---
 title     : 'SSH'
 summary   : '采集 SSH 的指标数据'
+tagsGroup: '基础设施'
 tags:
-  - '主机'
+  - '操作系统'
+  - '基础设施'
+  - '指标'
 __int_icon      : 'icon/ssh'
 dashboard :
   - desc  : 'SSH'

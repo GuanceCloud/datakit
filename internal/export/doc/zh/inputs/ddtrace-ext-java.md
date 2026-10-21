@@ -2,9 +2,9 @@
 title     : 'DDTrace Java 扩展'
 summary   : '<<<custom_key.brand_name>>> DDTrace Java Agent 的扩展能力与安全配置'
 __int_icon: 'icon/ddtrace'
-tags      :
-  - 'DDTRACE'
-  - 'JAVA'
+tagsGroup: '可观测工具'
+tags:
+  - '语言'
   - '链路追踪'
 ---
 
@@ -240,3 +240,5 @@ Kubernetes 批量注入请使用 [DataKit Operator](../operator-ddtrace.md)。�
 1. 临时开启 `DD_TRACE_STARTUP_LOGS=true`，确认 Agent 被加载且没有兼容性告警。
 1. 只启用一个扩展能力，发送最小测试请求，并在 trace 详情中检查预期 span/tag；随后再逐项开启其他能力。
 1. 对任何会采集内容或参数的功能，复核数据是否包含敏感信息、span 数量是否可接受、是否命中路径名单。
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

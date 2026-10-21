@@ -1,8 +1,9 @@
 ---
 title     : 'Promtail'
 summary   : 'Collect log data reported by Promtail'
+tagsGroup: 'Observability Tools'
 tags:
-  - 'THIRD PARTY'
+  - 'LOG'
 __int_icon      : 'icon/promtail'
 dashboard :
   - desc  : 'N/A'

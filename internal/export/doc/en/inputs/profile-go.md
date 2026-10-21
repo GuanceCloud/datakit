@@ -1,8 +1,10 @@
 ---
 title     : 'Profiling Golang'
 summary   : 'Profling Golang applications'
+tagsGroup: 'Observability Tools'
 tags:
-  - 'GOLANG'
+  - 'LANGUAGE'
+  - 'METRICS'
   - 'PROFILE'
 __int_icon: 'icon/profiling'
 ---
@@ -284,3 +286,5 @@ DataKit adds `cluster_name_k8s`, `namespace`, `pod_name`, `pod_uid`, `node_name`
 - `node_local` currently only supports `true`. Kubernetes discovery ignores the Profile input's global election state so non-leader nodes are not skipped.
 - Profile uses a separate local-node Pod informer with a server-side `spec.nodeName` filter; namespace/label filtering is local. LIST's limit of 50 is a page size, not a target limit. There are no per-Pod GETs or periodic full LISTs. The 50 QPS/burst 50 budget belongs to each Kubernetes Client, not the whole DataKit process. Large-scale startup, reconnection, and frequent Pod updates still need capacity testing. Coordination between multiple instances on one node is deferred; deploy only one DataKit responsible for a given target per node.
 - For TLS endpoints, configure `tls_open`, `tls_ca`, `tls_cert`, `tls_key`, and `insecure_skip_verify`. Skipping certificate verification is not recommended in production.
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

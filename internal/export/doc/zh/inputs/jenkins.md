@@ -1,9 +1,11 @@
 ---
 title     : 'Jenkins'
 summary   : '采集 Jenkins 的指标和日志'
+tagsGroup: '软件交付'
 tags:
-  - 'JENKINS'
   - 'CI/CD'
+  - '指标'
+  - '日志'
 __int_icon      : 'icon/jenkins'
 dashboard :
   - desc  : 'Jenkins'

@@ -1,6 +1,8 @@
 ---
 title     : 'External'
 summary   : '启动外部程序进行采集'
+tagsGroup: '可观测工具'
+tags: []
 __int_icon      : 'icon/external'
 dashboard :
   - desc  : '暂无'

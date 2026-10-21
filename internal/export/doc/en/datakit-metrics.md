@@ -401,3 +401,5 @@ go_sched_latencies_seconds_sum 0.00988825
 go_sched_latencies_seconds_count 7569
 go_threads 16
 ```
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

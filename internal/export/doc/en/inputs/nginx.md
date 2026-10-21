@@ -1,9 +1,12 @@
 ---
 title     : 'Nginx'
 summary   : 'Collect metrics of Nginx'
+tagsGroup: 'Applications & Middleware'
 tags:
-  - 'WEB SERVER'
+  - 'WEB'
   - 'MIDDLEWARE'
+  - 'METRICS'
+  - 'LOG'
 __int_icon      : 'icon/nginx'
 dashboard :
   - desc  : 'Nginx'
@@ -377,3 +380,5 @@ http {
 }
 
 ```
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

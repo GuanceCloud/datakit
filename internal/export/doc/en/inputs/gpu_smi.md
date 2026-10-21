@@ -1,8 +1,11 @@
 ---
 title     : 'GPU'
 summary   : 'Collect NVIDIA GPU metrics and logs'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'HOST'
+  - 'OPERATING SYSTEM'
+  - 'INFRASTRUCTURE'
+  - 'METRICS'
 __int_icon      : 'icon/gpu_smi'
 dashboard :
   - desc  : 'N/A'

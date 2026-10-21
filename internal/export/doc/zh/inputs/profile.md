@@ -2,8 +2,10 @@
 title     : 'Profiling'
 summary   : '采集应用程序的运行时性能数据'
 __int_icon: 'icon/profiling'
+tagsGroup: '可观测工具'
 tags:
-  - 'PROFILE'
+  - '指标'
+  - '性能分析'
 dashboard :
   - desc  : '暂无'
     path  : '-'

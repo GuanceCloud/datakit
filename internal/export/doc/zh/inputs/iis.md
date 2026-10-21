@@ -1,10 +1,12 @@
 ---
 title     : 'IIS'
 summary   : '采集 IIS 指标数据'
+tagsGroup: '应用与中间件'
 tags:
-  - 'WINDOWS'
-  - 'IIS'
-  - 'WEB SERVER'
+  - 'Windows'
+  - 'Web'
+  - '指标'
+  - '日志'
 __int_icon      : 'icon/windows'
 dashboard :
   - desc  : 'IIS'

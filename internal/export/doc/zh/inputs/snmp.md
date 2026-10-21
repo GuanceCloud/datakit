@@ -1,8 +1,12 @@
 ---
 title     : 'SNMP'
 summary   : '采集 SNMP 设备的指标、对象及可选日志数据'
+tagsGroup: '基础设施'
 tags:
-  - 'SNMP'
+  - '网络'
+  - '基础设施'
+  - '指标'
+  - '日志'
 __int_icon      : 'icon/snmp'
 dashboard :
   - desc  : '暂无'

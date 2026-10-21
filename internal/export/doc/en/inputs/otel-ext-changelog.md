@@ -1,6 +1,11 @@
 ---
-skip: 'not-searchable-on-index-page'
-title: 'OTEL Plugins ChangeLog'
+title     : 'OpenTelemetry Extension Changelog'
+summary   : 'Features and fixes in OpenTelemetry Java extension releases'
+__int_icon: 'icon/opentelemetry'
+tags      :
+  - 'OTEL'
+  - 'APM'
+  - 'TRACING'
 ---
 
 ## Intro {#intro}

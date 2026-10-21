@@ -1,9 +1,9 @@
 ---
 title     : 'DDTrace PHP'
 summary   : 'DDTrace PHP 集成'
-tags      :
-  - 'DDTRACE'
-  - 'PHP'
+tagsGroup: '可观测工具'
+tags:
+  - '语言'
   - '链路追踪'
 __int_icon: 'icon/ddtrace'
 ---
@@ -111,3 +111,5 @@ export DD_INSTRUMENTATION_TELEMETRY_ENABLED=false
     **默认值**：`-1`
 
     设置 SDK 侧采样率，范围为 `0.0`（0%）到 `1.0`（100%）。它与 DataKit 接收端采样独立。
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

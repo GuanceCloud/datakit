@@ -1,8 +1,12 @@
 ---
 title     : 'vSphere'
 summary   : 'Collect vSphere metrics'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'VMWARE'
+  - 'OPERATING SYSTEM'
+  - 'INFRASTRUCTURE'
+  - 'METRICS'
+  - 'LOG'
 __int_icon      : 'icon/vsphere'
 dashboard :
   - desc  : 'vSphere'

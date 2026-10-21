@@ -2,9 +2,9 @@
 title     : 'PinPoint Golang'
 summary   : 'PinPoint Golang 集成'
 __int_icon: 'icon/pinpoint'
-tags      :
-  - 'PINPOINT'
-  - 'GOLANG'
+tagsGroup: '可观测工具'
+tags:
+  - '语言'
   - '链路追踪'
 ---
 

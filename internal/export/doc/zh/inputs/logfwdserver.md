@@ -1,10 +1,11 @@
 ---
 title     : 'Log Forward'
 summary   : '通过 sidecar 方式收集 Pod 内日志数据'
+tagsGroup: '可观测工具'
 tags:
-  - 'KUBERNETES'
-  - '日志'
   - '容器'
+  - 'Kubernetes'
+  - '日志'
 __int_icon      : 'icon/logfwd'
 dashboard :
   - desc  : '暂无'

@@ -2,10 +2,9 @@
 title     : 'PinPoint Java'
 summary   : 'Tracing Java applications with PinPoint'
 __int_icon: 'icon/pinpoint'
-tags      :
-  - 'PINPOINT'
-  - 'JAVA'
-  - 'APM'
+tagsGroup: 'Observability Tools'
+tags:
+  - 'LANGUAGE'
   - 'TRACING'
 ---
 

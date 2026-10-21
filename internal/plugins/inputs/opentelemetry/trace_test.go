@@ -149,13 +149,14 @@ func Test_commonTagFields(t *T.T) {
 			// span kind
 			assert.Equal(t, "server", pt.Get(itrace.TagSpanKind))
 
-			// merged attrs
-			assert.Contains(t, pt.Get("message"), "scope-double-attr")
-			assert.Contains(t, pt.Get("message"), "scope-byte-attr")
-			assert.Contains(t, pt.Get("message"), "scope-int-attr")
-			assert.Contains(t, pt.Get("message"), "scope-str-attr")
-			assert.Contains(t, pt.Get("message"), "scope-list-attr")
-			assert.Contains(t, pt.Get("message"), "scope-kv-attr")
+			// Attributes are extracted by default instead of kept in message.
+			assert.Equal(t, 3.14, pt.Get("scope-double-attr"))
+			assert.Equal(t, "byte-string", pt.Get("scope-byte-attr"))
+			assert.Equal(t, int64(42), pt.Get("scope-int-attr"))
+			assert.Equal(t, "mocked-str-attr", pt.Get("scope-str-attr"))
+			assert.NotNil(t, pt.Get("scope-list-attr"))
+			assert.NotNil(t, pt.Get("scope-kv-attr"))
+			assert.NotContains(t, pt.Get("message"), "scope-str-attr")
 
 			t.Logf("%s", pt.Pretty())
 		}
@@ -271,6 +272,7 @@ func Test_customTags(t *T.T) {
 		traces := createTestTraceData(1)
 
 		ipt := defaultInput()
+		ipt.CustomerTagsAll = false
 		ipt.CustomerTags = []string{"project.id", "app_id"}
 
 		ipt.setup()
@@ -286,4 +288,27 @@ func Test_customTags(t *T.T) {
 
 		t.Logf("%s", arr[0][0].Pretty())
 	})
+}
+
+func Test_parseResourceSpansHTTPHostname(t *T.T) {
+	for _, key := range []string{"http.host", "http.hostname"} {
+		t.Run(key, func(t *T.T) {
+			traces := createTestTraceData(1)
+			span := traces.ResourceSpans[0].ScopeSpans[0].Spans[0]
+			span.Attributes = []*cv1.KeyValue{{
+				Key: key,
+				Value: &cv1.AnyValue{
+					Value: &cv1.AnyValue_StringValue{StringValue: "example.com"},
+				},
+			}}
+
+			ipt := defaultInput()
+			ipt.setup()
+			arr := ipt.parseResourceSpans(traces.ResourceSpans, "localhost")
+			assert.Len(t, arr, 1)
+			assert.Len(t, arr[0], 1)
+			assert.Equal(t, "example.com", arr[0][0].Get("http_hostname"))
+			assert.Nil(t, arr[0][0].Get("http_host"))
+		})
+	}
 }

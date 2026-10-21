@@ -1,8 +1,10 @@
 ---
 title     : 'Neo4j'
 summary   : 'Collect Neo4j server metrics'
+tagsGroup: 'Data Layer'
 tags:
   - 'DATABASE'
+  - 'METRICS'
 __int_icon      : 'icon/neo4j'
 dashboard :
   - desc  : 'Neo4j'

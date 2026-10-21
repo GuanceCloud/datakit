@@ -34,6 +34,27 @@ Historical entries preserve their release-time meaning. A newer version does not
 
 ## Changelog {#changelog}
 
+## v1.66.1-ext (2026/10/15) {#cl-1.66.1-ext}
+
+### Fix {#cl-1.66.1-ext-fix}
+
+- Fix zero-valued `dd.trace_id` or `dd.span_id` in Logback event MDC overriding valid trace IDs, while preserving other business MDC fields and valid manually supplied IDs.
+- Fix missing INSERT/UPDATE SQL spans for `executeBatch()` on Oracle PreparedStatement and CallableStatement; no additional PreparedStatement class configuration is required.
+- Fix empty or missing `response_body` tags for Reactor Netty / Spring WebFlux when response-body capture is enabled, including `text/event-stream` responses within the existing size limit.
+
+## v1.66.0-ext (2026/9/23) {#cl-1.66.0-ext}
+
+### Update {#cl-1.66.0-ext-update}
+
+- Merge DataDog `dd-trace-java` v1.66.0 while retaining GuanceCloud customizations.
+- Set low-cardinality `http.route` and resource names on Spring Cloud Gateway entry spans from the final selected Route Path predicate.
+- Adapt RocketMQ producer and consumer hooks to the new `ContextStore` API while preserving message context propagation.
+- Add K6 benchmark reports for Trace, Profile, and Metrics individually and in combination; these runs used `v1.65.6-ext` and do not directly measure this release.
+
+### Compatibility {#cl-1.66.0-ext-brk}
+
+- Stop writing the extra `trace_128_bit_id` tag on every span. Queries and processors relying on this tag must be updated. The `dd_ext_version` tag is unchanged.
+
 ## v1.65.7-ext (2026/9/17) {#cl-1.65.7-ext}
 
 ### Update {#cl-1.65.7-ext-update}
@@ -485,3 +506,5 @@ Merge DataDog 107 version, compile.
 - add RocketMq agent, supported version(not lower than 4.8.0)。
 - add Dubbo agent, supported version(not lower than2.7.0)。
 - add SQL obfuscation：After opening, add the original SQL statement to the link to facilitate troubleshooting, and add configuration parameters when starting the Agent: `-Ddd.jdbc.sql.obfuscation=true`
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

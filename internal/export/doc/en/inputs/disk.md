@@ -1,8 +1,11 @@
 ---
 title     : 'Disk'
 summary   : 'Collect metrics of disk'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'HOST'
+  - 'OPERATING SYSTEM'
+  - 'INFRASTRUCTURE'
+  - 'METRICS'
 __int_icon      : 'icon/disk'
 dashboard :
   - desc  : 'disk'

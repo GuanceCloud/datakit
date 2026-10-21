@@ -1,8 +1,10 @@
 ---
 title     : 'CouchDB'
 summary   : 'Collect CouchDB server metrics'
+tagsGroup: 'Data Layer'
 tags:
   - 'DATABASE'
+  - 'METRICS'
 __int_icon      : 'icon/couchdb'
 dashboard :
   - desc  : 'CouchDB'

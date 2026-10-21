@@ -1,8 +1,10 @@
 ---
 title     : 'JVM'
 summary   : 'Collect the JVM metrics'
+tagsGroup: 'Software Delivery'
 tags:
-  - 'JAVA'
+  - 'LANGUAGE'
+  - 'METRICS'
 __int_icon      : 'icon/jvm'
 dashboard :
   - desc  : 'JVM'
@@ -211,3 +213,5 @@ For all the following data collections, a global tag named `host` is appended by
 - [DDTrace Java example](ddtrace-java.md)
 - [SkyWalking](skywalking.md)
 - [OpenTelemetry Java example](opentelemetry-java.md)
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

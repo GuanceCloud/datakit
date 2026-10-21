@@ -1,10 +1,12 @@
 ---
 title     : 'Windows Remote'
 summary   : 'Collect metrics and object data via SNMP or WMI'
+tagsGroup: 'Infrastructure'
 tags:
-  - 'SNMP'
-  - 'WMI'
+  - 'OPERATING SYSTEM'
   - 'WINDOWS'
+  - 'NETWORK'
+  - 'METRICS'
 __int_icon      : 'icon/windows'
 dashboard :
   - desc  : 'N/A'

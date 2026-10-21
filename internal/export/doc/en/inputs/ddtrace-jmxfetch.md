@@ -1,10 +1,10 @@
 ---
 title     : 'DDTrace JMX'
 summary   : 'Collect JVM JMX metrics through the DDTrace Java Agent'
-tags      :
-  - 'DDTRACE'
-  - 'JAVA'
-  - 'JMX'
+tagsGroup: 'Observability Tools'
+tags:
+  - 'LANGUAGE'
+  - 'METRICS'
 __int_icon: 'icon/ddtrace'
 ---
 
@@ -127,3 +127,5 @@ The corresponding environment variables are `DD_JMXFETCH_CONFIG_DIR`, `DD_JMXFET
 | `dd.jmxfetch.statsd.port` | `DD_JMXFETCH_STATSD_PORT` | DataKit StatsD port, normally `8125`. |
 
 For complete settings and built-in integrations, consult the [Datadog Java configuration guide](https://docs.datadoghq.com/tracing/trace_collection/library_config/java/){:target="_blank"} and the installed Agent version.
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

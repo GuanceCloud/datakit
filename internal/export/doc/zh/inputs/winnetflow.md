@@ -1,8 +1,11 @@
 ---
 title     : 'WinNetFlow'
 summary   : '通过 Windows ETW 采集按进程的四层网络流量指标'
+tagsGroup: '基础设施'
 tags:
+  - 'Windows'
   - '网络'
+  - '网络数据'
 __int_icon      : 'icon/windows'
 dashboard :
   - desc  : 'N/A'

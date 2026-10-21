@@ -1,9 +1,10 @@
 ---
 title     : 'DDTrace C++'
 summary   : 'DDTrace C++ 集成'
-tags      :
+tagsGroup: '可观测工具'
+tags:
+  - '语言'
   - '链路追踪'
-  - 'C/C++'
 __int_icon: 'icon/ddtrace'
 ---
 
@@ -155,3 +156,5 @@ DD_XXX=<env-value> DD_YYY=<env-value> ./demo
 [6]: https://static.<<<custom_key.brand_main_domain>>>/gfw/libdd_opentracing.so
 [7]: https://docs.datadoghq.com/tracing/trace_collection/library_config/cpp/
 <!-- markdownlint-enable MD053 -->
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

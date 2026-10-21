@@ -1,10 +1,9 @@
 ---
 title     : 'DDTrace Ruby'
 summary   : 'Tracing Ruby applications with DDTrace'
-tags      :
-  - 'DDTRACE'
-  - 'RUBY'
-  - 'APM'
+tagsGroup: 'Observability Tools'
+tags:
+  - 'LANGUAGE'
   - 'TRACING'
 __int_icon: 'icon/ddtrace'
 ---
@@ -128,3 +127,5 @@ The following are common Ruby APM parameters. Set them before the Ruby process s
     **Default**: `true`
 
     Enables or disables telemetry data sent by the tracer.
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

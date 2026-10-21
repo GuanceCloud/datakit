@@ -1,10 +1,12 @@
 ---
 title     : 'DDTrace Java'
 summary   : '使用 DDTrace Java Agent 采集 Java 应用链路'
-tags      :
-  - 'DDTRACE'
-  - 'JAVA'
+tagsGroup: '可观测工具'
+tags:
+  - '语言'
+  - '指标'
   - '链路追踪'
+  - '性能分析'
 __int_icon: 'icon/ddtrace'
 ---
 
@@ -181,3 +183,5 @@ java -javaagent:/opt/dd-java-agent.jar \
 - [Profiling 采集器](profile.md)
 - [多链路串联](tracing-propagator.md)
 - [DDTrace 采样策略](tracing-sample.md)
+
+:material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

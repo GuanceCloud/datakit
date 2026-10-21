@@ -1,8 +1,10 @@
 ---
 title     : 'Doris'
 summary   : '采集 Doris 的指标数据'
+tagsGroup: '数据层'
 tags:
   - '数据库'
+  - '指标'
 __int_icon      : 'icon/doris'
 dashboard :
   - desc  : 'Doris'

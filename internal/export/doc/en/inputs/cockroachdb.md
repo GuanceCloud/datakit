@@ -2,8 +2,10 @@
 title     : 'CockroachDB'
 summary   : 'Collect CockroachDB metrics'
 __int_icon      : 'icon/cockroachdb'
+tagsGroup: 'Data Layer'
 tags:
   - 'DATABASE'
+  - 'METRICS'
 dashboard :
   - desc  : 'CockroachDB'
     path  : 'dashboard/en/cockroachdb'

@@ -1,9 +1,12 @@
 ---
 title     : 'Tomcat'
 summary   : 'Collect Tomcat metrics'
+tagsGroup: 'Applications & Middleware'
 tags:
-  - 'WEB SERVER'
+  - 'WEB'
   - 'MIDDLEWARE'
+  - 'METRICS'
+  - 'LOG'
 __int_icon      : 'icon/tomcat'
 dashboard :
   - desc  : 'Tomcat'
@@ -360,3 +363,5 @@ the list of cut fields is as follows:
 | thread_name   | main                                                  | Thread name                     |
 | report_source | org.apache.catalina.startup.VersionLoggerListener.log | ClassName.MethodName            |
 | msg           | Command line argument: -Xmx256m                       | Message                         |
+
+:material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.
