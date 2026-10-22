@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.16.1(2026/10/22) {#cl-2.16.1}
+
+### Bug Fixes {#cl-2.16.1-fix}
+
+- Upgraded the Go build toolchain to 1.26.10 to fix a trust issue involving specific untrusted intermediate certificates. We recommend upgrading as soon as possible (#3294)
+
+---
+
 ## 2.16.0(2026/10/21) {#cl-2.16.0}
 
 This release is an iterative release, with the following main updates:

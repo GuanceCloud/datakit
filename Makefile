@@ -31,7 +31,7 @@ RED                      = \033[31m   # red
 LOG_LEVEL               ?= "info"
 GO_MODULE_MODE          ?= vendor
 GO_MODULE_ENV           = GO111MODULE=on GOFLAGS=-mod=$(GO_MODULE_MODE)
-GO_VERSION_EXPECTED     ?= 1.26.2
+GO_VERSION_EXPECTED     ?= 1.26.10
 DK_BUILD_ENV_IMAGE      ?= pubrepo.jiagouyun.com/ebpf-dev/dk_build_env:3.1
 comma                   := ,
 export DK_BUILD_ENV_IMAGE
