@@ -11,6 +11,11 @@
 // ------------------------------------------------------
 // ---------------------- BPF MAP -----------------------
 
+/* Production replaces these with the existing netflow maps. Standalone tests
+ * keep one empty slot instead of allocating a second flow store. */
+BPF_HASH_MAP(bpfmap_sockets, __u64, struct socket_identity, 1)
+BPF_HASH_MAP(bpfmap_flows, struct flow_key, struct flow_snapshot, 1)
+
 BPF_HASH_MAP(mp_connect_sk, __u64, __u64, 16384)
 
 BPF_HASH_MAP(mp_socket_io_order, __u64, socket_io_order_t, 16384)
@@ -27,6 +32,21 @@ BPF_PERCPU_ARRAY(mp_event_sequence, __u64)
 BPF_PERCPU_ARRAY(mp_network_data_per_cpu, net_upload_t)
 
 BPF_PERF_EVENT_MAP(mp_upload_netwrk_events)
+
+// Shared capacity bounds total node memory, independently of possible CPUs.
+// Never evict an older event: an overflow is an explicit socket-local loss.
+typedef struct api_recovery_key
+{
+    __u64 sequence;
+    __u32 cpu;
+    __u32 pad;
+} api_recovery_key_t;
+// Linux 4.15 requires map-update values on the BPF stack. Store the large
+// envelope in an array; the small hash publishes ownership after the copy.
+BPF_ARRAY_MAP(mp_apiflow_recovery, __u32, net_upload_t, 2048)
+BPF_HASH_MAP(mp_apiflow_recovery_claims, __u32, api_recovery_key_t, 2048)
+BPF_PERCPU_ARRAY(mp_apiflow_recovery_tail, __u64)
+BPF_ARRAY_MAP(mp_apiflow_recovery_ack, __u32, __u64, DEFAULTCPUNUM)
 
 BPF_HASH_MAP(bpfmap_ssl_read_args, __u64, ssl_read_args_t, 16384)
 
@@ -54,6 +74,10 @@ enum apiflow_failure
     API_VECTOR_TRUNCATED,
     API_STREAM_ORDER,
     API_CONNECTION_UNOBSERVED,
+    API_RECOVERY_BUFFERED,
+    API_PERF_NO_ENTRY,
+    API_PERF_DETACHED,
+    API_RECOVERY_ADMISSION,
     API_FAILURE_COUNT
 };
 BPF_ARRAY_MAP(mp_apiflow_failures, __u32, __u64, API_FAILURE_COUNT)

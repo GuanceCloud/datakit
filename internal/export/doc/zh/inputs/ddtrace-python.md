@@ -3,7 +3,6 @@ title     : 'DDTrace Python'
 summary   : 'DDTrace Python 集成'
 tagsGroup: '可观测工具'
 tags:
-  - '语言'
   - '指标'
   - '链路追踪'
   - '性能分析'

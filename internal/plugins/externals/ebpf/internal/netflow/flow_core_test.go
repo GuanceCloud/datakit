@@ -3,6 +3,7 @@
 package netflow
 
 import (
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -50,7 +51,7 @@ func TestCoreIndependentWatermarksAndRoleFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, f := range c.state.Frames {
-		if f.Stats.Stats.SentBytes != 150 || f.Stats.Stats.RecvBytes != 100 || f.Stats.Stats.SentPackets != 11 || f.Stats.Stats.Direction != ConnDirectionOutgoing || f.Info.Sport != 20000 || f.Info.Dport != 40000 {
+		if f.Stats.Stats.SentBytes != 150 || f.Stats.Stats.RecvBytes != 100 || f.Stats.Stats.SentPackets != 11 || f.Stats.Stats.Direction != ConnDirectionOutgoing || f.Info.Sport != math.MaxUint32 || f.Info.Dport != 40000 {
 			t.Fatalf("watermarks/role: %+v", f)
 		}
 	}
@@ -161,6 +162,7 @@ func TestLedgerCumulativeLifecycleCounts(t *testing.T) {
 	c := newFlowCore(10)
 	var raw flowSnapshot
 	raw.TCP.state_transitions = 1 << TCP_ESTABLISHED
+	raw.TCP.connect_attempts = 1
 	raw.Lifecycle = 1
 	key := flowKey{Birth: 1}
 	info := ConnectionInfo{Meta: ConnL4TCP}
@@ -178,6 +180,7 @@ func TestLedgerCumulativeLifecycleCounts(t *testing.T) {
 
 func (s coreState) clone() coreState {
 	n := s
+	n.Finals = append([]flowKey(nil), s.Finals...)
 	n.Flows = make(map[flowKey]flowLedger, len(s.Flows))
 	for k, v := range s.Flows {
 		if v.Contribution != nil {
@@ -311,17 +314,17 @@ func TestLateNATAfterReportDoesNotReplayPriorWindow(t *testing.T) {
 func TestRetiredKernelRecordRefinesNATWithoutReplayingCounters(t *testing.T) {
 	c := newFlowCore(1)
 	key, info := testFlow(10, 100, 40000, 80)
-	raw := flowSnapshot{Stats: ConnectionStatsC{sent_bytes: 100, recv_bytes: 50, direction: ConnDirectionOutgoing, timestamp: 200}, TCP: ConnectionTCPStatsC{state_transitions: 1 << TCP_ESTABLISHED, rtt: 80}, Destroy: 210}
+	raw := flowSnapshot{Stats: ConnectionStatsC{sent_bytes: 100, recv_bytes: 50, direction: ConnDirectionOutgoing, timestamp: 200}, TCP: ConnectionTCPStatsC{state_transitions: 1 << TCP_ESTABLISHED, connect_attempts: 1, rtt: 80}, Destroy: 210}
 	require.NoError(t, c.observe(&c.state, key, raw, info, true))
 	c.scanSeen = make(map[flowKey]bool)
-	c.scanNewFrames = make(map[frameKey]struct{})
-	c.scanRemovedFrames = make(map[frameKey]struct{})
-	require.NoError(t, c.stageRetiredNAT(func(info *ConnectionInfo, birth, at uint64) {
+	c.scanFrameDelta = make(map[frameKey]int64)
+	c.stageRetiredNAT(func(info *ConnectionInfo, birth, at uint64) {
 		require.Equal(t, uint64(100), birth)
 		require.Equal(t, uint64(210), at)
 		info.NATDaddr, info.NATDport = [4]uint32{0, 0, 0, 3}, 8080
-	}))
+	})
 	require.Len(t, c.scanRows, 1)
+	require.NoError(t, c.validateProjection())
 	for _, row := range c.scanRows {
 		require.NoError(t, c.observeWithLimits(&c.state, row.Key, row.Raw, row.Info, row.Final, false))
 	}

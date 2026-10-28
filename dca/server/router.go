@@ -107,13 +107,14 @@ func setupRouter(router *gin.Engine) error {
 	apiRouter.GET("/lastDatakitVersions", getLastDatakitVersionsHandler)
 	consoleRouter := apiRouter.Group("/console")
 	datakitRouter := apiRouter.Group("/datakit")
+	consoleRouter.POST("/logout", logoutHandler)
+	consoleRouter.Use(sessionCookieHandler)
 
 	consoleRouter.GET("/workspaceList", consoleHandler(workspaceListPath))
 	consoleRouter.GET("/currentWorkspace", consoleHandler(currentWorkspacePath))
 	consoleRouter.GET("/currentAccount", consoleHandler(currentAccountPath))
 	consoleRouter.GET("/accountPermissions", consoleHandler(accountPermissionsPath))
 	consoleRouter.POST("/changeWorkspace", consoleChangeWorkspaceHandler)
-	consoleRouter.POST("/logout", logoutHandler)
 
 	datakitRouter.Use(auth)
 	datakitRouter.GET("/ws/log", websocketLogHandler)
@@ -121,6 +122,8 @@ func setupRouter(router *gin.Engine) error {
 	datakitRouter.GET("/list", datakitListHandler)
 	datakitRouter.GET("/listByID", datakitByIDHandler)
 	datakitRouter.GET("/searchValue", datakitSearchValueHandler)
+	datakitRouter.GET("/facets", datakitFacetsHandler)
+	datakitRouter.GET("/selection", datakitSelectionHandler)
 	datakitRouter.PUT("/reload", datakitHandler(ws.ReloadDatakitAction))
 	datakitRouter.PUT("/restart", datakitHandler(ws.RestartDatakitAction))
 	datakitRouter.POST("/upgrade", datakitHandler(ws.UpgradeDatakitAction))
@@ -130,6 +133,13 @@ func setupRouter(router *gin.Engine) error {
 	datakitRouter.GET("/getConfig", datakitHandler(ws.GetDatakitConfigAction))
 	datakitRouter.POST("/saveConfig", datakitHandler(ws.SaveDatakitConfigAction))
 	datakitRouter.DELETE("/deleteConfig", datakitHandler(ws.DeleteDatakitConfigAction))
+
+	// Native SNMP profiles use dedicated YAML validation and restricted paths.
+	datakitRouter.GET("/snmp/profiles", datakitHandler(ws.ListSNMPProfilesAction))
+	datakitRouter.GET("/snmp/profiles/detail", datakitHandler(ws.GetSNMPProfileAction))
+	datakitRouter.POST("/snmp/profiles", datakitHandler(ws.SaveSNMPProfileAction))
+	datakitRouter.POST("/snmp/profiles/validate", datakitHandler(ws.ValidateSNMPProfileAction))
+	datakitRouter.DELETE("/snmp/profiles", datakitHandler(ws.DeleteSNMPProfileAction))
 
 	// pipeline
 	datakitRouter.GET("/pipelines", datakitHandler(ws.GetDatakitPipelineAction))
@@ -143,6 +153,7 @@ func setupRouter(router *gin.Engine) error {
 	datakitRouter.GET("/filter", datakitHandler(ws.GetDatakitFilterAction))
 
 	// log
+	datakitRouter.GET("/log/page", datakitHandler(ws.GetDatakitLogPageAction))
 	datakitRouter.GET("/log/download", datakitLogDownladHandler)
 
 	router.GET("/sso/login", ssoLoginHandler)
@@ -163,6 +174,25 @@ type accountPermissionsContent struct {
 	Roles       []string `json:"roles"`
 }
 
+// Expired browser cookies are an authentication failure, not a permission denial.
+func hasSessionCookies(ctx *gin.Context) bool {
+	for _, name := range []string{cookieFrontToken, cookieWorkspaceUUID} {
+		value, err := ctx.Cookie(name)
+		if err != nil || strings.TrimSpace(value) == "" {
+			newHandler(ctx).fail(http.StatusUnauthorized, "session.expired", "")
+			ctx.Abort()
+			return false
+		}
+	}
+	return true
+}
+
+func sessionCookieHandler(ctx *gin.Context) {
+	if hasSessionCookies(ctx) {
+		ctx.Next()
+	}
+}
+
 func auth(ctx *gin.Context) {
 	if ctx.Request.Method == "OPTIONS" {
 		ctx.AbortWithStatus(http.StatusNoContent)
@@ -180,6 +210,9 @@ func auth(ctx *gin.Context) {
 			ctx.Next()
 			return
 		}
+	}
+	if !hasSessionCookies(ctx) {
+		return
 	}
 	h := newHandler(ctx)
 	api := consoleAPIInfo[accountPermissionsPath]
@@ -221,11 +254,20 @@ func auth(ctx *gin.Context) {
 	}
 
 	if !resp.Success {
+		if resp.Code == http.StatusUnauthorized || resp.ErrorCode == "ft.AuthTokenFailed" {
+			h.fail(http.StatusUnauthorized, "session.expired", "")
+			ctx.Abort()
+			return
+		}
+		code := http.StatusUnauthorized
+		if resp.Code >= http.StatusBadRequest {
+			code = resp.Code
+		}
 		h.send(&ws.DCAResponse{
 			Success:   false,
 			Message:   resp.Message,
 			ErrorCode: resp.ErrorCode,
-			Code:      401,
+			Code:      code,
 		})
 		ctx.Abort()
 		return

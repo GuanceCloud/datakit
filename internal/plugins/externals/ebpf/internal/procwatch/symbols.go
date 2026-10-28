@@ -92,11 +92,12 @@ func findGoRuntimeExecuteFromSymtab(elfFile *elf.File, symbolName string) (*symb
 	}
 
 	sym := symbols[0]
-	location := normalizeSymbolLocation(elfFile, &symbolLocation{
+	// ELFFunctions already returns file offsets suitable for uprobes.
+	location := &symbolLocation{
 		Name:  sym.Name,
 		Start: sym.Value,
 		End:   sym.Value + sym.Size,
-	})
+	}
 	return location, "symtab", nil
 }
 
@@ -303,6 +304,7 @@ func normalizeSymbolLocation(elfFile *elf.File, sym *symbolLocation) *symbolLoca
 			if prog.Type == elf.PT_LOAD && sym.Start >= prog.Vaddr && sym.Start < prog.Vaddr+prog.Memsz {
 				sym.Start = sym.Start - prog.Vaddr + prog.Off
 				sym.End = sym.End - prog.Vaddr + prog.Off
+				return sym
 			}
 		}
 	}

@@ -3,7 +3,6 @@ title     : 'Profiling NodeJS'
 summary   : 'Profling NodeJS applications'
 tagsGroup: 'Observability Tools'
 tags:
-  - 'LANGUAGE'
   - 'PROFILE'
 __int_icon: 'icon/profiling'
 ---

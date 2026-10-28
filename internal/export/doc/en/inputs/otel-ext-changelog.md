@@ -2,9 +2,8 @@
 title     : 'OpenTelemetry Extension Changelog'
 summary   : 'Features and fixes in OpenTelemetry Java extension releases'
 __int_icon: 'icon/opentelemetry'
+tagsGroup: 'Observability Tools'
 tags      :
-  - 'OTEL'
-  - 'APM'
   - 'TRACING'
 ---
 

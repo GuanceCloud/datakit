@@ -484,13 +484,25 @@ func websocketLogHandler(ctx *gin.Context) {
 	h := newHandler(ctx)
 	datakit := h.getDatakit()
 	if datakit == nil {
-		h.fatal(400, "datakit not found")
+		if ctx.Query("format") == "lines-v1" || ctx.Query("format") == "lines-v2" {
+			if err := conn.WriteJSON(logStreamFrame{Protocol: "dca-log-v1", Kind: "error", Code: "datakit.offline"}); err != nil {
+				l.Warnf("write log status failed: %s", err)
+			}
+		} else {
+			h.fatal(400, "datakit not found")
+		}
 		return
 	}
 
 	newConn, err := getNewWebsocketConn(datakit, ws.GetDatakitLogTailAction)
 	if err != nil {
-		h.fatal(500, err.Error())
+		if ctx.Query("format") == "lines-v1" || ctx.Query("format") == "lines-v2" {
+			if writeErr := conn.WriteJSON(logStreamFrame{Protocol: "dca-log-v1", Kind: "error", Code: "datakit.offline"}); writeErr != nil {
+				l.Warnf("write log status failed: %s", writeErr)
+			}
+		} else {
+			h.fatal(500, err.Error())
+		}
 		return
 	}
 	defer newConn.Close() //nolint:errcheck
@@ -510,6 +522,17 @@ func websocketLogHandler(ctx *gin.Context) {
 
 	defer func() {
 		if actionError != nil {
+			if ctx.Query("format") == "lines-v1" || ctx.Query("format") == "lines-v2" {
+				code := "log.unavailable"
+				var streamErr *logStreamError
+				if errors.As(actionError, &streamErr) && streamErr.code != "" {
+					code = streamErr.code
+				}
+				if err := conn.WriteJSON(logStreamFrame{Protocol: "dca-log-v1", Kind: "error", Code: code}); err != nil {
+					l.Warnf("write log status failed: %s", err)
+				}
+				return
+			}
 			if err := conn.WriteMessage(websocket.TextMessage, []byte(actionError.Error())); err != nil {
 				l.Warnf("failed to write message: %s, exit", err.Error())
 				return
@@ -517,12 +540,12 @@ func websocketLogHandler(ctx *gin.Context) {
 		}
 	}()
 
-	if err := forwardDatakitLogMessages(conn, newConn, ws.GetDatakitLogTailAction, closeCh); err != nil {
+	if err := forwardDatakitLogMessages(conn, newConn, ws.GetDatakitLogTailAction, closeCh, (ctx.Query("format") == "lines-v1" || ctx.Query("format") == "lines-v2")); err != nil {
 		actionError = err
 	}
 }
 
-func forwardDatakitLogMessages(frontConn, datakitConn *websocket.Conn, action string, done <-chan struct{}) error {
+func forwardDatakitLogMessages(frontConn, datakitConn *websocket.Conn, action string, done <-chan struct{}, framed ...bool) error {
 	stop := make(chan struct{})
 	doneClosed := make(chan struct{})
 	if done != nil {
@@ -537,10 +560,12 @@ func forwardDatakitLogMessages(frontConn, datakitConn *websocket.Conn, action st
 	}
 	defer close(stop)
 
+	lineFramer := &logLineFramer{}
+	useFrames := len(framed) > 0 && framed[0]
 	for {
-		data := []byte{}
+		raw := json.RawMessage{}
 		resp := ws.DCAResponse{
-			Content: &data,
+			Content: &raw,
 		}
 		dest := ws.WebsocketMessage{
 			Action: action,
@@ -569,9 +594,57 @@ func forwardDatakitLogMessages(frontConn, datakitConn *websocket.Conn, action st
 
 		if !resp.Success {
 			l.Warnf("failed to get log data: %s", resp.Message)
-			return fmt.Errorf("get log failed: %s", resp.Message)
+			return &logStreamError{code: resp.ErrorCode, message: "get log failed: " + resp.Message}
 		}
 
+		data := []byte{}
+		var chunkStart *int64
+		if len(raw) > 0 && raw[0] == '{' && useFrames {
+			var packet struct {
+				logStreamFrame
+				Data []byte `json:"data"`
+			}
+			if err := json.Unmarshal(raw, &packet); err != nil {
+				return err
+			}
+			if packet.Protocol != "dca-log-v1" {
+				return errors.New("invalid log frame protocol")
+			}
+			if packet.Kind == "page" {
+				packet.Text = sensitive.RedactLogString(packet.Text)
+				if err := frontConn.WriteJSON(packet.logStreamFrame); err != nil {
+					return nil
+				}
+				continue
+			}
+			if packet.Kind != "chunk" {
+				return errors.New("invalid log frame kind")
+			}
+			data = packet.Data
+			chunkStart = &packet.Start
+		} else if err := json.Unmarshal(raw, &data); err != nil {
+			return err
+		}
+		if useFrames {
+			var text string
+			var offsets []int64
+			var err error
+			if chunkStart != nil {
+				text, offsets, err = lineFramer.pushAt(data, *chunkStart)
+			} else {
+				text, err = lineFramer.push(data)
+			}
+			if err != nil {
+				return err
+			}
+			if text == "" {
+				continue
+			}
+			if err := frontConn.WriteJSON(logStreamFrame{Protocol: "dca-log-v1", Kind: "lines", Text: text, Offsets: offsets}); err != nil {
+				return nil
+			}
+			continue
+		}
 		data = []byte(sensitive.RedactLogString(string(data)))
 		if err := frontConn.WriteMessage(websocket.TextMessage, data); err != nil {
 			l.Warnf("failed to write message: %s, exit", err.Error())
@@ -610,7 +683,9 @@ func getHandler(action string) gin.HandlerFunc {
 // enables the management actions when the datakit is really connected.
 type datakitListItem struct {
 	*ws.DataKit
-	Alive bool `json:"alive"`
+	Alive              bool     `json:"alive"`
+	Collectors         []string `json:"collectors"`
+	InventoryUpdatedAt int64    `json:"inventory_updated_at"`
 }
 
 func datakitListItems(rows []ws.DataKit) []datakitListItem {
@@ -622,7 +697,7 @@ func datakitListItems(rows []ws.DataKit) []datakitListItem {
 		})
 	}
 
-	return items
+	return withCollectorInventories(items)
 }
 
 func datakitListItemsPtr(rows []*ws.DataKit) []datakitListItem {
@@ -638,7 +713,7 @@ func datakitListItemsPtr(rows []*ws.DataKit) []datakitListItem {
 		})
 	}
 
-	return items
+	return withCollectorInventories(items)
 }
 
 // hasLiveDatakit reports whether the datakit has a live websocket session.
@@ -735,10 +810,16 @@ func datakitByIDHandler(c *gin.Context) {
 		return
 	}
 
-	res, err := getDatakits(idStr, workspaceUUID)
+	var res []*ws.DataKit
+	if connIDs := c.Query("conn_ids"); connIDs != "" {
+		res, err = getDatakitsByConnection(connIDs, workspaceUUID)
+	} else {
+		res, err = getDatakits(idStr, workspaceUUID)
+	}
 	if err != nil {
 		l.Errorf("failed to query datakit list: %s", err.Error())
 		h.fatal(500, "failed to query datakit list")
+		return
 	}
 
 	h.success(datakitListItemsPtr(res))
@@ -788,6 +869,12 @@ func datakitOperationHandler(c *gin.Context) {
 	}
 
 	idStr := c.Query("ids")
+	// Legacy ids=all ignored the caller's filters and could operate on the
+	// entire workspace. Bulk callers must resolve and freeze explicit targets.
+	if idStr == "" || idStr == "all" {
+		h.fatal(http.StatusBadRequest, "explicit target host IDs are required")
+		return
+	}
 	workspaceUUID, err := c.Cookie(cookieWorkspaceUUID)
 	if err != nil || workspaceUUID == "" {
 		h.fatal(http.StatusBadRequest, "workspace_uuid not found")
@@ -825,19 +912,41 @@ type filterItem struct {
 	Value    []string `json:"value"`
 }
 
-const (
-	filterRelationAnd = "and"
-	filterRelationOr  = "or"
-)
-
 var globalHostTagFieldRegexp = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 
 func isGlobalHostTagFilterField(field string) bool {
 	return globalHostTagFieldRegexp.MatchString(field)
 }
 
-func globalHostTagJSONPath(field string) string {
-	return fmt.Sprintf(`$."%s"`, field)
+// Keep sorting in the database so page boundaries follow the same global order.
+// Only fixed SQL fragments can be selected by query parameters.
+func datakitListOrder(sortBy, sortOrder string) (string, error) {
+	if sortBy == "" {
+		sortBy = "id"
+	}
+	if sortOrder == "" {
+		sortOrder = "asc"
+	}
+	sortOrder = strings.ToLower(sortOrder)
+	if sortOrder != "asc" && sortOrder != "desc" {
+		return "", fmt.Errorf("invalid sort direction")
+	}
+	column := ""
+	switch sortBy {
+	case "id":
+		column = "id"
+	case "host_name":
+		column = "host_name collate nocase"
+	case "updated_at":
+		column = "updated_at"
+	default:
+		return "", fmt.Errorf("invalid sort field")
+	}
+	order := column + " " + sortOrder
+	if sortBy != "id" {
+		order += ", id " + sortOrder
+	}
+	return order, nil
 }
 
 // datakitListHandler is the handler for datakit list.
@@ -878,10 +987,15 @@ func datakitListHandler(c *gin.Context) {
 
 	filter := c.Query("filter")
 	search := c.Query("search")
+	orderSQL, err := datakitListOrder(c.Query("sortBy"), c.Query("sortOrder"))
+	if err != nil {
+		h.fatal(400, err.Error())
+		return
+	}
 
 	whereSQL, whereValues, err := getWhereSQL(workspaceUUID, filter, search)
 	if err != nil {
-		h.fatal(400, err.Error())
+		h.failHostFilter(err)
 		return
 	}
 
@@ -906,9 +1020,9 @@ func datakitListHandler(c *gin.Context) {
 			select id,runtime_id,arch,host_name,os,version,
 				ip,start_time,run_in_container,run_mode,usage_cores,conn_id,
 				updated_at,workspace_uuid,status,url,global_host_tags 
-			from datakit %s limit %d offset %d`
+			from datakit %s order by %s limit %d offset %d`
 		sql = fmt.Sprintf(sql,
-			whereSQL, pageSizeNum, (pageIndexNum-1)*pageSizeNum)
+			whereSQL, orderSQL, pageSizeNum, (pageIndexNum-1)*pageSizeNum)
 
 		err := datakitDB.Select(sql, &res, whereValues...)
 		if err != nil {
@@ -931,130 +1045,5 @@ end:
 }
 
 func getWhereSQL(workspaceUUID, filter, search string) (string, []any, error) {
-	var whereSQL string
-	var where strings.Builder
-	whereValues := []interface{}{}
-	where.WriteString("workspace_uuid=?")
-	whereValues = append(whereValues, workspaceUUID)
-
-	// filter out datakits that are not updated for more than maxUpdatedAtInterval
-	where.WriteString(" and updated_at > ?")
-	whereValues = append(whereValues, time.Now().Add(-maxUpdatedAtInterval).UnixMilli())
-
-	if search != "" {
-		placeholder := fmt.Sprintf("%%%s%%", search)
-		where.WriteString(` and (host_name like ? or ip like ?)`)
-		whereValues = append(whereValues, placeholder, placeholder)
-	}
-
-	if filter != "" {
-		filterParam := &filterParam{}
-		if err := json.Unmarshal([]byte(filter), filterParam); err != nil {
-			return "", whereValues, fmt.Errorf("invalid filed filter: %w", err)
-		}
-
-		if filterParam.Relation != filterRelationAnd && filterParam.Relation != filterRelationOr {
-			return "", whereValues, fmt.Errorf("invalid field relation %s", filterParam.Relation)
-		}
-
-		whereSQLs := []string{}
-		globalHostTagsWhereSQL := []string{}
-		whereSQLString := ""
-		whereGlobalHostTagsWhereSQLString := ""
-		values := []any{}
-		golbalHostTagsValues := []any{workspaceUUID}
-		for _, item := range filterParam.Items {
-			placeHolders := []string{}
-			wheres := []interface{}{}
-			for i := 0; i < len(item.Value); i++ {
-				placeHolders = append(placeHolders, "?")
-				wheres = append(wheres, item.Value[i])
-			}
-			if len(wheres) == 0 {
-				return "", whereValues, fmt.Errorf("invalid field value %s", item.Value)
-			}
-			inOperator := ""
-			matchOperator := ""
-
-			switch item.Operator {
-			case "not_in":
-				inOperator = "NOT IN"
-			case "in":
-				inOperator = "IN"
-			case "match":
-				matchOperator = "REGEXP"
-			case "not_match":
-				matchOperator = "NOT REGEXP"
-			}
-
-			if inOperator == "" && matchOperator == "" {
-				return "", whereValues, fmt.Errorf("invalid operator %s", item.Operator)
-			}
-
-			fieldName := item.Field
-			switch fieldName {
-			case "host_name", "os", "version":
-				if inOperator != "" {
-					whereSQLs = append(whereSQLs, fmt.Sprintf("%s %s (%s)", fieldName, inOperator, strings.Join(placeHolders, ",")))
-					values = append(values, wheres...)
-				}
-
-				if matchOperator != "" {
-					whereSQLs = append(whereSQLs, fmt.Sprintf("%s %s ?", fieldName, matchOperator))
-					values = append(values, item.Value[0])
-				}
-			default: // from global host tags
-				if !isGlobalHostTagFilterField(fieldName) {
-					return "", whereValues, fmt.Errorf("invalid field name %s", fieldName)
-				}
-				jsonPath := globalHostTagJSONPath(fieldName)
-				if inOperator != "" {
-					globalHostTagsWhereSQL = append(globalHostTagsWhereSQL,
-						fmt.Sprintf("(json_extract(tags, ?) %s (%s))",
-							inOperator, strings.Join(placeHolders, ",")))
-					golbalHostTagsValues = append(golbalHostTagsValues, jsonPath)
-					golbalHostTagsValues = append(golbalHostTagsValues, wheres...)
-				}
-				if matchOperator != "" {
-					globalHostTagsWhereSQL = append(globalHostTagsWhereSQL,
-						fmt.Sprintf("(json_extract(tags, ?) %s ?)",
-							matchOperator))
-					golbalHostTagsValues = append(golbalHostTagsValues, jsonPath)
-					golbalHostTagsValues = append(golbalHostTagsValues, item.Value[0])
-				}
-			}
-		}
-
-		if len(globalHostTagsWhereSQL) > 0 {
-			whereGlobalHostTagsWhereSQLString = strings.Join(globalHostTagsWhereSQL, fmt.Sprintf(" %s ", filterParam.Relation))
-			l.Info(whereGlobalHostTagsWhereSQLString)
-			globalHostTagsSQL := fmt.Sprintf("select distinct conn_id from global_host_tags where workspace_uuid=? and (%s)",
-				whereGlobalHostTagsWhereSQLString)
-
-			dkConnIDs := []string{}
-			if err := datakitDB.Select(globalHostTagsSQL, &dkConnIDs, golbalHostTagsValues...); err != nil {
-				l.Errorf("failed to query global host tags: %s", err.Error())
-				return "", whereValues, fmt.Errorf("failed to query global host tags: %w", err)
-			}
-
-			if len(dkConnIDs) > 0 {
-				whereSQLs = append(whereSQLs, fmt.Sprintf("(conn_id in ('%s'))", strings.Join((dkConnIDs), "','")))
-			} else if filterParam.Relation == filterRelationAnd {
-				return "", nil, nil
-			}
-		}
-
-		if len(whereSQLs) > 0 {
-			whereSQLString = strings.Join(whereSQLs, fmt.Sprintf(" %s ", filterParam.Relation))
-		}
-
-		where.WriteString(fmt.Sprintf(" AND (%s)", whereSQLString))
-		whereValues = append(whereValues, values...)
-	}
-
-	if where.Len() > 0 {
-		whereSQL = fmt.Sprintf("where %s", where.String())
-	}
-
-	return whereSQL, whereValues, nil
+	return hostWhereSQL(workspaceUUID, filter, search)
 }

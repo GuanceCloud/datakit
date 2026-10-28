@@ -135,6 +135,17 @@ func WriteFileAtomic(r io.Reader, target string, mode os.FileMode) error {
 	return nil
 }
 
+// HTTPStatusError reports an unsuccessful HTTP response without consuming its body.
+type HTTPStatusError struct {
+	URL        string
+	Status     string
+	StatusCode int
+}
+
+func (e *HTTPStatusError) Error() string {
+	return fmt.Sprintf("download %s: HTTP %s", e.URL, e.Status)
+}
+
 func Download(cli *http.Client, from, to string, progress, downloadOnly bool) error {
 	req, err := http.NewRequest("GET", from, nil)
 	if err != nil {
@@ -150,7 +161,7 @@ func Download(cli *http.Client, from, to string, progress, downloadOnly bool) er
 
 	defer resp.Body.Close() //nolint:errcheck
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download %s: HTTP %s", from, resp.Status)
+		return &HTTPStatusError{URL: from, Status: resp.Status, StatusCode: resp.StatusCode}
 	}
 	progbar := &WriteCounter{
 		Total: uint64(resp.ContentLength),

@@ -33,7 +33,7 @@ func TestPortListen(t *testing.T) {
 
 	h := newNetNsHandle(true, true, nns)
 
-	if v, err := h.tcpPortListen(nil); err != nil {
+	if v, err := currentListenerRefresh(t).read(); err != nil {
 		if skipPermissionDenied(t, err) {
 			return
 		}
@@ -95,16 +95,6 @@ func TestParseTCPStFromFileSkipsNonListenRows(t *testing.T) {
 	assert.Equal(t, string(TCPListen), ports[0].St)
 }
 
-func TestSortedPIDs(t *testing.T) {
-	got := sortedPIDs(map[int]struct{}{
-		30: {},
-		10: {},
-		0:  {},
-		20: {},
-	})
-	assert.Equal(t, []int{10, 20, 30}, got)
-}
-
 func TestSpanid(t *testing.T) {
 	spanID := "tpIhb+V93r4="
 
@@ -132,35 +122,35 @@ func TestMatch(t *testing.T) {
 
 func TestPortListenIndexQuery(t *testing.T) {
 	pr := &portListen{}
-	pr.Update("ns-1", []*tcpPortInf{
+	pr.Update("1", []*tcpPortInf{
 		{IP: "0.0.0.0", Port: 80, V6: false},
 		{IP: "::", Port: 443, V6: true},
 		{IP: "10.0.0.8", Port: 8080, V6: false},
 	})
 
-	assert.Equal(t, directionIncoming, pr.Query("ns-1", &PMeta{SrcIP: "1.2.3.4", SrcPort: 80}, false, true))
-	assert.Equal(t, directionIncoming, pr.Query("ns-1", &PMeta{SrcIP: "2001::1", SrcPort: 443}, true, true))
-	assert.Equal(t, directionIncoming, pr.Query("ns-1", &PMeta{SrcIP: "10.0.0.8", SrcPort: 8080}, false, true))
-	assert.Equal(t, directionUnknown, pr.Query("ns-1", &PMeta{SrcIP: "10.0.0.9", SrcPort: 8080}, false, true))
-	assert.Equal(t, directionUnknown, pr.Query("ns-1", &PMeta{SrcIP: "1.2.3.4", SrcPort: 80}, false, false))
+	assert.Equal(t, directionIncoming, pr.Query("1", &PMeta{SrcIP: "1.2.3.4", SrcPort: 80}, false, true))
+	assert.Equal(t, directionIncoming, pr.Query("1", &PMeta{SrcIP: "2001::1", SrcPort: 443}, true, true))
+	assert.Equal(t, directionIncoming, pr.Query("1", &PMeta{SrcIP: "10.0.0.8", SrcPort: 8080}, false, true))
+	assert.Equal(t, directionUnknown, pr.Query("1", &PMeta{SrcIP: "10.0.0.9", SrcPort: 8080}, false, true))
+	assert.Equal(t, directionUnknown, pr.Query("1", &PMeta{SrcIP: "1.2.3.4", SrcPort: 80}, false, false))
 }
 
 func TestPortListenUpdateDedupByFingerprint(t *testing.T) {
 	pr := &portListen{}
 
-	changed := pr.Update("ns-1", []*tcpPortInf{
+	changed := pr.Update("1", []*tcpPortInf{
 		{IP: "10.0.0.8", Port: 8080, V6: false, St: string(TCPListen)},
 		{IP: "0.0.0.0", Port: 80, V6: false, St: string(TCPListen)},
 	})
 	assert.True(t, changed)
 
-	changed = pr.Update("ns-1", []*tcpPortInf{
+	changed = pr.Update("1", []*tcpPortInf{
 		{IP: "0.0.0.0", Port: 80, V6: false, St: string(TCPListen)},
 		{IP: "10.0.0.8", Port: 8080, V6: false, St: string(TCPListen)},
 	})
 	assert.False(t, changed)
 
-	changed = pr.Update("ns-1", []*tcpPortInf{
+	changed = pr.Update("1", []*tcpPortInf{
 		{IP: "0.0.0.0", Port: 81, V6: false, St: string(TCPListen)},
 	})
 	assert.True(t, changed)
@@ -725,20 +715,6 @@ func TestNetnsHandleCloseWithClosedFD(t *testing.T) {
 	nns.close()
 }
 
-func TestPortListenInitialDelayForHostNet(t *testing.T) {
-	assert.Zero(t, portListenInitialDelay("anything", true))
-	assert.Zero(t, portListenInitialDelay("", false))
-	assert.Zero(t, portListenInitialDelay(NSUNKNOWN, false))
-}
-
-func TestPortListenInitialDelayForContainerNetns(t *testing.T) {
-	delayA := portListenInitialDelay("4026532999", false)
-	delayB := portListenInitialDelay("4026532999", false)
-	assert.Equal(t, delayA, delayB)
-	assert.GreaterOrEqual(t, delayA, containerPortListenInitialDelayBase)
-	assert.Less(t, delayA, containerPortListenInitialDelayBase+containerPortListenInitialDelayJitter)
-}
-
 func TestShouldDeferContainerBootstrap(t *testing.T) {
 	budget := 1
 	nsInf := &netnsInformation{bootstrapPending: true}
@@ -783,7 +759,7 @@ func TestPrepareNamespaceCaptureWorkKeepsHostDirectWhenFallbackBudgetZero(t *tes
 
 	slots := 0
 	monitor := &netlogMonitor{}
-	monitor.prepareNamespaceCaptureWork(work, time.Now(), false, &slots)
+	monitor.prepareNamespaceCaptureWork(work, time.Now(), &slots)
 
 	_, ok := work.hostTPs[key]
 	assert.True(t, ok)
@@ -813,7 +789,7 @@ func TestPrepareNamespaceCaptureWorkSkipsFallbackOpenWhenBudgetZero(t *testing.T
 
 	slots := 0
 	monitor := &netlogMonitor{}
-	monitor.prepareNamespaceCaptureWork(work, time.Now(), false, &slots)
+	monitor.prepareNamespaceCaptureWork(work, time.Now(), &slots)
 
 	_, ok := work.containerTPs[key]
 	assert.False(t, ok)
@@ -842,7 +818,7 @@ func TestPrepareNamespaceCaptureWorkReservesFallbackSlotsDeterministically(t *te
 
 	slots := 1
 	monitor := &netlogMonitor{}
-	monitor.prepareNamespaceCaptureWork(work, time.Now(), false, &slots)
+	monitor.prepareNamespaceCaptureWork(work, time.Now(), &slots)
 
 	_, keepB := work.containerTPs[keyB]
 	_, keepA := work.containerTPs[keyA]
@@ -945,66 +921,6 @@ func TestPacketReadTimeoutDetection(t *testing.T) {
 	assert.False(t, isPacketReadTimeout(fmt.Errorf("other error")))
 }
 
-func TestShouldTripFallbackFuse(t *testing.T) {
-	origLimit := maxFallbackSocketLimit
-	maxFallbackSocketLimit = 8
-	defer func() { maxFallbackSocketLimit = origLimit }()
-
-	trip, reason := shouldTripFallbackFuse(fallbackProtectionSnapshot{})
-	assert.False(t, trip)
-	assert.Empty(t, reason)
-
-	trip, reason = shouldTripFallbackFuse(fallbackProtectionSnapshot{
-		active:  8,
-		pending: 2,
-	})
-	assert.True(t, trip)
-	assert.Contains(t, reason, "socket_saturation")
-
-	trip, reason = shouldTripFallbackFuse(fallbackProtectionSnapshot{
-		active: 1,
-		drops:  fallbackFuseDropThreshold,
-	})
-	assert.True(t, trip)
-	assert.Contains(t, reason, "drop_burst")
-
-	trip, reason = shouldTripFallbackFuse(fallbackProtectionSnapshot{
-		active:  1,
-		freezes: fallbackFuseFreezeThreshold,
-	})
-	assert.True(t, trip)
-	assert.Contains(t, reason, "queue_freeze")
-}
-
-func TestTripFallbackFuseStopsOnlyFallback(t *testing.T) {
-	m := &netlogMonitor{
-		netnsInfo: map[string]*netnsInformation{
-			"host":  {hostNS: true},
-			"pod-a": {hostNS: false},
-		},
-		captures: map[string]*namespaceCaptureRuntime{
-			"host": {ifaces: map[[2]string]*ifaceInfomation{
-				{"eth0", "aa"}: {sharedHostPeer: false},
-			}},
-			"pod-a": {ifaces: map[[2]string]*ifaceInfomation{
-				{"eth0", "bb"}:  {sharedHostPeer: false},
-				{"veth0", "cc"}: {sharedHostPeer: true},
-			}},
-		},
-	}
-
-	now := time.Now()
-	m.tripFallbackFuse(now, "test")
-
-	assert.True(t, m.fallbackFuseActive(now.Add(time.Second)))
-	assert.Equal(t, "test", m.lastFallbackFuseReason)
-	assert.Equal(t, 1, m.captures["host"].size())
-	assert.Equal(t, 1, m.captures["pod-a"].size())
-	_, keepShared := m.captures["pod-a"].ifaces[[2]string{"veth0", "cc"}]
-	assert.True(t, keepShared)
-	assert.True(t, m.netnsInfo["pod-a"].bootstrapPending)
-}
-
 func TestPt(t *testing.T) {
 	msg := map[string]any{
 		"tcp": map[string]any{
@@ -1027,90 +943,6 @@ func TestPt(t *testing.T) {
 
 	v, _ := json.Marshal(msg)
 	t.Log(string(v))
-}
-
-func TestRetrans(t *testing.T) {
-	rec := tcpRetransAndReorder{}
-
-	elems := []*tcpSortElem{
-		{
-			idx:    0,
-			txRx:   directionTX,
-			seq:    100,
-			len:    10,
-			ackSeq: 20,
-		},
-		{
-			idx:    1,
-			txRx:   directionRX,
-			seq:    20,
-			len:    10,
-			ackSeq: 120,
-		},
-		{
-			idx:    2,
-			txRx:   directionTX,
-			seq:    130,
-			len:    10,
-			ackSeq: 30,
-		},
-		{
-			idx:    3,
-			txRx:   directionTX,
-			seq:    120,
-			len:    10,
-			ackSeq: 30,
-		},
-		{
-			idx:    4,
-			txRx:   directionTX,
-			seq:    120,
-			len:    10,
-			ackSeq: 30,
-		},
-		{
-			idx:    5,
-			txRx:   directionRX,
-			seq:    30,
-			len:    10,
-			ackSeq: 140,
-		},
-		{
-			idx:    6,
-			txRx:   directionTX,
-			seq:    140,
-			len:    0,
-			ackSeq: 40,
-		},
-
-		{
-			idx:    7,
-			txRx:   directionTX,
-			seq:    140,
-			len:    0,
-			ackSeq: 39,
-		},
-		{
-			idx:    8,
-			txRx:   directionTX,
-			seq:    140,
-			len:    0,
-			ackSeq: 39,
-		},
-	}
-
-	var counter int
-	for _, e := range elems {
-		if r := rec.insert(e); r == 1 {
-			counter++
-		}
-	}
-
-	t.Log(elems)
-
-	assert.Equal(t, []tcpSortElem{*elems[0], *elems[3], *elems[4], *elems[2], *elems[7], *elems[8], *elems[6]}, rec.txPkts) // tx
-	assert.Equal(t, []tcpSortElem{*elems[1], *elems[5]}, rec.rxPkts)
-	assert.Equal(t, 2, counter)
 }
 
 // func TestM(t *testing.T) {

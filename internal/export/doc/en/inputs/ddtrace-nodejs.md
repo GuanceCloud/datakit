@@ -3,7 +3,6 @@ title     : 'DDTrace NodeJS'
 summary   : 'Tracing NodeJS applications with DDTrace'
 tagsGroup: 'Observability Tools'
 tags:
-  - 'LANGUAGE'
   - 'TRACING'
 __int_icon: 'icon/ddtrace'
 ---

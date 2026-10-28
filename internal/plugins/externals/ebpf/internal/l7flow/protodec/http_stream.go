@@ -324,8 +324,16 @@ func (dec *httpDecPipe) beginMessage(s *httpStream, txRx comm.NICDirection, last
 				dec.direction = comm.DOut
 			}
 		}
-		if dec.direction == comm.DIn && thrTr != nil {
-			inf.meta.InnerID = thrTr.Insert(dec.direction, int32(s.first.PID), s.first.Thread, last.TSTail)
+		if dec.direction == comm.DIn {
+			// net/http can peek the next request from a background goroutine.
+			// The reader completing its headers owns the handler, while the
+			// first byte still supplies the request's time and TCP position.
+			if last.Thread != [2]uint64{} {
+				inf.meta.Threads[0] = last.Thread
+			}
+			if thrTr != nil {
+				inf.meta.InnerID = thrTr.Insert(dec.direction, int32(s.first.PID), inf.meta.Threads[0], last.TSTail)
+			}
 		}
 		s.inf = inf
 		dec.inf = inf
@@ -478,4 +486,33 @@ func ownedHTTPMethod(method string) string {
 	default:
 		return strings.Clone(method)
 	}
+}
+
+// RecoverGap never scans for header-looking bytes. Only a known body range can
+// be skipped without losing the FIFO request/response pairing.
+func (dec *httpDecPipe) RecoverGap(direction comm.NICDirection, missing uint32) bool {
+	if dec.desynced || dec.upgraded || missing == 0 || len(dec.deferredResponses) > 0 {
+		return false
+	}
+	index := 0
+	if direction == comm.NICDIngress {
+		index = 1
+	} else if direction != comm.NICDEgress {
+		return false
+	}
+	stream := &dec.streams[index]
+	if stream.inf == nil || stream.interim || (stream.mode != httpBodyFixed && stream.mode != httpBodyChunk) || int64(missing) > stream.remaining {
+		return false
+	}
+	stream.inf.incomplete = true
+	stream.remaining -= int64(missing)
+	if stream.remaining == 0 {
+		if stream.mode == httpBodyChunk {
+			stream.mode = httpBodyChunkCRLF
+			stream.remaining = 2
+		} else {
+			dec.finishMessage(stream)
+		}
+	}
+	return true
 }

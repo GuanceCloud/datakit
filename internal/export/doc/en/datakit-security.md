@@ -1,8 +1,26 @@
 # DataKit Security
 
-Some DataKit collectors need to read host files, access host networks, or load eBPF programs. Required permissions depend on the enabled collectors and deployment mode. This document explains common permissions for Kubernetes node deployments and how to adjust them.
+This document covers CA trust store updates and common permissions for Kubernetes node deployments, including how to adjust them.
+
+## eMudhra Incident Response {#emudhra}
+
+In October 2026, weak keys were discovered in eight eMudhra intermediate CA certificates. Attackers can use these keys to forge certificates and impersonate servers to clients that still trust the affected chains. See [Cloudflare's incident report](https://blog.cloudflare.com/emudhra-certificate-compromise/){:target="_blank"} for details.
+
+**DataKit v2** upgraded to Go 1.26.10 in [2.16.1](changelog-2026.md#cl-2.16.1) to reject affected chains during certificate verification. Upgrade to that release or later.
+
+**DataKit v1** remains pinned to Go 1.19.12 for compatibility and requires CA trust store updates according to deployment mode:
+
+1. **Container images**: CA trust store updates are included for 1.94.3. This version has not been released; it will be released after the UOS base image update. Once available, pull the new image and redeploy.
+2. **Linux hosts**: Update system CAs yourself and restart DataKit. On Ubuntu, install the fixed package for your OS release listed in [USN-8944-1](https://ubuntu.com/security/notices/USN-8944-1){:target="_blank"}. For example, Ubuntu 22.04 requires `ca-certificates` version `20260816ubuntu0.22.04.1` or later. Follow vendor guidance for other distributions or offline hosts. Upgrading DataKit alone does not update system CAs.
+3. **Windows hosts**: Confirm receipt of Microsoft's certificate trust list (CTL) updates for this incident; hosts that have received them need no additional CA import. If automatic updates are disabled or the host is offline, ask the administrator to apply the updates following [Microsoft's guidance](https://learn.microsoft.com/en-us/windows-server/identity/ad-cs/configure-trusted-roots-disallowed-certificates){:target="_blank"}, then restart DataKit.
+
+If you configure `ca_certs`, or set `SSL_CERT_FILE` / `SSL_CERT_DIR` for DataKit on Linux, also review and update the corresponding CA files or directories.
+
+After updating, restart DataKit v1 by running `datakit service -R` with administrator privileges. Check the runtime logs for certificate verification errors and confirm that newly collected data continues to arrive on the platform.
 
 ## Privilege Details {#permission-details}
+
+Some DataKit collectors need to read host files, access host networks, or load eBPF programs. Required permissions depend on the enabled collectors and deployment mode.
 
 ### Pod-Level Privileges {#pod-permissions}
 

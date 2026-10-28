@@ -80,42 +80,6 @@ func TestConntrackOffsetsReady(t *testing.T) {
 	assert.True(t, conntrackOffsetsReady(offset))
 }
 
-func TestKernelGuessNeedsSelectiveProbes(t *testing.T) {
-	assert.True(t, kernelGuessNeedsTCP4(nil))
-	assert.True(t, kernelGuessNeedsUDP4(nil))
-	assert.True(t, kernelGuessNeedsTCP6(nil))
-	assert.True(t, kernelGuessNeedsSocket(nil))
-
-	offset := &OffsetGuessC{
-		offset_tcp_segs_in:     101,
-		offset_tcp_segs_out:    102,
-		offset_inet_sport:      1,
-		offset_sk_dport:        2,
-		offset_tcp_sk_srtt_us:  3,
-		offset_tcp_sk_mdev_us:  4,
-		offset_sk_daddr:        5,
-		offset_sk_net:          6,
-		offset_ns_common_inum:  7,
-		offset_sk_family:       8,
-		offset_flowi4_daddr:    9,
-		offset_flowi4_saddr:    10,
-		offset_flowi4_dport:    11,
-		offset_flowi4_sport:    12,
-		offset_sk_v6_daddr:     13,
-		offset_sk_v6_rcv_saddr: 14,
-		offset_socket_sk:       15,
-	}
-
-	assert.False(t, kernelGuessNeedsTCP4(offset))
-	assert.False(t, kernelGuessNeedsUDP4(offset))
-	assert.False(t, kernelGuessNeedsTCP6(offset))
-	assert.False(t, kernelGuessNeedsSocket(offset))
-
-	offset.offset_socket_sk = 0
-	assert.True(t, kernelGuessNeedsSocket(offset))
-	assert.False(t, kernelGuessNeedsTCP4(offset))
-}
-
 func TestBTFNamespaceOffsetIncludesNetContainer(t *testing.T) {
 	u32 := &btf.Int{Name: "unsigned int", Size: 4}
 	ns := &btf.Struct{Name: "ns_common", Size: 20, Members: []btf.Member{{Name: "inum", Type: u32, Offset: 128}}}

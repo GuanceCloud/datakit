@@ -1,0 +1,10 @@
+// Shared by custom controls and portaled dialogs; Ant Design uses theme.ts.
+html[data-dca-brand='truewatch'] {
+  --dca-brand-color: #ec3c40;
+  --dca-brand-focus-shadow: #ec3c4015;
+  --dca-accent: #ec3c40;
+  --dca-tab-text: #222222;
+  --dca-selection-bg: #fff1f0;
+  --dca-selection-border: #ffcacc;
+  --dca-selection-text: #b42c30;
+}

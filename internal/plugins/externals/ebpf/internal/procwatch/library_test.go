@@ -12,10 +12,15 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
 )
 
@@ -45,6 +50,8 @@ func TestLibraryTrackerScanDetectsChanges(t *testing.T) {
 	current := map[string]struct{}{
 		"/tmp/libssl.so": {},
 	}
+	now := time.Unix(1000, 0)
+	tracker.now = func() time.Time { return now }
 	tracker.targetFn = fakeLibraryTarget
 	tracker.scanFn = func(*regexp.Regexp) map[string]struct{} {
 		out := make(map[string]struct{}, len(current))
@@ -78,6 +85,11 @@ func TestLibraryTrackerScanDetectsChanges(t *testing.T) {
 	if got := attached; !reflect.DeepEqual(got, []string{"/tmp/libcrypto.so"}) {
 		t.Fatalf("attached = %v, want [/tmp/libcrypto.so]", got)
 	}
+	if len(detached) != 0 {
+		t.Fatal("restart grace detached the old library immediately")
+	}
+	now = now.Add(procwatchDetachGracePeriod)
+	tracker.Scan()
 	if got := detached; !reflect.DeepEqual(got, []string{"/tmp/libssl.so"}) {
 		t.Fatalf("detached = %v, want [/tmp/libssl.so]", got)
 	}
@@ -232,6 +244,8 @@ func TestLibraryAliasesRetainBindingUntilLastReference(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	now := time.Unix(1000, 0)
+	tracker.now = func() time.Time { return now }
 	tracker.targetFn = resolveLibraryTarget
 	current := map[string]struct{}{one: {}, two: {}}
 	tracker.scanFn = func(*regexp.Regexp) map[string]struct{} { return current }
@@ -253,10 +267,17 @@ func TestLibraryAliasesRetainBindingUntilLastReference(t *testing.T) {
 		t.Fatal(err)
 	}
 	tracker.Scan()
+	if attaches != 2 || detaches != 0 {
+		t.Fatal("replacement was delayed or old library detached without grace", attaches, detaches)
+	}
+	now = now.Add(procwatchDetachGracePeriod)
+	tracker.Scan()
 	if attaches != 2 || detaches != 1 {
 		t.Fatal("replaced inode reused old offsets", attaches, detaches)
 	}
 	clear(current)
+	tracker.Scan()
+	now = now.Add(procwatchDetachGracePeriod)
 	tracker.Scan()
 	if detaches != 2 || len(tracker.bindings) != 0 {
 		t.Fatal("last alias leaked a probe", detaches)
@@ -276,11 +297,15 @@ func TestLibraryDetachFailureKeepsOwnedReferenceForRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	now := time.Unix(1000, 0)
+	tracker.now = func() time.Time { return now }
 	tracker.targetFn = fakeLibraryTarget
 	current := map[string]struct{}{"/test/libssl.so": {}}
 	tracker.scanFn = func(*regexp.Regexp) map[string]struct{} { return current }
 	tracker.Scan()
 	clear(current)
+	tracker.Scan()
+	now = now.Add(procwatchDetachGracePeriod)
 	tracker.Scan()
 	if len(tracker.bindings) != 1 {
 		t.Fatal("failed detach discarded ownership")
@@ -329,6 +354,8 @@ func TestLibraryTrackerStatusFollowsAliasAndLifetime(t *testing.T) {
 	}
 	paths = map[string]struct{}{}
 	tracker.Scan()
+	now = now.Add(procwatchDetachGracePeriod)
+	tracker.Scan()
 	for _, status := range exporter.SnapshotKernelFunctionStatus() {
 		if status.Program == uid {
 			t.Fatal("detached library status retained", status)
@@ -343,5 +370,112 @@ func TestLibraryTrackerStatusFollowsAliasAndLifetime(t *testing.T) {
 		if status.Program == uid {
 			t.Fatal("canceled retry status retained", status)
 		}
+	}
+}
+
+func TestLibraryRestartGapDoesNotReattachProbes(t *testing.T) {
+	now := time.Unix(1000, 0)
+	current := map[string]struct{}{"/test/libssl.so": {}}
+	attaches, detaches := 0, 0
+	tracker, err := NewLibraryTracker([]HookRule{{
+		Re:     regexp.MustCompile("libssl"),
+		Attach: func(LibraryTarget) error { attaches++; return nil },
+		Detach: func(LibraryTarget) error { detaches++; return nil },
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker.now = func() time.Time { return now }
+	tracker.targetFn = fakeLibraryTarget
+	tracker.scanFn = func(*regexp.Regexp) map[string]struct{} { return current }
+	tracker.Scan()
+	for round := 0; round < 100; round++ {
+		clear(current)
+		tracker.Scan()
+		now = now.Add(time.Second)
+		current["/test/libssl.so"] = struct{}{}
+		tracker.Scan()
+	}
+	if attaches != 1 || detaches != 0 {
+		t.Fatalf("restart gaps churned probes: attach=%d detach=%d", attaches, detaches)
+	}
+	clear(current)
+	tracker.Scan()
+	now = now.Add(procwatchDetachGracePeriod)
+	tracker.Scan()
+	if attaches != 1 || detaches != 1 || len(tracker.bindings) != 0 {
+		t.Fatalf("idle probe retained: attach=%d detach=%d bindings=%d", attaches, detaches, len(tracker.bindings))
+	}
+}
+
+func TestLibraryIdleGraceYieldsToWholeNewSet(t *testing.T) {
+	attaches, detaches := 0, 0
+	tracker, err := NewLibraryTracker([]HookRule{{
+		Re:     regexp.MustCompile("."),
+		Attach: func(LibraryTarget) error { attaches++; return nil },
+		Detach: func(LibraryTarget) error { detaches++; return nil },
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker.bindings = make(map[libraryKey]libraryBinding, libraryInventoryLimit)
+	for n := 0; n < libraryInventoryLimit; n++ {
+		tracker.bindings[libraryKey{identity: uint64(n + 1)}] = libraryBinding{target: LibraryTarget{UID: "idle-" + strconv.Itoa(n)}}
+	}
+	paths := map[string]struct{}{"1": {}} // One existing library remains active.
+	for n := 0; n < 100; n++ {
+		paths[strconv.Itoa(libraryInventoryLimit+n+1)] = struct{}{}
+	}
+	tracker.scanFn = func(*regexp.Regexp) map[string]struct{} { return paths }
+	tracker.targetFn = func(path string) (LibraryTarget, error) {
+		key, err := strconv.ParseUint(path, 10, 64)
+		return LibraryTarget{Path: path, identity: key}, err
+	}
+	tracker.Scan()
+	if attaches != 100 || detaches != 100 || len(tracker.bindings) != libraryInventoryLimit {
+		t.Fatalf("grace blocked discovery: attach=%d detach=%d bindings=%d", attaches, detaches, len(tracker.bindings))
+	}
+	if _, ok := tracker.bindings[libraryKey{identity: 1}]; !ok {
+		t.Fatal("live target evicted")
+	}
+}
+
+func TestLibraryGroupValidatesAllAddressesBeforeFileWork(t *testing.T) {
+	err := attachLibraryProgramsWithUID(&bpfutil.Runtime{}, "not-opened", "not-opened", "test",
+		[]string{"uprobe__first", "uprobe__missing"}, map[string]uint64{"first": 123})
+	if err == nil || !strings.Contains(err.Error(), "unresolved TLS symbol missing") {
+		t.Fatal("group started I/O before validating all offsets", err)
+	}
+}
+
+func TestLibraryIdleGraceYieldsOnKernelResourcePressure(t *testing.T) {
+	current := map[string]struct{}{"/test/old.so": {}}
+	occupied := false
+	attempts, detaches := 0, 0
+	tracker, err := NewLibraryTracker([]HookRule{{
+		Re: regexp.MustCompile("[.]so$"),
+		Attach: func(target LibraryTarget) error {
+			if target.Path == "/test/old.so" {
+				occupied = true
+				return nil
+			}
+			attempts++
+			if occupied {
+				return errors.Join(errors.New("wrapped attach failure"), unix.EMFILE)
+			}
+			return nil
+		},
+		Detach: func(LibraryTarget) error { occupied = false; detaches++; return nil },
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker.targetFn = fakeLibraryTarget
+	tracker.scanFn = func(*regexp.Regexp) map[string]struct{} { return current }
+	tracker.Scan()
+	current = map[string]struct{}{"/test/new.so": {}}
+	tracker.Scan()
+	if attempts != 2 || detaches != 1 || len(tracker.bindings) != 1 || len(tracker.retries) != 0 {
+		t.Fatalf("idle grace consumed new target resources: attempts=%d detaches=%d bindings=%d retries=%d", attempts, detaches, len(tracker.bindings), len(tracker.retries))
 	}
 }

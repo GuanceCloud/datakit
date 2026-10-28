@@ -4,6 +4,7 @@
 package l4log
 
 import (
+	"math"
 	"testing"
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/netflow"
@@ -183,4 +184,67 @@ func BenchmarkFlowAggHTTPAppend(b *testing.B) {
 		}
 		agg.Append(info, stats, "42", false, true, nicIPList, 15)
 	}
+}
+
+func TestTCPAggregateRollsUpClientPorts(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		dir      conndirection
+		service  uint16
+		incoming bool
+	}{
+		{"unknown incoming", directionUnknown, 8080, true},
+		{"incoming", directionIncoming, 8080, true},
+		{"outgoing", directionOutgoing, 8080, false},
+		{"incoming high service", directionIncoming, 45000, true},
+		{"outgoing high service", directionOutgoing, 45000, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var agg FlowAggTCP
+			for _, first := range []int{10000, 50000} {
+				for port := first; port < first+1000; port++ {
+					info := PMeta{SrcIP: "10.20.30.40", DstIP: "10.20.30.50", SrcPort: uint16(port), DstPort: tc.service}
+					if tc.incoming {
+						info.SrcPort, info.DstPort = info.DstPort, info.SrcPort
+					}
+					agg.Append(&info, &TCPMetrics{BytesRead: 64, BytesWritten: 128, recEstab: true}, "42", tc.dir, false, true, []string{"10.20.30.40"})
+				}
+			}
+			if agg.Len() != 1 {
+				t.Fatalf("2000 client ports produced %d aggregate rows", agg.Len())
+			}
+			for key, value := range agg.data {
+				service, client := key.DPort, key.SPort
+				wantDirection := netflow.DirectionOutgoing
+				if tc.incoming {
+					service, client = key.SPort, key.DPort
+					wantDirection = netflow.DirectionIncoming
+				}
+				wantService := uint32(tc.service)
+				if tc.dir == directionUnknown {
+					wantDirection, wantService = netflow.DirectionUnknown, math.MaxUint32
+				}
+				if key.direction != wantDirection || service != wantService || client != math.MaxUint32 {
+					t.Fatalf("incorrect service endpoint: %+v", key)
+				}
+				count := int64(2000)
+				if value.bytesRead != count*64 || value.bytesWritten != count*128 || value.tcpEstablished != count {
+					t.Fatalf("incorrect accounting: %+v", value)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkTCPUnknownPortFanout(b *testing.B) {
+	var agg FlowAggTCP
+	info := PMeta{SrcIP: "172.16.161.45", DstIP: "172.16.162.15", DstPort: 3306}
+	nics := []string{info.SrcIP}
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		info.SrcPort = uint16(1024 + i%60000)
+		metrics := TCPMetrics{BytesRead: 64, BytesWritten: 128, recEstab: true}
+		agg.Append(&info, &metrics, "42", directionUnknown, false, true, nics)
+	}
+	b.ReportMetric(float64(agg.Len()), "rows")
 }

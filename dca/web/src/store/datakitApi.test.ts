@@ -59,6 +59,12 @@ describe('datakitApi url builder', () => {
     expect(url).not.toContain('search=prod&debug=true');
   });
 
+  it('includes sorting in the server pagination request', () => {
+    require('./datakitApi');
+    const request = mockBuilder.query.mock.calls[1][0].query({pageIndex:2,pageSize:5,sortBy:'host_name',sortOrder:'desc'});
+    expect(request.url).toBe('/api/datakit/list?pageIndex=2&pageSize=5&sortBy=host_name&sortOrder=desc');
+  });
+
   it('encodes raw filter JSON exactly once', () => {
     const { buildDatakitURL } = require('./datakitApi');
     const filter = JSON.stringify({
@@ -118,26 +124,29 @@ describe('datakitApi url builder', () => {
       method: 'get',
     });
 
-    expect(mockBuilder.query.mock.calls[3][0].query()).toEqual({
+    expect(mockBuilder.query.mock.calls[5][0].query()).toEqual({
       url: '/api/datakit/searchValue',
       method: 'get',
     });
 
-    expect(mockBuilder.query.mock.calls[5][0].query({ id: 'dk&1' })).toEqual({
+    expect(mockBuilder.query.mock.calls[7][0].query({ id: 'dk&1' })).toEqual({
       url: '/api/datakit/filter?datakit_id=dk%261',
     });
 
-    expect(mockBuilder.query.mock.calls[6][0].query({ id: 'dk&1' })).toEqual({
+    expect(mockBuilder.query.mock.calls[8][0].query({ id: 'dk&1' })).toEqual({
       url: '/api/datakit/restart?datakit_id=dk%261',
       method: 'PUT',
     });
 
-    expect(mockBuilder.query.mock.calls[7][0].query({ id: 'dk&1' })).toEqual({
-      url: '/api/datakit/upgrade?datakit_id=dk%261',
+    expect(mockBuilder.query.mock.calls[9][0].query({ id: 'dk&1', targetVersion: '1.94.2' })).toEqual({
+      url: '/api/datakit/upgrade?datakit_id=dk%261&version=1.94.2',
       method: 'POST',
     });
+    expect(mockBuilder.query.mock.calls[9][0].query({ id: 'dk&1', targetVersion: '2.15.0-rc1' }).url)
+      .toBe('/api/datakit/upgrade?datakit_id=dk%261&version=2.15.0-rc1');
+    expect(() => mockBuilder.query.mock.calls[9][0].query({ id: 'dk&1' })).toThrow('target version is required');
 
-    expect(mockBuilder.query.mock.calls[8][0].query({ ids: 'dk-1,dk&2', type: 'upgrade/reload' })).toEqual({
+    expect(mockBuilder.query.mock.calls[10][0].query({ ids: 'dk-1,dk&2', type: 'upgrade/reload' })).toEqual({
       url: '/api/datakit/operation/upgrade%2Freload?ids=dk-1%2Cdk%262',
       method: 'POST',
     });

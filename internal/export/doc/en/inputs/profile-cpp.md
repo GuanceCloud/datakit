@@ -3,7 +3,6 @@ title     : 'Profiling C++'
 summary   : 'Profling C++ applications'
 tagsGroup: 'Observability Tools'
 tags:
-  - 'LANGUAGE'
   - 'PROFILE'
 __int_icon: 'icon/profiling'
 ---

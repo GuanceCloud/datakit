@@ -1,9 +1,1 @@
-.container {
-  .status {
-    width: 60px;
-    height: 25px;
-    line-height: 25px;
-    text-align: center;
-    color: #fff;
-  }
-}
+.container { .status { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; font-size: 12px; } .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: currentColor; } }

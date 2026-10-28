@@ -27,15 +27,84 @@ var otelMetricPoints = prometheus.NewSummaryVec(
 	},
 )
 
+var (
+	securityContextRecords = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: "datakit",
+			Subsystem: "input_opentelemetry",
+			Name:      "beacon_security_records_total",
+			Help:      "Beacon security OTLP log records by source and processing result.",
+		},
+		[]string{"source", "result"},
+	)
+	securityContextCacheEvents = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: "datakit",
+			Subsystem: "input_opentelemetry",
+			Name:      "beacon_security_cache_events_total",
+			Help:      "Beacon security cache lifecycle events.",
+		},
+		[]string{"action"},
+	)
+	securityContextCacheEntries = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Namespace: "datakit",
+			Subsystem: "input_opentelemetry",
+			Name:      "beacon_security_cache_entries",
+			Help:      "Current Beacon security cache entries.",
+		},
+		[]string{"type"},
+	)
+	securityContextCacheBytes = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Namespace: "datakit",
+			Subsystem: "input_opentelemetry",
+			Name:      "beacon_security_cache_bytes",
+			Help:      "Current approximate Beacon security cache size in bytes.",
+		},
+		[]string{"type"},
+	)
+	securityContextPoints = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: "datakit",
+			Subsystem: "input_opentelemetry",
+			Name:      "beacon_security_points_total",
+			Help:      "Beacon security points by category and delivery result.",
+		},
+		[]string{"category", "result"},
+	)
+	securityContextRejectedRecords = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: "datakit",
+			Subsystem: "input_opentelemetry",
+			Name:      "beacon_security_rejected_log_records_total",
+			Help:      "Rejected Beacon security OTLP log records by source and reason.",
+		},
+		[]string{"source", "reason"},
+	)
+)
+
 func Metrics() []prometheus.Collector {
 	return []prometheus.Collector{
 		otelMetricPoints,
+		securityContextRecords,
+		securityContextCacheEvents,
+		securityContextCacheEntries,
+		securityContextCacheBytes,
+		securityContextPoints,
+		securityContextRejectedRecords,
 	}
 }
 
 func doRegister() {
 	metrics.MustRegister(
 		otelMetricPoints,
+		securityContextRecords,
+		securityContextCacheEvents,
+		securityContextCacheEntries,
+		securityContextCacheBytes,
+		securityContextPoints,
+		securityContextRejectedRecords,
 	)
 }
 

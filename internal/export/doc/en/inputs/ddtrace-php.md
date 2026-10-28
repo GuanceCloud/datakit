@@ -3,7 +3,6 @@ title     : 'DDTrace PHP'
 summary   : 'Tracing PHP applications with DDTrace'
 tagsGroup: 'Observability Tools'
 tags:
-  - 'LANGUAGE'
   - 'TRACING'
 __int_icon: 'icon/ddtrace'
 ---

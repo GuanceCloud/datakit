@@ -7,7 +7,7 @@ jest.mock('src/store/consoleApi', () => ({
   useLazyGetAccountPermissionsQuery: () => [mockTrigger, queryState],
 }));
 
-import { useIsAdmin } from './useIsAdmin';
+import { useIsAdmin, useCanManageDatakit } from './useIsAdmin';
 
 describe('useIsAdmin', () => {
   beforeEach(() => {
@@ -47,5 +47,18 @@ describe('useIsAdmin', () => {
     await waitFor(() => {
       expect(result.current).toBe(false);
     });
+  });
+
+  it('allows custom roles with DCA configuration permission', () => {
+    queryState.data = { code: 200, content: { roles: ['customRole'], permissions: ['dca.*'] } };
+    const { result } = renderHook(() => useCanManageDatakit());
+    expect(result.current).toBe(true);
+    expect(mockTrigger).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not infer mutation permission from an admin role alone', () => {
+    queryState.data = { code: 200, content: { roles: ['owner'], permissions: [] } };
+    const { result } = renderHook(() => useCanManageDatakit());
+    expect(result.current).toBe(false);
   });
 });

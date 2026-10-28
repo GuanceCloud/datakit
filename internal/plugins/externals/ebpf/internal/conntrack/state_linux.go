@@ -35,12 +35,15 @@ const (
 type natRecord struct {
 	Writers, Version, FirstSeen, LastSeen uint64
 	Origin                                originTupleKey
-	Pad                                   uint32
+	Kind                                  uint32
 	Target                                [4]uint32
 	Port, Invalid                         uint16
 	SourceNS                              uint32
 	Ingress                               [16]byte
 	RevisionEpoch                         uint64
+	PacketSource                          [4]uint32
+	PacketPort, Reserved                  uint16
+	Padding                               uint32
 }
 type natRevision struct{ Epoch, Writers, Version, Members uint64 }
 type replyTupleValue struct {
@@ -96,6 +99,34 @@ func LookupDNATTuple(saddr, daddr [4]uint32, sport, dport, netns, meta uint32, w
 		return [4]uint32{}, 0, false
 	}
 	return record.Target, uint32(record.Port), true
+}
+
+// SocketTuple is the original socket endpoint proven by a packet NAT lifetime.
+type SocketTuple struct {
+	Source, Destination                [4]uint32
+	SourcePort, DestinationPort, NetNS uint32
+	IPv6                               bool
+}
+
+// LookupPacketSocketTuple never scans or guesses a namespace. Packet aliases
+// share the original membership/revision protocol, including zone ambiguity.
+func LookupPacketSocketTuple(saddr, daddr [4]uint32, sport, dport, netns, meta uint32, window ObservationWindow) (SocketTuple, bool) {
+	if window.Birth == 0 || window.At < window.Birth || netns == 0 || sport == 0 || sport > math.MaxUint16 || dport == 0 || dport > math.MaxUint16 {
+		return SocketTuple{}, false
+	}
+	key, valid := makeOriginTupleKey(saddr, daddr, sport, dport, netns, meta)
+	if !valid {
+		return SocketTuple{}, false
+	}
+	key.Pad = 1
+	tupleMapMu.RLock()
+	maps, generation := sharedMaps, sharedMapGeneration
+	tupleMapMu.RUnlock()
+	record, ok := endpointCache.lookup(maps, key, window, generation)
+	if !ok || record.Kind != 1 || record.SourceNS == 0 {
+		return SocketTuple{}, false
+	}
+	return SocketTuple{Source: record.Origin.SrcIP, Destination: record.Origin.DstIP, SourcePort: uint32(record.Origin.SrcPort), DestinationPort: uint32(record.Origin.DstPort), NetNS: record.SourceNS, IPv6: record.Origin.Family == unix.AF_INET6}, true
 }
 
 // Brief packet writers can overlap a flow scan. Retry only unstable evidence,
@@ -194,7 +225,13 @@ func readStableOwner(mp mapLookup, owner uint64) (natRecord, bool) {
 }
 func ownerKey(record natRecord) originTupleKey {
 	key := record.Origin
-	key.NetNS = record.SourceNS
+	if record.Kind == 1 {
+		key.SrcIP, key.DstIP = record.PacketSource, record.Target
+		key.SrcPort, key.DstPort = record.PacketPort, record.Port
+		key.Pad = 1
+	} else {
+		key.NetNS = record.SourceNS
+	}
 	return key
 }
 func DumpTupleMap(limit int) []string {
@@ -237,6 +274,8 @@ type keyOwners struct {
 	invalid bool
 }
 type natObserver struct {
+	ipvsLayout                                    *ebpf.Map
+	reportedIPVSLayoutInvalid                     bool
 	index, owners, revisions, failures, peers, rx *ebpf.Map
 	maintenance                                   *bpfutil.CommandRunner
 	pruneProgram                                  *bpfutil.CommandRunner
@@ -265,6 +304,11 @@ func StartMapObserver(ctx context.Context, rt *bpfutil.Runtime, interval time.Du
 			log.Warnf("NAT observer: %v", err)
 			return func() {}
 		}
+	}
+	if layout, err := rt.LookupMap("bpfmap_ipvs_skb_layout"); err == nil {
+		o.ipvsLayout = layout
+	} else {
+		log.Debugf("IPVS pointer-layout state unavailable: %v", err)
 	}
 	tupleMapMu.Lock()
 	debugMaps = natDebugMaps{o.peers, o.failures}
@@ -349,6 +393,22 @@ func (o *natObserver) observe(ctx context.Context) {
 	if err := o.topology.refresh(ctx, o.peers); err != nil {
 		exporter.IncBPFMapObserveError(componentID, "bpfmap_conntrack_peers", "topology")
 		log.Debugf("NAT topology: %v", err)
+	}
+	if o.ipvsLayout != nil {
+		var layout struct{ Offset, Invalid uint32 }
+		ready := 0
+		if err := o.ipvsLayout.Lookup(uint32(0), &layout); err == nil {
+			if layout.Invalid == 0 && layout.Offset < 256 {
+				ready = 1
+			}
+			if layout.Invalid != 0 && !o.reportedIPVSLayoutInvalid {
+				o.report(1, "IPVS skb/conntrack pointer proof conflicted; preexisting IPVS translation remains unknown")
+				o.reportedIPVSLayoutInvalid = true
+			}
+		} else if !errors.Is(err, ebpf.ErrKeyNotExist) {
+			exporter.IncBPFMapObserveError(componentID, "bpfmap_ipvs_skb_layout", "lookup")
+		}
+		exporter.ObserveCacheEntries(componentID, "ipvs_skb_layout_ready", ready)
 	}
 	changed := false
 	for key := uint32(0); key < 3; key++ {
@@ -604,9 +664,11 @@ func withNamespace(key originTupleKey, ns uint32) originTupleKey { key.NetNS = n
 func (o *natObserver) cleanRX(now uint64) {
 	var key uint64
 	var value struct {
-		Device       [16]byte
-		Seen         uint64
-		LocalNS, Pad uint32
+		Device              [16]byte
+		Seen                uint64
+		LocalNS, Pad        uint32
+		Socket, SocketBirth uint64
+		CTOwner, CTBirth    uint64
 	}
 	iter := o.rx.Iterate()
 	n := 0

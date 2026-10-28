@@ -5,6 +5,7 @@ package l7flow
 
 import (
 	"context"
+	"encoding/binary"
 	"os"
 	"runtime"
 	"strconv"
@@ -29,8 +30,9 @@ import (
 )
 
 type NetTrace struct {
-	payload             *payloadCache
+	socketLifetimes     atomic.Pointer[socketLifetimeReader]
 	stateBytes          atomic.Int64
+	retiredCount        atomic.Int64
 	currentLoss         func() uint64
 	currentLossBoundary func() uint64
 	// 对于每个服务，ingress 请求抵达时，后续的网络请求都应该继承此生成的 innter trace id
@@ -162,14 +164,58 @@ func connMapShardLimit() int {
 	return (connMapLimit() + connMapShardCount - 1) / connMapShardCount
 }
 
+type retiredLifetime struct {
+	at            int64
+	socket        uint64
+	admissionLost bool
+}
+
 type connMapShard struct {
-	mu            sync.Mutex
-	open          map[CUniID]*FlowPipe
-	closed        map[CUniID]*FlowPipe
-	retired       map[CUniID]int64
-	retiredBefore uint64
+	mu              sync.Mutex
+	open            map[CUniID]*FlowPipe
+	closed          map[CUniID]*FlowPipe
+	retired         map[CUniID]retiredLifetime
+	retiredBefore   uint64
+	retiredPrunedAt int64
+	retiredCapacity int
+	pending         *FlowPipe
 
 	delCount [2]int
+}
+
+// The shard lock owns this intrusive list. No per-queued-connection allocation
+// or second connection map is needed; FlowPipe's base charge covers the links.
+func (s *connMapShard) setPending(pipe *FlowPipe, pending bool) {
+	if pipe.pending == pending {
+		return
+	}
+	if pending {
+		pipe.pendingNext = s.pending
+		if s.pending != nil {
+			s.pending.pendingPrev = pipe
+		}
+		s.pending = pipe
+	} else {
+		if pipe.pendingPrev == nil {
+			s.pending = pipe.pendingNext
+		} else {
+			pipe.pendingPrev.pendingNext = pipe.pendingNext
+		}
+		if pipe.pendingNext != nil {
+			pipe.pendingNext.pendingPrev = pipe.pendingPrev
+		}
+		pipe.pendingPrev, pipe.pendingNext = nil, nil
+	}
+	pipe.pending = pending
+}
+
+// Called only after releasing pipe.mu: shard-to-pipe is the existing lock order.
+func (netTrace *NetTrace) updatePending(pipe *FlowPipe) {
+	shard := netTrace.shardFor(pipe.identity)
+	shard.mu.Lock()
+	live := shard.open[pipe.identity] == pipe || shard.closed[pipe.identity] == pipe
+	shard.setPending(pipe, live && pipe.hasQueued.Load())
+	shard.mu.Unlock()
 }
 
 func (s *connMapShard) ensureMaps() {
@@ -180,7 +226,7 @@ func (s *connMapShard) ensureMaps() {
 		s.closed = make(map[CUniID]*FlowPipe)
 	}
 	if s.retired == nil {
-		s.retired = make(map[CUniID]int64)
+		s.retired = make(map[CUniID]retiredLifetime)
 	}
 }
 
@@ -213,7 +259,7 @@ func (netTrace *NetTrace) shardFor(uniID CUniID) *connMapShard {
 
 func (netTrace *NetTrace) StreamHandle(tn int64, uniID CUniID, data *comm.NetwrkData,
 ) *streamHandleResult {
-	pipe, inClosedMap := netTrace.getOrCreatePipe(tn, uniID, data)
+	pipe := netTrace.getOrCreatePipe(tn, uniID, data)
 	if pipe == nil {
 		putNetwrkData(data)
 		return nil
@@ -221,14 +267,14 @@ func (netTrace *NetTrace) StreamHandle(tn int64, uniID CUniID, data *comm.Netwrk
 
 	result, connClose := netTrace.processPipe(tn, pipe, data)
 	if connClose {
-		netTrace.finalizePipeClose(uniID, pipe, inClosedMap)
+		netTrace.finalizePipeClose(uniID, pipe)
 	}
 	return result
 }
 
-func (netTrace *NetTrace) getOrCreatePipe(tn int64, uniID CUniID, data *comm.NetwrkData) (*FlowPipe, bool) {
+func (netTrace *NetTrace) getOrCreatePipe(tn int64, uniID CUniID, data *comm.NetwrkData) *FlowPipe {
 	if data == nil {
-		return nil, false
+		return nil
 	}
 
 	shard := netTrace.shardFor(uniID)
@@ -237,37 +283,34 @@ func (netTrace *NetTrace) getOrCreatePipe(tn int64, uniID CUniID, data *comm.Net
 	shard.ensureMaps()
 
 	var pipe *FlowPipe
-	inClosedMap := false
 
 	if p, ok := shard.closed[uniID]; ok {
 		pipe = p
-		inClosedMap = true
 	}
 
 	if pipe == nil {
 		var ok bool
 		pipe, ok = shard.open[uniID]
 		if !ok {
-			if _, retired := shard.retired[uniID]; retired || uniID.ktime != 0 && uniID.ktime <= shard.retiredBefore {
-				exporter.IncBPFEventDrop("l7flow", "event_sequence", "closed_lifetime")
-				return nil, false
-			}
 			if data.Fn == comm.FnSysClose {
-				return nil, false
+				return nil
+			}
+			if !netTrace.admitLifetime(shard, uniID, data.SockPtr) {
+				return nil
 			}
 			limit := netTrace.shardStateLimit()
 			if len(shard.open)+len(shard.closed) >= limit {
 				exporter.IncBPFEventDrop("l7flow", "conn_map", "limit")
-				return nil, false
+				return nil
 			}
 			if netTrace.stateBytes.Add(flowPipeBaseBytes) > flowPipeMemoryLimit {
 				netTrace.stateBytes.Add(-flowPipeBaseBytes)
 				exporter.IncBPFEventDrop("l7flow", "conn_map", "memory_limit")
-				return nil, false
+				return nil
 			}
 			pipe = &FlowPipe{
 				budget: &netTrace.stateBytes, memoryBytes: flowPipeBaseBytes,
-				Conn: data.Conn, identity: uniID, lastLossEpoch: data.LossEpoch,
+				Conn: data.Conn, identity: uniID, socket: data.SockPtr, lastLossEpoch: data.LossEpoch,
 				sort: dataQueue{prvDataPos: 0},
 			}
 			if netTrace.currentLossBoundary != nil {
@@ -277,9 +320,6 @@ func (netTrace *NetTrace) getOrCreatePipe(tn int64, uniID CUniID, data *comm.Net
 					exporter.IncBPFEventDrop("l7flow", "decoder", "pre_loss_stream")
 				}
 			}
-			if netTrace.payload != nil {
-				pipe.sort.recoverPayload = netTrace.payload.recover
-			}
 			shard.open[uniID] = pipe
 		}
 	}
@@ -288,32 +328,36 @@ func (netTrace *NetTrace) getOrCreatePipe(tn int64, uniID CUniID, data *comm.Net
 	if data != nil && data.Fn == comm.FnSysClose {
 		delete(shard.open, uniID)
 		shard.closed[uniID] = pipe
-		inClosedMap = true
 	}
 
-	return pipe, inClosedMap
+	return pipe
 }
 
-// The async queue knows the dropped record's socket identity. Keep unrelated
-// streams valid; use global loss only if bounded state cannot retain this identity.
+// Admission loss is tied to one socket generation. Publish only a marker here:
+// the perf callback must never wait for that socket's decoder lock. Its ordered
+// worker owns parser cleanup. A record dropped before pipe creation leaves a
+// bounded tombstone so later records cannot start in the middle of the stream.
 func (netTrace *NetTrace) quarantine(tn int64, id CUniID, data *comm.NetwrkData) bool {
 	if netTrace == nil || data == nil {
 		return false
 	}
-	metadata := *data
-	metadata.Fn = comm.FnSysWrite
-	pipe, _ := netTrace.getOrCreatePipe(tn, id, &metadata)
+	shard := netTrace.shardFor(id)
+	shard.mu.Lock()
+	defer shard.mu.Unlock()
+	shard.ensureMaps()
+	pipe := shard.open[id]
 	if pipe == nil {
-		return false
+		pipe = shard.closed[id]
 	}
-	pipe.mu.Lock()
-	defer pipe.mu.Unlock()
-	pipe.desynchronized = true
-	pipe.Decoder = nil
-	pipe.Proto = protodec.ProtoUnknown
-	pipe.detectRecords = nil
-	pipe.detectPrefix = [2][]byte{}
-	pipe.reconcileMemoryBudget()
+	if pipe == nil {
+		if !netTrace.reserveRetired(shard, id) {
+			exporter.IncBPFEventDrop("l7flow", "admission_marker", "limit")
+			return false
+		}
+		shard.retired[id] = retiredLifetime{at: tn, socket: data.SockPtr, admissionLost: true}
+	} else {
+		pipe.admissionLost.Store(true)
+	}
 	return true
 }
 
@@ -324,7 +368,7 @@ func (netTrace *NetTrace) shardStateLimit() int {
 	return netTrace.connShardLimit
 }
 
-func (netTrace *NetTrace) finalizePipeClose(uniID CUniID, pipe *FlowPipe, inClosedMap bool) {
+func (netTrace *NetTrace) finalizePipeClose(uniID CUniID, pipe *FlowPipe) {
 	if pipe == nil {
 		return
 	}
@@ -332,19 +376,18 @@ func (netTrace *NetTrace) finalizePipeClose(uniID CUniID, pipe *FlowPipe, inClos
 	shard.mu.Lock()
 
 	removed := false
-	if inClosedMap {
-		if cur, ok := shard.closed[uniID]; ok && cur == pipe {
-			shard.delCount[1]++
-			delete(shard.closed, uniID)
-			removed = true
-		}
-	} else if cur, ok := shard.open[uniID]; ok && cur == pipe {
+	if shard.closed[uniID] == pipe {
+		shard.delCount[1]++
+		delete(shard.closed, uniID)
+		removed = true
+	} else if shard.open[uniID] == pipe {
 		shard.delCount[0]++
 		delete(shard.open, uniID)
 		removed = true
 	}
 	if removed {
-		shard.rememberRetired(uniID, pipe.lastTime.Load(), netTrace.shardStateLimit())
+		shard.setPending(pipe, false)
+		netTrace.rememberRetired(shard, uniID, pipe.lastTime.Load())
 	}
 	shard.mu.Unlock()
 
@@ -371,7 +414,15 @@ func (netTrace *NetTrace) processPipe(tn int64, pipe *FlowPipe, data *comm.Netwr
 	}
 
 	pipe.mu.Lock()
-	defer pipe.mu.Unlock()
+	wasQueued := pipe.hasQueued.Load()
+	defer func() {
+		queued := len(pipe.sort.li) > 0
+		pipe.hasQueued.Store(queued)
+		pipe.mu.Unlock()
+		if queued != wasQueued {
+			netTrace.updatePending(pipe)
+		}
+	}()
 	if pipe.retired {
 		closed := data != nil && data.Fn == comm.FnSysClose
 		putNetwrkData(data)
@@ -379,8 +430,30 @@ func (netTrace *NetTrace) processPipe(tn int64, pipe *FlowPipe, data *comm.Netwr
 	}
 	if data != nil {
 		pipe.Conn.ObservedMonoNS = max(pipe.Conn.ObservedMonoNS, max(data.TS, data.TSTail))
+		pipe.Conn.ObserveNAT(data.Conn)
+		data.Conn.NATDaddr, data.Conn.NATDport, data.Conn.NATState = pipe.Conn.NATDaddr, pipe.Conn.NATDport, pipe.Conn.NATState
 	}
-	defer pipe.reconcileMemoryBudget()
+	// An admission failure may arrive while this task is decoding. Suppress
+	// this in-flight result as well; later queued records must not revive it.
+	defer func() {
+		lost := pipe.admissionLost.Load()
+		if lost || pipe.desynchronized {
+			reason := "stream_desynchronized"
+			if lost {
+				reason = "admission_loss"
+				result = nil
+			}
+			closed = pipe.discardUnsynchronized(reason) || closed
+		}
+		pipe.reconcileMemoryBudget()
+	}()
+	if lost := pipe.admissionLost.Load(); lost || pipe.desynchronized {
+		reason := "stream_desynchronized"
+		if lost {
+			reason = "admission_loss"
+		}
+		pipe.discardUnsynchronized(reason)
+	}
 	// Completed transactions belong to the output, independently of parser
 	// resets, later gaps, TLS changes, or the budget for unfinished messages.
 	var tail *streamHandleResult
@@ -401,9 +474,10 @@ func (netTrace *NetTrace) processPipe(tn int64, pipe *FlowPipe, data *comm.Netwr
 		}
 		enabled := netTrace.traceProtocolEnabled(pipe.Proto)
 		conn := pipe.Conn
-		conn.NATDaddr, conn.NATDport = [4]uint32{}, 0
-		if addr, port, ok := dkct.LookupDNATTuple(conn.Saddr, conn.Daddr, conn.Sport, conn.Dport, conn.Netns, conn.Meta, dkct.ObservationWindow{Birth: conn.BirthMonoNS, At: conn.ObservedMonoNS}); ok {
-			conn.NATDaddr, conn.NATDport = addr, port
+		if conn.NATState == comm.NATUnknown {
+			if addr, port, ok := dkct.LookupDNATTuple(conn.Saddr, conn.Daddr, conn.Sport, conn.Dport, conn.Netns, conn.Meta, dkct.ObservationWindow{Birth: conn.BirthMonoNS, At: conn.ObservedMonoNS}); ok {
+				conn.NATDaddr, conn.NATDport = addr, port
+			}
 		}
 
 		batch := &streamHandleResult{proto: pipe.Proto, conn: conn, protoData: v,
@@ -438,7 +512,6 @@ func (netTrace *NetTrace) processPipe(tn int64, pipe *FlowPipe, data *comm.Netwr
 		return nil, false
 	}
 	if pipe.detecTimes >= maxDetec && pipe.Decoder == nil {
-		netTrace.payload.exclude(data)
 		pipe.detectPrefix, pipe.detectRecords = [2][]byte{}, nil
 		if netTrace.protocolFilter != nil && !pipe.protocolFilterQueued {
 			if data != nil {
@@ -454,7 +527,6 @@ func (netTrace *NetTrace) processPipe(tn int64, pipe *FlowPipe, data *comm.Netwr
 	}
 
 	dataLi := pipe.sort.Queue(data)
-	pipe.hasQueued.Store(len(pipe.sort.li) > 0)
 	defer func(li []*comm.NetwrkData) {
 		for _, d := range li {
 			putNetwrkData(d)
@@ -464,6 +536,7 @@ func (netTrace *NetTrace) processPipe(tn int64, pipe *FlowPipe, data *comm.Netwr
 	var connClose bool
 	nowNS := tn
 	for _, d := range dataLi {
+		unknownLoss := false
 		if d.Timeline {
 			if d.GapCount < pipe.lastGapCount {
 				exporter.IncBPFEventDrop("l7flow", "event_sequence", "stale_connection_gap")
@@ -481,7 +554,8 @@ func (netTrace *NetTrace) processPipe(tn int64, pipe *FlowPipe, data *comm.Netwr
 				exporter.IncBPFEventDrop("l7flow", "event_sequence", "stale_loss_epoch")
 				continue
 			}
-			if d.LossEpoch > pipe.lastLossEpoch || d.GapCount > pipe.lastGapCount {
+			unknownLoss = d.LossEpoch > pipe.lastLossEpoch
+			if unknownLoss || d.GapCount > pipe.lastGapCount {
 				d.Gap = true
 			}
 			if d.LossEpoch > pipe.lastLossEpoch {
@@ -489,6 +563,12 @@ func (netTrace *NetTrace) processPipe(tn int64, pipe *FlowPipe, data *comm.Netwr
 			}
 			if d.GapCount > pipe.lastGapCount {
 				pipe.lastGapCount = d.GapCount
+			}
+		}
+		if d.Gap && d.WireSeq && d.MissingBytes > 0 && !unknownLoss && !pipe.desynchronized {
+			if decoder, ok := pipe.Decoder.(protodec.GapRecoverer); ok && decoder.RecoverGap(comm.FnInOut(d.Fn), d.MissingBytes) {
+				d.Gap = false
+				exporter.AddL7EventRecovery("http_body_boundary", 1)
 			}
 		}
 		if d.Gap {
@@ -553,7 +633,6 @@ func (netTrace *NetTrace) detectProtocol(pipe *FlowPipe, d *comm.NetwrkData, txR
 	collectCompleted func(bool), resetDecoder func(),
 ) {
 	if pipe.detecTimes >= maxDetec {
-		netTrace.payload.exclude(d)
 		return
 	}
 	if pipe.wireTLS && !pipe.tls {
@@ -602,7 +681,6 @@ func (netTrace *NetTrace) detectProtocol(pipe *FlowPipe, d *comm.NetwrkData, txR
 		// Restarting in the middle of a stream can mistake body bytes for a
 		// new protocol. Retire detection at its byte budget instead.
 		pipe.detecTimes = maxDetec
-		netTrace.payload.exclude(d)
 		pipe.detectPrefix, pipe.detectRecords = [2][]byte{}, nil
 		pipe.protocolFilterQueued = netTrace.protocolFilter.tryFilter(d.SockPtr, pipe.identity)
 		exporter.IncBPFEventDrop("l7flow", "decoder", "detection_prefix_budget")
@@ -613,7 +691,6 @@ func (netTrace *NetTrace) detectProtocol(pipe *FlowPipe, d *comm.NetwrkData, txR
 	// history merely to exhaust an event-count probe budget.
 	if len(pipe.detectPrefix[i]) >= 32 && netTrace.onlyHTTPDecoders() && !protodec.PossibleHTTPStart(pipe.detectPrefix[i]) {
 		pipe.detecTimes = maxDetec
-		netTrace.payload.exclude(d)
 		pipe.detectPrefix, pipe.detectRecords = [2][]byte{}, nil
 		pipe.protocolFilterQueued = netTrace.protocolFilter.tryFilter(d.SockPtr, pipe.identity)
 		return
@@ -669,13 +746,15 @@ type streamHandleResult struct {
 }
 
 type FlowPipe struct {
-	budget      *atomic.Int64
-	memoryBytes int64
-	retired     bool
-	mu          sync.Mutex
+	budget        *atomic.Int64
+	memoryBytes   int64
+	retired       bool
+	mu            sync.Mutex
+	admissionLost atomic.Bool
 
 	Conn       comm.ConnectionInfo
 	identity   CUniID
+	socket     uint64
 	Decoder    protodec.ProtoDecPipe
 	Proto      protodec.L7Protocol
 	detecTimes int
@@ -691,10 +770,31 @@ type FlowPipe struct {
 	tls                  bool
 	wireTLS              bool
 	hasQueued            atomic.Bool
-	detectRecords        []*comm.NetwrkData
-	lastLossEpoch        uint64
-	lastGapCount         uint64
-	desynchronized       bool
+	// Guarded by the owning connection shard, never by pipe.mu.
+	pending                  bool
+	pendingPrev, pendingNext *FlowPipe
+	detectRecords            []*comm.NetwrkData
+	lastLossEpoch            uint64
+	lastGapCount             uint64
+	desynchronized           bool
+}
+
+// Caller owns pipe.mu. An unrecoverable stream has no usable pending bytes.
+// Keep a queued close when discarding its ordering state so the outer owner can
+// reclaim this socket generation even if its last missing range never arrives.
+func (pipe *FlowPipe) discardUnsynchronized(reason string) bool {
+	for _, data := range pipe.sort.li {
+		if data != nil && data.Fn == comm.FnSysClose {
+			pipe.connClosed = true
+		}
+	}
+	if n := pipe.releaseQueuedDataLocked(); n > 0 {
+		recordFlowPipeQueueRelease(reason, n)
+	}
+	pipe.Decoder, pipe.Proto = nil, protodec.ProtoUnknown
+	pipe.detectRecords, pipe.detectPrefix = nil, [2][]byte{}
+	pipe.detecTimes, pipe.desynchronized = maxDetec, true
+	return pipe.connClosed
 }
 
 func (pipe *FlowPipe) releaseQueuedData(reason string) {
@@ -726,6 +826,11 @@ func (pipe *FlowPipe) releaseQueuedDataLocked() int {
 		putNetwrkData(data)
 	}
 	pipe.sort.li = nil
+	pipe.sort.sourceIndex, pipe.sort.sourceIndexPeak = nil, 0
+	pipe.sort.sourceHighwater, pipe.sort.sourceLowwater = 0, 0
+	pipe.sort.streamCounts = [3]int{}
+	pipe.sort.completionRecords = 0
+	pipe.sort.timelineReady = false
 	pipe.sort.ownedBytes = 0
 	pipe.sort.memoryReady = true
 	pipe.hasQueued.Store(false)
@@ -756,38 +861,78 @@ func (netTrace *NetTrace) sweepExpiredConnMaps(groupTime int64) (int, int) {
 		var expired []*FlowPipe
 		shard.mu.Lock()
 		shard.ensureMaps()
-		for uniID, pipe := range shard.open {
-			if groupTime-pipe.lastTime.Load() > int64(time.Minute)*3 {
-				delete(shard.open, uniID)
-				shard.delCount[0]++
-				expired = append(expired, pipe)
+		type idleFlow struct {
+			id   CUniID
+			pipe *FlowPipe
+		}
+		var idle []idleFlow
+		for id, pipe := range shard.open {
+			if groupTime-pipe.lastTime.Load() > int64(3*time.Minute) {
+				idle = append(idle, idleFlow{id, pipe})
 			}
 		}
 
 		for uniID, pipe := range shard.closed {
 			if groupTime-pipe.lastTime.Load() > int64(time.Minute) {
+				shard.setPending(pipe, false)
 				delete(shard.closed, uniID)
 				shard.delCount[1]++
 				expired = append(expired, pipe)
 			}
 		}
 
-		for id, stamp := range shard.retired {
-			if groupTime-stamp > int64(time.Minute) {
-				shard.retiredBefore = max(shard.retiredBefore, id.ktime)
-				delete(shard.retired, id)
-			}
-		}
 		shard.maybeCompact()
 		openTotal += len(shard.open)
 		closedTotal += len(shard.closed)
 		shard.mu.Unlock()
+		for _, c := range idle {
+			if netTrace.expireIdlePipe(shard, c.id, c.pipe, groupTime) {
+				expired = append(expired, c.pipe)
+				openTotal--
+			}
+		}
+		netTrace.pruneRetired(shard, groupTime)
 
 		for _, pipe := range expired {
 			pipe.releaseQueuedData("expired")
 		}
 	}
 	return openTotal, closedTotal
+}
+
+// A kernel lookup must not hold up perf admission to the same shard. Recheck
+// activity after the lookup so an I/O event that arrived meanwhile wins.
+func (netTrace *NetTrace) expireIdlePipe(shard *connMapShard, id CUniID, pipe *FlowPipe, now int64) bool {
+	last := pipe.lastTime.Load()
+	if now-last <= int64(3*time.Minute) {
+		return false
+	}
+	reader := netTrace.socketLifetimes.Load()
+	live := false
+	if reader != nil && pipe.socket != 0 {
+		identity, err := reader.lookup(pipe.socket)
+		if err != nil {
+			exporter.IncBPFEventDrop("l7flow", "conn_map", "lifetime_lookup")
+			return false
+		}
+		live = identity == id
+	}
+	shard.mu.Lock()
+	defer shard.mu.Unlock()
+	if shard.open[id] != pipe || pipe.lastTime.Load() != last {
+		return false
+	}
+	if live {
+		pipe.lastTime.Store(now)
+		return false
+	}
+	if reader != nil && pipe.socket != 0 {
+		netTrace.rememberRetired(shard, id, now)
+	}
+	shard.setPending(pipe, false)
+	delete(shard.open, id)
+	shard.delCount[0]++
+	return true
 }
 
 type ConnWatcher struct {
@@ -799,6 +944,7 @@ type ConnWatcher struct {
 	tags        map[string]string
 	k8sInfo     *cli.K8sInfo
 	enableTrace bool
+	prepare     func(*comm.ConnectionInfo, uint64, *procwatch.GenerationLookup) bool
 
 	eventQueues        []chan connWatcherTask
 	queueBytes         atomic.Int64
@@ -816,8 +962,8 @@ type ConnWatcher struct {
 	lossBoundary       atomic.Uint64
 }
 
-// A short burst may fill the queue while a worker is decoding its previous
-// batch. Bounded backpressure avoids throwing away such records immediately.
+// Full worker queues reject immediately. Blocking the shared perf reader can
+// overflow unrelated CPU rings; the caller quarantines only the affected socket.
 func (watcher *ConnWatcher) enqueue(q chan connWatcherTask, task connWatcherTask) string {
 	bytes := int64(unsafe.Sizeof(connWatcherTask{}))
 	if task.netdata != nil {
@@ -851,17 +997,7 @@ func (watcher *ConnWatcher) enqueue(q chan connWatcherTask, task connWatcherTask
 		return "stopped"
 	default:
 	}
-	timer := time.NewTimer(20 * time.Millisecond)
-	defer timer.Stop()
-	select {
-	case q <- task:
-		accepted = true
-		return ""
-	case <-watcher.stopCh:
-		return "stopped"
-	case <-timer.C:
-		return "queue_full"
-	}
+	return "queue_full"
 }
 
 func (watcher *ConnWatcher) handle(tn int64, uniID CUniID, netdata *comm.NetwrkData) {
@@ -901,7 +1037,8 @@ func (watcher *ConnWatcher) handle(tn int64, uniID CUniID, netdata *comm.NetwrkD
 		return
 	}
 
-	watcher.processTask(task)
+	var lookup procwatch.GenerationLookup
+	watcher.processTask(task, &lookup)
 }
 
 func (watcher *ConnWatcher) stopped() bool {
@@ -916,7 +1053,7 @@ func (watcher *ConnWatcher) stopped() bool {
 	}
 }
 
-func (watcher *ConnWatcher) processTask(task connWatcherTask) {
+func (watcher *ConnWatcher) processTask(task connWatcherTask, lookup *procwatch.GenerationLookup) {
 	if watcher != nil && task.reservedBytes > 0 {
 		watcher.queueBytes.Add(-task.reservedBytes)
 	}
@@ -935,6 +1072,12 @@ func (watcher *ConnWatcher) processTask(task connWatcherTask) {
 		return
 	}
 
+	// Catalog refresh can wait. Keep it off the perf reader while preserving
+	// this connection's event order and PID generation.
+	if task.netdata != nil && watcher.prepare != nil && !watcher.prepare(&task.netdata.Conn, task.uniID.ktime, lookup) {
+		putNetwrkData(task.netdata)
+		return
+	}
 	result := watcher.trace.StreamHandle(task.tn, task.uniID, task.netdata)
 	watcher.acceptResult(result)
 }
@@ -973,12 +1116,15 @@ func (watcher *ConnWatcher) startEventWorkers(ctx context.Context) {
 		watcher.workers.Add(1)
 		go func(worker int, queue <-chan connWatcherTask) {
 			defer watcher.workers.Done()
+			// Generation validation belongs to this consumer. A slow proc read
+			// must not serialize metadata preparation on every other worker.
+			var lookup procwatch.GenerationLookup
 			ticker := time.NewTicker(queueGapWait)
 			defer ticker.Stop()
 			for {
 				select {
 				case task := <-queue:
-					watcher.processTask(task)
+					watcher.processTask(task, &lookup)
 					watcher.observeAsyncQueueDepth()
 				case <-ticker.C:
 					watcher.flushSequenceGaps(worker, workers)
@@ -986,7 +1132,7 @@ func (watcher *ConnWatcher) startEventWorkers(ctx context.Context) {
 					for {
 						select {
 						case task := <-queue:
-							watcher.processTask(task)
+							watcher.processTask(task, &lookup)
 						default:
 							return
 						}
@@ -1004,28 +1150,16 @@ func (watcher *ConnWatcher) flushSequenceGaps(worker, workers int) {
 	for i := worker; i < connMapShardCount; i += workers {
 		shard := &watcher.trace.connShards[i]
 		shard.mu.Lock()
-		type queuedPipe struct {
-			id     CUniID
-			pipe   *FlowPipe
-			closed bool
-		}
-		pipes := make([]queuedPipe, 0, 16)
-		for id, p := range shard.open {
-			if p.hasQueued.Load() {
-				pipes = append(pipes, queuedPipe{id, p, false})
-			}
-		}
-		for id, p := range shard.closed {
-			if p.hasQueued.Load() {
-				pipes = append(pipes, queuedPipe{id, p, true})
-			}
+		pipes := make([]*FlowPipe, 0, 16)
+		for p := shard.pending; p != nil; p = p.pendingNext {
+			pipes = append(pipes, p)
 		}
 		shard.mu.Unlock()
 		for _, p := range pipes {
-			result, closed := watcher.trace.processPipe(time.Now().UnixNano(), p.pipe, nil)
+			result, closed := watcher.trace.processPipe(time.Now().UnixNano(), p, nil)
 			watcher.acceptResult(result)
 			if closed {
-				watcher.trace.finalizePipeClose(p.id, p.pipe, p.closed)
+				watcher.trace.finalizePipeClose(p.identity, p)
 			}
 		}
 	}
@@ -1158,43 +1292,6 @@ func (watcher *ConnWatcher) buildTracePoints(data []*protodec.ProtoData, conn *c
 	watcher.ptsMu.Unlock()
 }
 
-func (watcher *ConnWatcher) appendTracePoints(pts []*point.Point) {
-	if len(pts) == 0 {
-		return
-	}
-
-	watcher.ptsMu.Lock()
-	defer watcher.ptsMu.Unlock()
-
-	if watcher.trace != nil {
-		limit := watcher.tracePointLimit
-		if limit <= 0 {
-			limit = defaultTracePointBufferSize
-		}
-		available := limit - len(watcher.trace.ptsCur) - watcher.traceBuilding
-		if available <= 0 {
-			exporter.AddSenderDropped("trace_buffer_full", len(pts))
-			return
-		}
-		if len(pts) > available {
-			exporter.AddSenderDropped("trace_buffer_full", len(pts)-available)
-			pts = pts[:available]
-		}
-
-		bytesAvailable := max(int64(0), watcher.traceBudgetLimit()-watcher.traceBytesLocked())
-		for _, pt := range pts {
-			charge := tracePointBytes(pt)
-			if charge > bytesAvailable {
-				exporter.AddSenderDropped("trace_byte_limit", 1)
-				continue
-			}
-			bytesAvailable -= charge
-			watcher.traceCurrentBytes += charge
-			watcher.trace.ptsCur = append(watcher.trace.ptsCur, pt)
-		}
-	}
-}
-
 func (watcher *ConnWatcher) rotateTracePoints() ([]*point.Point, *comm.ThreadTrace, int, int) {
 	watcher.ptsMu.Lock()
 	defer watcher.ptsMu.Unlock()
@@ -1243,7 +1340,9 @@ func (watcher *ConnWatcher) start(ctx context.Context) {
 		case <-tickerClean.C:
 			watcher.cleanupThreadTrace()
 		case <-ticker.C:
+			watcher.trace.sweepRetired(time.Now().UnixNano())
 			exporter.ObserveCacheBytes("l7flow", "decoder_state", watcher.trace.stateBytes.Load())
+			exporter.ObserveCacheBytes("l7flow", "event_pool_idle", netDataPoolIdleSize())
 			watcher.ptsMu.Lock()
 			exporter.ObserveCacheBytes("l7flow", "trace_buffer", watcher.traceBytesLocked())
 			watcher.ptsMu.Unlock()
@@ -1318,6 +1417,7 @@ func newConnWatcher(ctx context.Context, cfg *connWatcherConfig) *ConnWatcher {
 		tags:        cfg.tags,
 		k8sInfo:     cfg.k8sNetInfo,
 		enableTrace: cfg.enableTrace,
+		prepare:     cfg.prepare,
 		stopCh:      ctx.Done(),
 
 		tracePointLimit: tracePointBufferSize(),
@@ -1354,8 +1454,6 @@ type Tracer struct {
 	k8sInfo *cli.K8sInfo
 
 	catalog        *procwatch.Catalog
-	processMu      sync.Mutex
-	processLookup  procwatch.GenerationLookup
 	protocolFilter *protoKernelFilter
 
 	selfPid int
@@ -1368,19 +1466,13 @@ type Tracer struct {
 	lossBoundary    atomic.Uint64
 }
 
-func (tracer *Tracer) populateProcessInfo(conn *comm.ConnectionInfo, birth ...uint64) bool {
+func (tracer *Tracer) populateProcessInfo(conn *comm.ConnectionInfo, birth uint64, lookup *procwatch.GenerationLookup) bool {
 	if tracer == nil || tracer.catalog == nil || conn == nil {
 		return true
 	}
 
-	born := uint64(0)
-	if len(birth) > 0 {
-		born = birth[0]
-	}
-	tracer.processMu.Lock()
-	tracer.processLookup.Refresh(tracer.catalog, time.Now())
-	info, ok := tracer.processLookup.LookupBorn(int(conn.Pid), born)
-	tracer.processMu.Unlock()
+	lookup.Refresh(tracer.catalog, time.Now())
+	info, ok := lookup.LookupBorn(int(conn.Pid), birth)
 	if !ok || info == nil {
 		tracer.catalog.ResolveLater(int(conn.Pid))
 		return true
@@ -1440,8 +1532,9 @@ const (
 	commHdrSize = int(unsafe.Sizeof(CNetEventComm{}))
 )
 
-// A captured I/O range with unreadable user memory can use exact packet bytes.
-// Missing events and unpositioned/TLS payloads still invalidate their framing.
+// A known wire range preserves the completed byte count even when user memory
+// could not be read. HTTP can skip a known body range; missing framing or
+// unpositioned/TLS data must still invalidate the stream.
 func eventPayloadGap(flags uint32) bool {
 	return flags&2 != 0 || flags&8 != 0 && flags&4 == 0
 }
@@ -1455,12 +1548,11 @@ func (tracer *Tracer) PerfEventHandle(cpu int, data []byte,
 		return
 	}
 
-	events := (*CNetEvents)(unsafe.Pointer(&data[0])) //nolint:gosec
-
-	eventsNum := int(events.rec.num)
+	eventsNum := int(binary.LittleEndian.Uint32(data[:4]))
 
 	pos := eventsHdrSize // nolint:gosec
-	groupTime := time.Now().UnixNano()
+	receivedAt := time.Now()
+	groupTime := receivedAt.UnixNano()
 
 	for i := 0; i < eventsNum; i++ {
 		curHdrPos := pos
@@ -1509,11 +1601,6 @@ func (tracer *Tracer) PerfEventHandle(cpu int, data []byte,
 			continue
 		}
 
-		if !tracer.populateProcessInfo(&netdata.Conn, eventHdr.meta.sk_inf.uni_id.ktime) {
-			putNetwrkData(netdata)
-			continue
-		}
-
 		if payloadLen > 0 {
 			v := unsafe.Slice((*byte)(unsafe.Pointer(&data[curPayloadPos])), payloadLen) //nolint:gosec
 			netdata.Payload = append(netdata.Payload, v...)
@@ -1526,6 +1613,9 @@ func (tracer *Tracer) PerfEventHandle(cpu int, data []byte,
 		netdata.WireSeq = eventHdr.meta.flags&4 != 0
 		netdata.WireBase = [2]uint32{eventHdr.meta.sk_inf.read_base, eventHdr.meta.sk_inf.write_base}
 		netdata.WireClose = netdata.Timeline && netdata.Fn == comm.FnSysClose
+		if netdata.WireSeq || netdata.WireClose {
+			netdata.QueuedAt = receivedAt
+		}
 		netdata.CloseEnd = [2]uint32{netdata.WireBase[0] + uint32(eventHdr.meta.sk_inf.read_bytes), netdata.WireBase[1] + uint32(eventHdr.meta.sk_inf.write_bytes)}
 		netdata.Gap = eventPayloadGap(uint32(eventHdr.meta.flags))
 		netdata.Thread = [2]uint64{uint64(eventHdr.meta.tid), eventHdr.meta.goid}
@@ -1548,6 +1638,7 @@ func (tracer *Tracer) PerfEventHandle(cpu int, data []byte,
 }
 
 type connWatcherConfig struct {
+	prepare            func(*comm.ConnectionInfo, uint64, *procwatch.GenerationLookup) bool
 	sourceEpoch        *atomic.Uint64
 	sourceLossBoundary *atomic.Uint64
 	apiTracerConfig
@@ -1639,6 +1730,7 @@ func newTracer(ctx context.Context, cfg *apiTracerConfig) *Tracer {
 	tracer := &Tracer{aggPool: aggP, tags: cfg.tags, k8sInfo: cfg.k8sNetInfo, selfPid: cfg.selfPid, catalog: cfg.catalog, protocolFilter: protoFilter}
 	tracer.connWatcher = newConnWatcher(ctx, &connWatcherConfig{
 		apiTracerConfig: *cfg, aggPool: aggP, protoSet: pset, protocolFilter: protoFilter, sourceEpoch: &tracer.lossEpoch, sourceLossBoundary: &tracer.lossBoundary,
+		prepare: tracer.populateProcessInfo,
 	})
 	return tracer
 }
@@ -1779,7 +1871,8 @@ func (tracer *Tracer) observeSource(cpu int, seq, kernelEpoch uint64) (uint64, b
 		tracer.sourceSequence = make(map[int]uint64)
 	}
 	if previous, ok := tracer.sourceSequence[cpu]; ok && seq != previous+1 {
-		tracer.markLoss()
+		// Socket gap indices and TCP byte positions identify affected streams.
+		// A missing per-CPU record must not invalidate unrelated connections.
 		exporter.IncBPFEventDrop("l7flow", "event_sequence", "source_gap")
 	}
 	tracer.sourceSequence[cpu] = seq
@@ -1819,8 +1912,8 @@ func (watcher *ConnWatcher) finish() {
 		for _, flows := range []map[CUniID]*FlowPipe{shard.open, shard.closed} {
 			for _, pipe := range flows {
 				pipe.mu.Lock()
-				// Producers and packet rings have drained; pending ranges now
-				// use the normal incomplete-payload rules without waiting again.
+				// Producers have drained; process pending syscall ranges using
+				// the normal incomplete-payload rules without waiting again.
 				pipe.sort.finishing = true
 				pipe.mu.Unlock()
 			}
@@ -1836,10 +1929,14 @@ func (watcher *ConnWatcher) finish() {
 				if decoder, ok := pipe.Decoder.(interface{ BufferedBytes() int }); ok && decoder.BufferedBytes() > 0 {
 					exporter.IncBPFEventDrop("l7flow", "stream", "shutdown_incomplete")
 				}
+				shard.setPending(pipe, false)
 				pipe.releaseQueuedData("shutdown")
 				delete(flows, id)
 			}
 		}
+		watcher.trace.retiredCount.Add(-int64(len(shard.retired)))
+		clear(shard.retired)
+		watcher.trace.trimRetired(shard)
 		shard.mu.Unlock()
 	}
 	watcher.ptsMu.Lock()
@@ -1869,16 +1966,158 @@ func (tracer *Tracer) flushAggregates() {
 	}
 }
 
-// Late records cannot reopen a completed kernel socket generation. When the
-// bounded tombstones fill, a birth-time boundary keeps removed identities dead;
-// active pipes remain valid, and only unseen older identities are rejected.
-func (s *connMapShard) rememberRetired(id CUniID, stamp int64, limit int) {
-	s.ensureMaps()
-	if len(s.retired) >= limit {
-		for id := range s.retired {
-			s.retiredBefore = max(s.retiredBefore, id.ktime)
-		}
-		s.retired = make(map[CUniID]int64)
+// An old birth time is not evidence of closure: connect/accept creates the
+// kernel identity before the first I/O creates a userspace pipe. Verify that
+// generation only on the cold admission path, never on every event.
+func (netTrace *NetTrace) admitLifetime(shard *connMapShard, id CUniID, socket uint64) bool {
+	_, retired := shard.retired[id]
+	if !retired && (id.ktime == 0 || id.ktime > shard.retiredBefore) {
+		return true
 	}
-	s.retired[id] = stamp
+	if !retired && socket != 0 {
+		if reader := netTrace.socketLifetimes.Load(); reader != nil {
+			identity, err := reader.lookup(socket)
+			if err != nil {
+				exporter.IncBPFEventDrop("l7flow", "conn_map", "lifetime_lookup")
+				return false
+			}
+			if identity == id {
+				return true
+			}
+		}
+	}
+	exporter.IncBPFEventDrop("l7flow", "event_sequence", "closed_lifetime")
+	return false
+}
+
+// Loss markers outlive wall-clock expiry while their exact kernel generation
+// is live. A failed lookup preserves uncertainty only for this identity.
+func (netTrace *NetTrace) canForgetRetired(id CUniID, entry retiredLifetime) bool {
+	if !entry.admissionLost {
+		return true
+	}
+	reader := netTrace.socketLifetimes.Load()
+	if reader == nil || entry.socket == 0 {
+		return false
+	}
+	identity, err := reader.lookup(entry.socket)
+	if err != nil {
+		exporter.IncBPFEventDrop("l7flow", "conn_map", "lifetime_lookup")
+		return false
+	}
+	return identity != id
+}
+
+// The maintenance loop owns map reads. Snapshot under the shard lock, then
+// validate outside it so perf admission can continue while the kernel is read.
+func (netTrace *NetTrace) pruneRetired(shard *connMapShard, now int64) {
+	type candidate struct {
+		id    CUniID
+		entry retiredLifetime
+	}
+	var candidates []candidate
+	shard.mu.Lock()
+	pressure := len(shard.retired) >= netTrace.shardStateLimit() && now-shard.retiredPrunedAt >= int64(time.Second)
+	if pressure {
+		shard.retiredPrunedAt = now
+		candidates = make([]candidate, 0, len(shard.retired))
+	}
+	for id, entry := range shard.retired {
+		if pressure || now-entry.at > int64(time.Minute) {
+			candidates = append(candidates, candidate{id, entry})
+		}
+	}
+	shard.mu.Unlock()
+	for _, c := range candidates {
+		forget := netTrace.canForgetRetired(c.id, c.entry)
+		shard.mu.Lock()
+		// A new loss record may have refreshed this marker during the map read.
+		if current, exists := shard.retired[c.id]; exists && current == c.entry {
+			if forget {
+				shard.advanceRetirement(c.id)
+				delete(shard.retired, c.id)
+				netTrace.retiredCount.Add(-1)
+			} else {
+				current.at = now
+				shard.retired[c.id] = current
+			}
+		}
+		shard.mu.Unlock()
+	}
+	shard.mu.Lock()
+	netTrace.trimRetired(shard)
+	shard.mu.Unlock()
+}
+
+func (netTrace *NetTrace) sweepRetired(now int64) {
+	for i := range netTrace.connShards {
+		netTrace.pruneRetired(&netTrace.connShards[i], now)
+	}
+}
+
+func (s *connMapShard) advanceRetirement(id CUniID) {
+	s.retiredBefore = max(s.retiredBefore, id.ktime)
+}
+
+// Completed generations need no new marker when the bounded table is full:
+// late admission below the boundary requires exact kernel liveness proof.
+// Never evict a known loss just to retain an ordinary completion.
+func (netTrace *NetTrace) rememberRetired(shard *connMapShard, id CUniID, stamp int64) {
+	shard.ensureMaps()
+	entry, exists := shard.retired[id]
+	if !exists && (len(shard.retired) >= netTrace.shardStateLimit() || !netTrace.reserveRetired(shard, id)) {
+		shard.advanceRetirement(id)
+		return
+	}
+	entry.at = stamp
+	shard.retired[id] = entry
+}
+
+// Include hash slack in the existing decoder budget. High-water storage stays
+// charged after deletes until maintenance actually replaces the backing map.
+const retiredEntryBytes = int64(unsafe.Sizeof(CUniID{}) + unsafe.Sizeof(retiredLifetime{}) + 64)
+
+// Called with shard.mu held. The socket-map capacity is global, not per shard.
+func (netTrace *NetTrace) reserveRetired(shard *connMapShard, id CUniID) bool {
+	if _, exists := shard.retired[id]; exists {
+		return true
+	}
+	limit := netTrace.shardStateLimit() * connMapShardCount
+	if reader := netTrace.socketLifetimes.Load(); reader != nil && reader.maxEntries > 0 {
+		limit = int(reader.maxEntries)
+	} else if len(shard.retired) >= netTrace.shardStateLimit() {
+		return false
+	}
+	if netTrace.retiredCount.Add(1) > int64(limit) {
+		netTrace.retiredCount.Add(-1)
+		return false
+	}
+	if len(shard.retired) < shard.retiredCapacity {
+		return true
+	}
+	if netTrace.stateBytes.Add(retiredEntryBytes) > flowPipeMemoryLimit {
+		netTrace.stateBytes.Add(-retiredEntryBytes)
+		netTrace.retiredCount.Add(-1)
+		return false
+	}
+	shard.retiredCapacity++
+	return true
+}
+
+func (netTrace *NetTrace) trimRetired(shard *connMapShard) {
+	size := len(shard.retired)
+	if size != 0 && shard.retiredCapacity <= max(64, 2*size) {
+		return
+	}
+	if size == 0 {
+		shard.retired = nil
+	} else {
+		next := make(map[CUniID]retiredLifetime, size)
+		for id, entry := range shard.retired {
+			next[id] = entry
+		}
+		shard.retired = next
+	}
+	netTrace.stateBytes.Add(int64(size-shard.retiredCapacity) * retiredEntryBytes)
+	shard.retiredCapacity = size
 }

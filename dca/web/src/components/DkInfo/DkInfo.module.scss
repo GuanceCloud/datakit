@@ -1,51 +1,21 @@
 .nodata {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  align-items: center;
-  width: 100%;
-  height: 100%;
-
-  .img {
-    background: url('../../assets/no-data.png');
-    background-size: 143px 111px;
-    width: 143px;
-    height: 111px;
-  }
-
-  .text {
-    padding-top: 10px;
-    color: #555555;
-
-    text-align: center;
-  }
+  display: flex; flex-direction: column; justify-content: center; align-items: center; width: 100%; height: 100%;
+  .img { background: url('../../assets/no-data.png'); background-size: 143px 111px; width: 143px; height: 111px; }
+  .text { padding-top: 10px; color: #667085; text-align: center; }
 }
-
-.dkinfo {
-  height: 100%;
-  padding-right: 10px;
-
-  .nav {
-    padding-top: 10px;
-    padding-left: 10px;
-    display: flex;
-    align-items: center;
-    border-bottom: 1px solid #E1E4E8;
-    margin-bottom: 10px;
-
-    .tabs {
-      flex: 1;
-    }
-
-    .buttons {
-      margin-right: 10px;
-    }
-  }
-
-  .content {
-    border: 1px solid #E1E4E8;
-    margin-left: 10px;
-    border-bottom: none;
-    height: 100%;
-  }
+.dkinfo { height: 100%; min-height: 0; display: flex; flex-direction: column; }
+.nav { display: flex; align-items: center; min-height: 52px; flex-shrink: 0; padding: 0 24px; border-bottom: 1px solid #e0e5ed; background: #fff; }
+.tabs { flex: 1; min-width: 0; }
+.buttons { margin-left: 16px; }
+.content { flex: 1; min-height: 0; overflow: auto; }
+.hostSelector { display: flex; align-items: center; gap: 14px; padding-left: 20px; margin-left: 6px; border-left: 1px solid #e0e5ed; min-width: 0; }
+.hostLabel { color: #8994a5; white-space: nowrap; }
+.hostState { display: inline-flex; align-items: center; gap: 8px; color: #17a860; white-space: nowrap; font-size: 13px;
+  &::before { content: ''; width: 9px; height: 9px; border-radius: 50%; background: currentColor; }
 }
+.hostOffline { color: #8c96a5; }
+@media (max-width: 1100px) { .hostSelector { gap: 8px; padding-left: 12px; } .hostLabel { display: none; } }
+@media (max-width: 900px) { .hostState { font-size: 0; gap: 0; } .nav { padding: 0 16px; } }
+@media (max-width: 700px) { .nav { flex-wrap: wrap; padding: 0 10px; } .buttons { margin: 0 0 8px; } .hostSelector { margin-left: 0; padding-left: 8px; } }
+
+.hostSelector { background: #fff; padding: 16px 24px; margin: 0; border-left: 0; border-bottom: 1px solid #e0e5ed; min-height: 68px; flex-wrap: wrap; flex-shrink: 0; }

@@ -59,3 +59,22 @@ func TestRedactLogStringDatawayURLInError(t *testing.T) {
 	require.Contains(t, output, "token=******")
 	require.NotContains(t, output, "tkn_forethoughtlocal0123456789abcdef")
 }
+
+func TestRedactLogStringCheckTokenPath(t *testing.T) {
+	for _, input := range []string{
+		`GET /v1/check/token/dummy-path-secret HTTP/1.1`,
+		`Get "https://example.com/v1/check/token/dummy-path-secret": failed`,
+		`GET '/v1/check/token/dummy-path-secret?verbose=1'`,
+		`GET /v1/check/token/dummy-path-secret/next`,
+		`GET /v1/check/token/dummy-path-secret%2Fencoded#fragment`,
+	} {
+		t.Run(input, func(t *testing.T) {
+			output := RedactLogString(input)
+			require.NotContains(t, output, "dummy-path-secret")
+			require.Contains(t, output, "/v1/check/token/******")
+			require.Equal(t, output, RedactLogString(output))
+		})
+	}
+	require.Equal(t, "GET /v1/check/token", RedactLogString("GET /v1/check/token"))
+	require.Equal(t, "GET /v1/check/token/******?verbose=1", RedactLogString("GET /v1/check/token/dummy-path-secret?verbose=1"))
+}

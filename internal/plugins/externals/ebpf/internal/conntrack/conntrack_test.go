@@ -180,3 +180,18 @@ func TestDNATIdentityPartitionsProtocolFamilyAndNamespace(t *testing.T) {
 		t.Fatal("unverified transport accepted")
 	}
 }
+
+func TestIPv6TCPDirectLocalOutputHook(t *testing.T) {
+	got := localOutputProbes(func(symbol string) (bool, error) { return symbol == "ip6_xmit", nil })
+	if len(got) != 1 || got[0].ID.Program != "kprobe__ip6_xmit" {
+		t.Fatal("IPv6 TCP direct LOCAL_OUT path must establish its own socket proof", got)
+	}
+	all := localOutputProbes(func(string) (bool, error) { return true, nil })
+	if len(all) != 3 {
+		t.Fatal("IPv4 and non-TCP IPv6 paths must remain attached", len(all))
+	}
+	none := localOutputProbes(func(string) (bool, error) { return false, nil })
+	if len(none) != 0 {
+		t.Fatal("absent optional hooks must not be attached")
+	}
+}

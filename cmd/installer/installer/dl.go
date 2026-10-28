@@ -8,7 +8,9 @@ package installer
 
 import (
 	"crypto/tls"
+	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"runtime"
 	"time"
@@ -69,7 +71,15 @@ func (args *InstallerArgs) DownloadFiles(to string) error {
 		}
 		dl.CurDownloading = upgrader.BuildBinName
 		cp.Infof("Downloading %s => %s\n", args.DistDkUpgraderURL, toUpgrader)
-		if err := dl.Download(cli, args.DistDkUpgraderURL, toUpgrader, true, args.FlagDownloadOnly); err != nil {
+		err := dl.Download(cli, args.DistDkUpgraderURL, toUpgrader, true, args.FlagDownloadOnly)
+		var statusErr *dl.HTTPStatusError
+		// Older offline sources may only contain the unversioned Upgrader package.
+		if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusNotFound &&
+			args.DistDkUpgraderFallbackURL != "" && args.DistDkUpgraderFallbackURL != args.DistDkUpgraderURL {
+			cp.Infof("Upgrader package not found, falling back to %s => %s\n", args.DistDkUpgraderFallbackURL, toUpgrader)
+			err = dl.Download(cli, args.DistDkUpgraderFallbackURL, toUpgrader, true, args.FlagDownloadOnly)
+		}
+		if err != nil {
 			return fmt.Errorf("download %s: %w", upgrader.BuildBinName, err)
 		}
 	}

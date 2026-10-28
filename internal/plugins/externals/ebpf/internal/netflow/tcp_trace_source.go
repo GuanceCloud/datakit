@@ -647,6 +647,9 @@ func (source *tcpTraceSource) merge(key flowKey, raw flowSnapshot) flowSnapshot 
 		}
 		previous := raw.TCP.state_transitions
 		raw.TCP.state_transitions |= uint16(1) << state
+		if state == TCP_ESTABLISHED {
+			raw.Stats.flags |= connFlagEstablishedEvent
+		}
 		if previous&(uint16(1)<<state) == 0 {
 			switch state {
 			case 8:

@@ -5,6 +5,7 @@ package stats
 
 import (
 	"runtime"
+	"runtime/debug"
 	"sync"
 
 	p8s "github.com/prometheus/client_golang/prometheus"
@@ -83,6 +84,9 @@ func (c runtimeInfoCollector) Collect(ch chan<- p8s.Metric) {
 	}
 
 	emitBytes("go_total", goTotal)
+	if limit := debug.SetMemoryLimit(-1); limit > 0 && limit < 1<<60 {
+		emitBytes("go_limit", uint64(limit))
+	}
 	emitBytes("heap_alloc", ms.HeapAlloc)
 	emitBytes("heap_inuse", ms.HeapInuse)
 	emitBytes("heap_idle", ms.HeapIdle)

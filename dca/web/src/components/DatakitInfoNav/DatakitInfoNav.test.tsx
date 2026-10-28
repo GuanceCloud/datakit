@@ -36,6 +36,7 @@ describe('DatakitInfoNav', () => {
 
     fireEvent.click(screen.getByText('label.pipeline'));
 
-    expect(mockNavigate).toHaveBeenCalledWith('/dashboard/pipeline');
+    expect(mockNavigate).toHaveBeenCalledWith('/dashboard/pipeline', { state: { datakit: { run_in_container: false } } });
+    expect(screen.queryByText('label.index')).not.toBeInTheDocument();
   });
 });

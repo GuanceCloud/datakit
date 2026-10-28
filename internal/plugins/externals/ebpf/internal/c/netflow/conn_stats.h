@@ -49,6 +49,10 @@ enum ConnLayerP
 };
 
 // key of bpf map conn_stats
+#define NAT_SOCKET_CLAIM (1U << 16)
+#define NAT_SOCKET_READY (1U << 15)
+#define NAT_SOCKET_COUNT_MASK 0xffff0000U
+
 typedef struct connection_info
 {
     __be32 saddr[4]; // src ip address； Use the last element to store the IPv4 address
@@ -84,7 +88,7 @@ struct connection_stats
 struct connection_tcp_stats
 {
     __u16 state_transitions; // TCP_CLOSE, TCP_ESTABLISHED
-    __s32 retransmits;
+    __u32 retransmits;
     __u32 rtt;
     __u32 rtt_var;
     __u32 connect_attempts;
@@ -151,6 +155,12 @@ struct listener_stats
     __u64 syn_requests, queue_full_samples, last_seen;
     __u32 accept_queue, accept_queue_limit, queue_available, pad;
 };
+/* Monotonic timestamps can coincide across tasks and CPUs. Immutable error
+ * samples need task identity as well as time; this key never leaves the agent. */
+struct socket_error_key
+{
+    __u64 at, task;
+};
 struct connect_failure
 {
     __u64 start, end, sk, birth;
@@ -210,7 +220,7 @@ struct socket_identity
     __u32 direction;
     __u32 packets_in_base;
     __u32 packets_out_base;
-    __u32 _pad;
+    __u32 retransmits_base;
 };
 
 #endif // !__CONN_STATS_H

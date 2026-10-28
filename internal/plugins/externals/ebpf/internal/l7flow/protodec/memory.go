@@ -2,7 +2,11 @@
 
 package protodec
 
-import "unsafe"
+import (
+	"unsafe"
+
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
+)
 
 // A conservative admission charge, not an RSS measurement. Objects move
 // between queues without duplicate charges. SQL strings shared by statement,
@@ -52,6 +56,13 @@ func h2InfoBytes(r *h2Info) int {
 
 func (dec *httpDecPipe) complete(inf *httpInfo) {
 	dec.memory.pending -= httpInfoBytes(inf)
+	if inf.incomplete {
+		exporter.IncBPFEventDrop("l7flow", "http_stream", "incomplete_transaction")
+		if dec.inf == inf {
+			dec.inf = nil
+		}
+		return
+	}
 	dec.memory.completed += httpInfoBytes(inf)
 	dec.infCache = append(dec.infCache, inf)
 }

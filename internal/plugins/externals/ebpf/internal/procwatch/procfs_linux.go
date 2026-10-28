@@ -592,22 +592,29 @@ func readSharedLibrariesBudget(pidPath string, filter *regexp.Regexp, remaining 
 	return libs, nil
 }
 
+// Short records borrow bufio's buffer. Long records must be assembled rather
+// than silently omitted: both escaped maps paths and overlay options may exceed
+// 4 KiB. The existing per-file limit also bounds a single record.
 func readProcMapsLine(reader *bufio.Reader) ([]byte, error) {
-	line, isPrefix, err := reader.ReadLine()
-	if err != nil {
-		return nil, err
+	line, prefix, err := reader.ReadLine()
+	if err != nil || !prefix {
+		return line, err
 	}
-	if !isPrefix {
-		return line, nil
-	}
-
-	for isPrefix {
-		_, isPrefix, err = reader.ReadLine()
+	record := append([]byte(nil), line...)
+	for prefix {
+		line, prefix, err = reader.ReadLine()
+		if errors.Is(err, io.EOF) {
+			return record, nil
+		}
 		if err != nil {
 			return nil, err
 		}
+		if len(line) > procMapsReadBudget-len(record) {
+			return nil, bpfutil.ErrFileReadBudget
+		}
+		record = append(record, line...)
 	}
-	return nil, nil
+	return record, nil
 }
 
 func parseProcMapsPathname(line []byte) ([]byte, bool) {
@@ -789,30 +796,39 @@ func parseProcessStatData(pid int, data []byte) (string, int, uint64, error) {
 		return "", 0, 0, fmt.Errorf("empty stat for pid %d", pid)
 	}
 
-	line := string(bytes.TrimSpace(data))
-	start := strings.IndexByte(line, '(')
-	end := strings.LastIndexByte(line, ')')
+	line := bytes.TrimSpace(data)
+	start := bytes.IndexByte(line, '(')
+	end := bytes.LastIndexByte(line, ')')
 	if start < 0 || end <= start {
 		return "", 0, 0, fmt.Errorf("invalid stat format for pid %d", pid)
 	}
-
-	name := line[start+1 : end]
-	rest := strings.Fields(line[end+1:])
-	if len(rest) < 20 {
+	// Only PPID and start time are needed. Iterate through field 22 without
+	// copying the full record or allocating a slice of every remaining field.
+	var parentField, startField []byte
+	index := 0
+	for field := range bytes.FieldsSeq(line[end+1:]) {
+		if index == 1 {
+			parentField = field
+		}
+		if index == 19 {
+			startField = field
+			break
+		}
+		index++
+	}
+	if startField == nil {
 		return "", 0, 0, fmt.Errorf("invalid stat field count for pid %d", pid)
 	}
-
-	ppid, err := strconv.Atoi(rest[1])
+	ppid, err := strconv.Atoi(string(parentField))
 	if err != nil {
 		return "", 0, 0, err
 	}
-
-	startTime, err := strconv.ParseUint(rest[19], 10, 64)
+	startTime, err := strconv.ParseUint(string(startField), 10, 64)
 	if err != nil {
 		return "", 0, 0, err
 	}
-
-	return name, ppid, startTime, nil
+	// The caller may retain the name; do not retain or alias the proc read buffer.
+	return string(line[start+1 : end]), ppid, startTime, nil
 }
 
 func readProcessStartTime(pid int) (uint64, error) {

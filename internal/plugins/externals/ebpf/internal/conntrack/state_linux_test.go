@@ -146,7 +146,7 @@ func TestNATPrivateABI(t *testing.T) {
 		value  interface{}
 		memory uintptr
 		size   int
-	}{{natRecord{}, unsafe.Sizeof(natRecord{}), 128}, {natRevision{}, unsafe.Sizeof(natRevision{}), 32}, {replyTupleValue{}, unsafe.Sizeof(replyTupleValue{}), 64}, {natPeer{}, unsafe.Sizeof(natPeer{}), 8}} {
+	}{{natRecord{}, unsafe.Sizeof(natRecord{}), 152}, {natRevision{}, unsafe.Sizeof(natRevision{}), 32}, {replyTupleValue{}, unsafe.Sizeof(replyTupleValue{}), 64}, {natPeer{}, unsafe.Sizeof(natPeer{}), 8}} {
 		if binary.Size(item.value) != item.size || item.memory != uintptr(item.size) {
 			t.Fatalf("ABI %T binary=%d memory=%d", item.value, binary.Size(item.value), item.memory)
 		}
@@ -198,12 +198,13 @@ func TestConntrackDecoderRejectsPartialEvidence(t *testing.T) {
 	data = append(data, nla(1, ctTupleData([]byte{10, 0, 0, 1}, []byte{10, 0, 0, 2}, 40000, 80))...)
 	data = append(data, nla(2, ctTupleData([]byte{10, 0, 0, 3}, []byte{10, 0, 0, 1}, 8080, 40000))...)
 	data = append(data, nla(18, []byte{0, 7})...) // Zone is not a guessed socket identity.
-	identity, relevant, err := parseConntrack(data, 42)
-	if err != nil || !relevant || identity.Origin.NetNS != 42 || identity.Port != 8080 || identity.Target[3] != 0x0300000a {
+	identities, relevant, err := parseConntrackIdentities(data, 42)
+	identity := identities[0]
+	if err != nil || !relevant[0] || identity.Origin.NetNS != 42 || identity.Port != 8080 || identity.Target[3] != 0x0300000a {
 		t.Fatalf("decode %+v %v", identity, err)
 	}
 	for n := 0; n < len(data); n++ {
-		_, _, err := parseConntrack(data[:n], 42)
+		_, _, err := parseConntrackIdentities(data[:n], 42)
 		// A complete origin+reply without the optional zone is legitimate.
 		if n != len(data)-8 && err == nil {
 			t.Fatalf("truncated %d-byte entry accepted", n)

@@ -93,8 +93,7 @@ func (dec *mysqlDecPipe) Decode(txRx comm.NICDirection, data *comm.NetwrkData, t
 		dec.resetStream("buffer_limit")
 		return
 	}
-	stream.buf = append(stream.buf, data.Payload...)
-	backing := stream.buf
+	backing := stream.startBatch(data.Payload)
 	defer stream.finishBatch(backing)
 	for len(stream.buf) >= 4 {
 		length := int(stream.buf[0]) | int(stream.buf[1])<<8 | int(stream.buf[2])<<16

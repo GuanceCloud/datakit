@@ -16,43 +16,45 @@ import (
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/l7flow/comm"
 )
 
-func TestHTTPAggNoPidTag(t *testing.T) {
-	agg := &HTTPAggP{}
-
-	conn := &comm.ConnectionInfo{
-		Saddr:       [4]uint32{0, 0, 0, 0x0a000001},
-		Daddr:       [4]uint32{0, 0, 0, 0x0a000002},
-		Sport:       12345,
-		Dport:       80,
-		Pid:         5678,
-		Netns:       1,
-		Meta:        0, // IPv4 + TCP
-		ProcessName: "http-proc",
-	}
-
-	data := &ProtoData{
-		KVs: point.NewKVs(map[string]interface{}{
-			comm.FieldHTTPRoute:      "/demo",
-			comm.FieldHTTPMethod:     "GET",
-			comm.FieldHTTPStatusCode: "200",
-			comm.FieldHTTPVersion:    "1.1",
-			comm.FieldBytesRead:      int64(50),
-			comm.FieldBytesWritten:   int64(30),
-		}),
-		Cost:      1000,
-		Duration:  1000,
-		Direction: comm.DOut,
-		L7Proto:   ProtoHTTP,
-	}
-
-	agg.Obs(conn, data)
-
-	pts := agg.Export(nil, nil)
-	if len(pts) != 1 {
-		t.Fatalf("expected 1 point, got %d", len(pts))
-	}
-	if pid := pts[0].GetTag("pid"); pid != "" {
-		t.Fatalf("unexpected pid tag: %s", pid)
+func TestHTTPAggPreservesPIDIdentity(t *testing.T) {
+	for _, direction := range []comm.Direcion{comm.DOut, comm.DIn} {
+		agg := &HTTPAggP{}
+		conn := comm.ConnectionInfo{
+			Saddr: [4]uint32{0, 0, 0, 0x0100000a}, Daddr: [4]uint32{0, 0, 0, 0x0200000a},
+			Dport: 80, Netns: 1, Meta: netflow.ConnL4TCP | netflow.ConnL3IPv4, ProcessName: "http-proc",
+		}
+		data := &ProtoData{
+			HTTP: &HTTPTransaction{Method: "GET", Path: "/demo", Status: 200, Version: "1.1", ReadBytes: 50, WrittenBytes: 30},
+			Cost: 1000, Direction: direction, L7Proto: ProtoHTTP,
+		}
+		for _, pid := range []uint32{5678, 6789} {
+			conn.Pid = pid
+			for _, port := range []uint32{12345, 23456} {
+				conn.Sport, conn.Dport = port, 80
+				if direction == comm.DIn {
+					conn.Sport, conn.Dport = conn.Dport, conn.Sport
+				}
+				agg.Obs(&conn, data)
+			}
+		}
+		pts := agg.Export(map[string]string{"pid": "must-not-override-owner"}, nil)
+		if len(pts) != 2 {
+			t.Fatalf("direction %v: expected 2 process aggregates, got %d", direction, len(pts))
+		}
+		seen := make(map[string]bool)
+		for _, pt := range pts {
+			pid := pt.GetTag("pid")
+			if (pid != "5678" && pid != "6789") || seen[pid] {
+				t.Fatalf("missing or duplicate PID identity %q", pid)
+			}
+			seen[pid] = true
+			if pt.Get("count") != int64(2) || pt.Get("bytes_read") != int64(100) || pt.Get("bytes_written") != int64(60) || pt.Get("latency") != int64(1000) {
+				t.Fatalf("process %s: transaction totals changed: %s", pid, pt.LineProto())
+			}
+			if pt.GetTag("client_port") != "*" || pt.GetTag("server_port") != "80" {
+				t.Fatalf("process %s: ephemeral-port rollup changed", pid)
+			}
+		}
 	}
 }
 
@@ -110,7 +112,7 @@ func TestHTTPAggNormalizesDirectionAndKeepsFirstBytes(t *testing.T) {
 	if got := pts[0].GetTag("server_port"); got != "52345" {
 		t.Fatalf("unexpected server_port %q", got)
 	}
-	if got := pts[0].GetTag("client_port"); got != "80" {
+	if got := pts[0].GetTag("client_port"); got != "*" {
 		t.Fatalf("unexpected client_port %q", got)
 	}
 	if got := pts[0].Get("bytes_read"); got != int64(50) {

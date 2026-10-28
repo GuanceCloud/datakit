@@ -228,6 +228,17 @@ func TestSaveDatakitConfigActionKeepsUnderlyingWriteError(t *testing.T) {
 	require.Contains(t, response.Message, "save file failed:")
 }
 
+func TestEditDatakitConfigDoesNotRecreateDeletedFile(t *testing.T) {
+	datakit := setupDCAActionTestDatakit(t)
+	path := filepath.Join(datakit.ConfdDir, "cpu.conf")
+	require.NoError(t, os.WriteFile(path, []byte("interval = '10s'"), dk.ConfPerm))
+	require.NoError(t, os.Remove(path))
+	response := doSaveConfig(&saveConfigParam{Path: path, Config: "interval = '20s'", IsForce: true})
+	require.NotNil(t, response)
+	require.Equal(t, "save.file.failed", response.ErrorCode)
+	require.NoFileExists(t, path)
+}
+
 func TestDeleteDatakitConfigAction(t *testing.T) {
 	confdDir, _, _, datakit := setupDCAActionTestDirs(t)
 

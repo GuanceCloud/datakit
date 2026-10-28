@@ -9,7 +9,7 @@ import (
 )
 
 // Lock the external schema, types, endpoint roles, defaults and port rollup.
-// Additive diagnostic summaries are authorized; existing fields and tags remain stable.
+// The PID tag is restored to match the existing per-process aggregation key.
 func TestNetflowOutputCompatibility(t *testing.T) {
 	oldUDP := enableUDP
 	enableUDP = true
@@ -33,7 +33,7 @@ func TestNetflowOutputCompatibility(t *testing.T) {
 		require.Equal(t, map[string]string{
 			"family": "IPv4", "direction": "outgoing", "transport": transport, "src_ip": "10.23.0.1", "dst_ip": "10.23.0.2",
 			"src_ip_type": "private", "dst_ip_type": "private", "netns": "9", "dst_nat_ip": NoValue, "dst_nat_port": NoValue,
-			"process_name": "fixture", "src_port": "*", "dst_port": "80", "conn_side": "client", "server_ip": "10.23.0.2",
+			"pid": "42", "process_name": "fixture", "src_port": "*", "dst_port": "80", "conn_side": "client", "server_ip": "10.23.0.2",
 			"server_ip_type": "private", "server_port": "80", "client_ip": "10.23.0.1", "client_ip_type": "private", "client_port": "*", "host": "test",
 		}, pt.MapTags())
 		fields := map[string]any{"bytes_written": int64(200), "bytes_read": int64(100), "packets_written": int64(5), "packets_read": int64(3), "client_sent": int64(200), "server_sent": int64(100)}

@@ -3,7 +3,6 @@ title     : 'DDTrace Java'
 summary   : 'Trace Java applications with the DDTrace Java Agent'
 tagsGroup: 'Observability Tools'
 tags:
-  - 'LANGUAGE'
   - 'METRICS'
   - 'TRACING'
   - 'PROFILE'

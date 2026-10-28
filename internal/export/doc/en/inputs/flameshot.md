@@ -3,7 +3,6 @@ title     : 'Flameshot'
 summary   : 'Automated profiling tool'
 tagsGroup: 'Observability Tools'
 tags:
-  - 'LANGUAGE'
   - 'PROFILE'
 ---
 

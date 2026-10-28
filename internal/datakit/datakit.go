@@ -60,6 +60,7 @@ const (
 	Security                 = "/v1/write/security"
 	Profiling                = "/v1/write/profiling"  // write profiling metadata.
 	ProfilingUpload          = "/v1/upload/profiling" // upload profiling binary.
+	OpenLineage              = "/v1/write/openlineage"
 
 	RemoteJob              = "/v1/write/remote_job"
 	DynamicDatawayCategory = "dynamicDatawayCategory"

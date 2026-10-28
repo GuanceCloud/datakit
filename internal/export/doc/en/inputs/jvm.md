@@ -3,7 +3,6 @@ title     : 'JVM'
 summary   : 'Collect the JVM metrics'
 tagsGroup: 'Software Delivery'
 tags:
-  - 'LANGUAGE'
   - 'METRICS'
 __int_icon      : 'icon/jvm'
 dashboard :

@@ -26,7 +26,7 @@ jest.mock('react-json-view-lite', () => ({
 }));
 
 jest.mock('antd', () => ({
-  Button: ({ children, onClick }: any) => <button onClick={onClick}>{children}</button>,
+  Button: ({ children, onClick, disabled }: any) => <button onClick={onClick} disabled={disabled}>{children}</button>,
 }));
 
 jest.mock('antd/lib/input/TextArea', () => ({
@@ -142,4 +142,36 @@ describe('PipelineTest', () => {
       expect(mockAlertError).toHaveBeenCalledWith('pipeline failed');
     });
   });
+
+  it('keeps the selected sample index valid after deleting the last selected sample', async () => {
+    renderPipelineTest();
+    fireEvent.click(screen.getByText('pipeline.add_sample'));
+    fireEvent.change(screen.getAllByRole('textbox')[1], { target: { value: 'second sample' } });
+    fireEvent.click(screen.getByText('sample2'));
+    await waitFor(() => expect(mockTestPipeline).toHaveBeenCalled());
+    fireEvent.click(screen.getAllByText('close')[1]);
+    expect(screen.getAllByRole('textbox')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: /pipeline.start_test/ })).toBeDisabled();
+  });
+
+  it('discards an old test response when the editor draft changes', async () => {
+    let finish!: (result: unknown) => void;
+    mockTestPipeline.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    const view = renderPipelineTest();
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'sample' } });
+    fireEvent.click(screen.getByRole('button', { name: /pipeline.start_test/ }));
+    view.rerender(<PipelineTest datakit={{ id: 'dk-1' }} fileName="test.p" category="logging" pipeline="changed draft" />);
+    finish([null, { stale: 'old result' }]);
+    await waitFor(() => expect(screen.getByText('editor_workspace.test_empty')).toBeInTheDocument());
+    expect(screen.queryByText(/old result/)).not.toBeInTheDocument();
+  });
+  it('tests root-directory scripts as logging, separate from the legacy directory alias', async () => {
+    render(<PipelineTest datakit={{ id: 'dk-1' }} fileName="root.p" category="default" pipeline="a = 1" />);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'hello' } });
+    fireEvent.click(screen.getByRole('button', { name: /pipeline.start_test/ }));
+    await waitFor(() => expect(mockTestPipeline).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      category: 'logging', pipeline: { logging: { 'root.p': 'a = 1' } },
+    })));
+  });
+
 });

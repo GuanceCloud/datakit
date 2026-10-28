@@ -253,3 +253,33 @@ func TestHTTPResponseReorderBudgetAndClose(t *testing.T) {
 		t.Fatal("close retained or misreported orphan responses")
 	}
 }
+
+func TestHTTPServerSplitHeaderUsesCompletingReader(t *testing.T) {
+	dec := &httpDecPipe{}
+	threads := &comm.ThreadTrace{}
+	const pid = 123
+	peek, handler := [2]uint64{11, 12}, [2]uint64{21, 22}
+	for i, fragment := range []string{"G", "ET /split HTTP/1.1\r\nHost: example.com\r\n\r\n"} {
+		actor := peek
+		if i > 0 {
+			actor = handler
+		}
+		dec.Decode(comm.NICDIngress, &comm.NetwrkData{
+			Conn: comm.ConnectionInfo{Pid: pid}, Thread: actor,
+			Payload: []byte(fragment), TCPSeq: uint32(99 + i),
+			TS: uint64(7 + i), TSTail: uint64(13 + i),
+		}, int64(23+i), threads)
+	}
+	inf := dec.inf
+	if inf == nil || inf.meta.Threads[0] != handler ||
+		threads.GetInnerID(pid, handler, 15) != inf.meta.InnerID {
+		t.Fatal("background keepalive reader owns the handler's outgoing calls")
+	}
+	if inf.meta.ReqTCPSeq != 99 || inf.ktime[0] != 13 || inf.dur[0] != 7 || inf.ts != 23 {
+		t.Fatal("completing reader replaced the request's start evidence")
+	}
+	httpEvent(dec, comm.NICDEgress, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", 50)
+	if got := dec.Export(false); len(got) != 1 {
+		t.Fatalf("split request exported=%d", len(got))
+	}
+}

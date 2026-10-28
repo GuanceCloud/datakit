@@ -104,6 +104,13 @@ static __always_inline __u64 load_offset_sk_dport()
     LOAD_OFFSET(offset_sk_dport, var);
     return var;
 }
+static __always_inline int read_tcp_retransmits(struct sock *sk, __u32 *value)
+{
+    __u64 offset = 0;
+    LOAD_OFFSET(offset_tcp_total_retrans, offset);
+    return !offset || bpf_probe_read(value, sizeof(*value), (__u8 *)sk + offset);
+}
+
 static __always_inline __u64 load_offset_rtt()
 {
     __u64 var = 0;

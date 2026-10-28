@@ -33,6 +33,9 @@ type summarySnapshot struct {
 	perfReadErrTotal  map[string]float64
 	tpacketStatsTotal map[string]float64
 	bpfMapFillRatio   map[string]float64
+	bpfMapEntries     map[string]float64
+	bpfMapCapacity    map[string]float64
+	outputDropped     map[string]float64
 	senderRequests    map[string]float64
 	kernelFunctions   []KernelFunctionStatus
 	kernelFnFailed    []KernelFunctionStatus
@@ -91,6 +94,9 @@ func collectSummarySnapshot() (*summarySnapshot, error) {
 		perfReadErrTotal:  map[string]float64{},
 		tpacketStatsTotal: map[string]float64{},
 		bpfMapFillRatio:   map[string]float64{},
+		bpfMapEntries:     map[string]float64{},
+		bpfMapCapacity:    map[string]float64{},
+		outputDropped:     map[string]float64{},
 		senderRequests:    map[string]float64{},
 	}
 
@@ -159,6 +165,20 @@ func collectSummarySnapshot() (*summarySnapshot, error) {
 				key := labelValue(m, "component") + "/" + labelValue(m, "type")
 				s.tpacketStatsTotal[key] = metricValue(mf, m)
 			}
+		case "dkebpf_exporter_bpf_map_entries", "dkebpf_exporter_bpf_map_max_entries":
+			target := s.bpfMapEntries
+			if mf.GetName() == "dkebpf_exporter_bpf_map_max_entries" {
+				target = s.bpfMapCapacity
+			}
+			for _, m := range mf.Metric {
+				target[labelValue(m, "component")+"/"+labelValue(m, "map")] = metricValue(mf, m)
+			}
+		case "dkebpf_exporter_bpf_events_dropped_total":
+			for _, m := range mf.Metric {
+				if labelValue(m, "event") == "output_queue" {
+					s.outputDropped[labelValue(m, "component")+"/"+labelValue(m, "reason")] = metricValue(mf, m)
+				}
+			}
 		case "dkebpf_exporter_bpf_map_fill_ratio":
 			for _, m := range mf.Metric {
 				key := labelValue(m, "component") + "/" + labelValue(m, "map")
@@ -187,6 +207,15 @@ func buildSummaryPoint(cur, prev *summarySnapshot, baseTags map[string]string) *
 	tpacketDelta := diffMap(cur.tpacketStatsTotal, valueMap(prev, func(s *summarySnapshot) map[string]float64 { return s.tpacketStatsTotal }))
 	senderReqDelta := diffMap(cur.senderRequests, valueMap(prev, func(s *summarySnapshot) map[string]float64 { return s.senderRequests }))
 	cacheEvictionDelta := diffMap(cur.cacheEvictions, valueMap(prev, func(s *summarySnapshot) map[string]float64 { return s.cacheEvictions }))
+	cacheDelta := diffMap(cur.cacheEntries, valueMap(prev, func(s *summarySnapshot) map[string]float64 { return s.cacheEntries }))
+	mapFailureDelta := map[string]float64{}
+	for key, value := range cacheDelta {
+		_, name, _ := strings.Cut(key, "/")
+		if (strings.HasPrefix(name, "update_fail_") && name != "update_fail_notification") || strings.HasPrefix(name, "evidence_update_fail_") {
+			mapFailureDelta[key] = value
+		}
+	}
+	outputDropDelta := diffMap(cur.outputDropped, valueMap(prev, func(s *summarySnapshot) map[string]float64 { return s.outputDropped }))
 
 	rss := cur.runtimeMemory["rss"]
 	hwm := cur.runtimeMemory["hwm"]
@@ -195,7 +224,7 @@ func buildSummaryPoint(cur, prev *summarySnapshot, baseTags map[string]string) *
 	nonGo := cur.runtimeMemory["non_go_estimate"]
 	nonGoRatio := cur.runtimeRatio["non_go_vs_rss"]
 	aggTotal := sumMap(cur.aggEntries)
-	cacheTotal := sumMap(cur.cacheEntries)
+	cacheTotal := cacheEntryCount(cur.cacheEntries)
 	perfLostTotal := sumMap(perfLostDelta)
 	perfErrTotal := sumMap(perfErrDelta)
 	tpacketDropTotal := sumKeySuffix(tpacketDelta, "/drops")
@@ -221,6 +250,18 @@ func buildSummaryPoint(cur, prev *summarySnapshot, baseTags map[string]string) *
 		level = summaryWarnLevel
 		reasons = append(reasons, "perf_lost")
 	}
+	if perfErrTotal > 0 {
+		level = summaryWarnLevel
+		reasons = append(reasons, "perf_read_error")
+	}
+	if sumMap(mapFailureDelta) > 0 {
+		level = summaryWarnLevel
+		reasons = append(reasons, "map_update_failed")
+	}
+	if sumMap(outputDropDelta) > 0 {
+		level = summaryWarnLevel
+		reasons = append(reasons, "output_dropped")
+	}
 	if tpacketDropTotal > 0 {
 		level = summaryWarnLevel
 		reasons = append(reasons, "tpacket_drop")
@@ -238,30 +279,32 @@ func buildSummaryPoint(cur, prev *summarySnapshot, baseTags map[string]string) *
 	}
 	tags["level"] = level
 
-	msg := buildSummaryMessage(cur, perfLostDelta, perfErrDelta, tpacketDelta, senderReqDelta, cacheEvictionDelta, level, reasons)
+	msg := buildSummaryMessage(cur, perfLostDelta, perfErrDelta, tpacketDelta, senderReqDelta, cacheEvictionDelta, mapFailureDelta, outputDropDelta, level, reasons)
 
 	fields := map[string]any{
-		"status":                 level,
-		"message":                msg,
-		"rss_bytes":              int64(rss),
-		"hwm_bytes":              int64(hwm),
-		"go_total_bytes":         int64(goTotal),
-		"heap_alloc_bytes":       int64(heapAlloc),
-		"non_go_bytes":           int64(nonGo),
-		"non_go_ratio":           nonGoRatio,
-		"goroutines":             int64(cur.goroutines),
-		"sender_queue_length":    int64(cur.senderQueueLength),
-		"agg_entries_total":      int64(aggTotal),
-		"cache_entries_total":    int64(cacheTotal),
-		"cache_bytes_total":      int64(sumMap(cur.cacheBytes)),
-		"cache_evictions_delta":  int64(cacheEvictionTotal),
-		"perf_lost_total":        int64(perfLostTotal),
-		"perf_read_errors":       int64(perfErrTotal),
-		"tpacket_drops":          int64(tpacketDropTotal),
-		"tpacket_freezes":        int64(tpacketFreezeTotal),
-		"sender_errors":          int64(senderErrTotal),
-		"kernel_function_total":  int64(len(cur.kernelFunctions)),
-		"kernel_function_failed": int64(len(cur.kernelFnFailed)),
+		"status":                      level,
+		"message":                     msg,
+		"rss_bytes":                   int64(rss),
+		"hwm_bytes":                   int64(hwm),
+		"go_total_bytes":              int64(goTotal),
+		"heap_alloc_bytes":            int64(heapAlloc),
+		"non_go_bytes":                int64(nonGo),
+		"non_go_ratio":                nonGoRatio,
+		"goroutines":                  int64(cur.goroutines),
+		"sender_queue_length":         int64(cur.senderQueueLength),
+		"agg_entries_total":           int64(aggTotal),
+		"cache_entries_total":         int64(cacheTotal),
+		"cache_bytes_total":           int64(sumMap(cur.cacheBytes)),
+		"cache_evictions_delta":       int64(cacheEvictionTotal),
+		"map_update_failures_delta":   int64(sumMap(mapFailureDelta)),
+		"output_dropped_points_delta": int64(sumMap(outputDropDelta)),
+		"perf_lost_total":             int64(perfLostTotal),
+		"perf_read_errors":            int64(perfErrTotal),
+		"tpacket_drops":               int64(tpacketDropTotal),
+		"tpacket_freezes":             int64(tpacketFreezeTotal),
+		"sender_errors":               int64(senderErrTotal),
+		"kernel_function_total":       int64(len(cur.kernelFunctions)),
+		"kernel_function_failed":      int64(len(cur.kernelFnFailed)),
 	}
 
 	kvs := point.NewTags(tags)
@@ -271,7 +314,7 @@ func buildSummaryPoint(cur, prev *summarySnapshot, baseTags map[string]string) *
 
 func buildSummaryMessage(
 	cur *summarySnapshot,
-	perfLost, perfErr, tpacket, senderReq, cacheEvictions map[string]float64,
+	perfLost, perfErr, tpacket, senderReq, cacheEvictions, mapFailures, outputDrops map[string]float64,
 	level string,
 	reasons []string,
 ) string {
@@ -292,7 +335,7 @@ func buildSummaryMessage(
 			"entries":       intMap(cur.aggEntries, false),
 		},
 		"cache": map[string]any{
-			"total_entries":   int64(sumMap(cur.cacheEntries)),
+			"total_entries":   int64(cacheEntryCount(cur.cacheEntries)),
 			"entries":         intMap(cur.cacheEntries, false),
 			"total_bytes":     int64(sumMap(cur.cacheBytes)),
 			"bytes":           intMap(cur.cacheBytes, false),
@@ -303,7 +346,8 @@ func buildSummaryMessage(
 			"route_count": intMap(cur.nicGroupRouteCnt, false),
 		},
 		"exporter": map[string]any{
-			"sender_request_delta": intMap(senderReq, true),
+			"sender_request_delta":        intMap(senderReq, true),
+			"output_dropped_points_delta": intMap(outputDrops, true),
 		},
 		"perf": map[string]any{
 			"lost_delta":       intMap(perfLost, true),
@@ -313,7 +357,10 @@ func buildSummaryMessage(
 			"delta": intMap(tpacket, true),
 		},
 		"bpf": map[string]any{
-			"fill_ratio": floatMap(cur.bpfMapFillRatio, false),
+			"fill_ratio":            floatMap(cur.bpfMapFillRatio, false),
+			"entries":               intMap(cur.bpfMapEntries, false),
+			"capacity":              intMap(cur.bpfMapCapacity, false),
+			"update_failures_delta": intMap(mapFailures, true),
 		},
 		"kernel_functions": map[string]any{
 			"total":       len(cur.kernelFunctions),
@@ -382,6 +429,21 @@ func diffMap(cur, prev map[string]float64) map[string]float64 {
 		}
 	}
 	return out
+}
+
+// The legacy cache gauge family also carries counters and loss epochs.
+// Preserve its detailed fields, but never add them to a count of stored entries.
+func cacheEntryCount(values map[string]float64) float64 {
+	var total float64
+	for key, value := range values {
+		_, name, _ := strings.Cut(key, "/")
+		if strings.HasPrefix(name, "update_fail_") || strings.HasPrefix(name, "evidence_update_fail_") ||
+			strings.HasSuffix(name, "_total") || strings.HasSuffix(name, "_epoch") {
+			continue
+		}
+		total += value
+	}
+	return total
 }
 
 func sumMap(m map[string]float64) float64 {

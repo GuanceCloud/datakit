@@ -106,7 +106,9 @@ func TestDNSScopedTTLAndAmbiguity(t *testing.T) {
 		t.Fatal("TTL 0 cached")
 	}
 	v := r.record[dnsRecordKey("42", "10.0.0.1", "10.0.0.2")]
-	v.domains["a.test"] = time.Now().Add(-time.Second)
+	life := v.domains["a.test"]
+	life.expiresNS = time.Now().Add(-time.Second).UnixNano()
+	v.domains["a.test"] = life
 	r.Cleanup()
 	if r.LookupScoped("10.0.0.2", "10.0.0.1", "42") != "" {
 		t.Fatal("expired RR cached")

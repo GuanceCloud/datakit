@@ -30,6 +30,7 @@ type diagnosticControl struct {
 	PIDTGID uint64
 	Port    uint32
 	Bytes   uint32
+	Socket  uint64
 }
 type diagnosticSnapshot struct {
 	Calls uint64
@@ -136,25 +137,34 @@ func (g *diagnosticGuesser) snapshot(fd int) (diagnosticSnapshot, error) {
 
 // This runtime exists only during bounded startup self-tests. Snapshot memory
 // never leaves this function, is never cached, and is destroyed before tracing.
-func guessNetworkDiagnostics(kernel []bpfutil.ConstantPatch) (map[string]uint64, error) {
+func guessNetworkDiagnostics(kernel []bpfutil.ConstantPatch, full, wantRetransmit bool) (map[string]uint64, error) {
 	scanBytes, err := diagnosticObjectSize()
 	if err != nil {
 		return nil, err
 	}
-	raw, err := afpacket.NewTPacket(afpacket.OptInterface("lo"), afpacket.OptFrameSize(4096), afpacket.OptBlockSize(1<<20), afpacket.OptNumBlocks(1))
-	if err != nil {
-		return nil, err
-	}
-	defer raw.Close()
-	fd := int(reflect.ValueOf(raw).Elem().FieldByName("fd").Int())
 	probes := []*bpfutil.HookSpec{
-		{ID: bpfutil.HookID{EBPFFuncName: "socket__diagnostic_header"}, SocketFD: fd},
 		{ID: bpfutil.HookID{EBPFFuncName: "kprobe__tcp_getsockopt_diagnostics", UID: "network_diagnostic_guess"}, KernelSymbol: "tcp_getsockopt"},
 	}
-	for _, symbol := range []string{"__tcp_transmit_skb", "tcp_transmit_skb"} {
-		if found, err := bpfutil.HasKernelSymbol(symbol); err == nil && found {
-			probes = append(probes, &bpfutil.HookSpec{ID: bpfutil.HookID{EBPFFuncName: "kprobe__diagnostic_syn", UID: "network_diagnostic_syn"}, KernelSymbol: symbol})
-			break
+	if full {
+		raw, err := afpacket.NewTPacket(afpacket.OptInterface("lo"), afpacket.OptFrameSize(4096), afpacket.OptBlockSize(1<<20), afpacket.OptNumBlocks(1))
+		if err != nil {
+			return nil, err
+		}
+		defer raw.Close()
+		fd := int(reflect.ValueOf(raw).Elem().FieldByName("fd").Int())
+		probes = append(probes, &bpfutil.HookSpec{ID: bpfutil.HookID{EBPFFuncName: "socket__diagnostic_header"}, SocketFD: fd})
+		for _, symbol := range []string{"__tcp_transmit_skb", "tcp_transmit_skb"} {
+			if found, err := bpfutil.HasKernelSymbol(symbol); err == nil && found {
+				probes = append(probes, &bpfutil.HookSpec{ID: bpfutil.HookID{EBPFFuncName: "kprobe__diagnostic_syn", UID: "network_diagnostic_syn"}, KernelSymbol: symbol})
+				break
+			}
+		}
+	}
+	if wantRetransmit {
+		if found, err := bpfutil.HasKernelSymbol("tcp_retransmit_skb"); err == nil && found {
+			probes = append(probes, &bpfutil.HookSpec{ID: bpfutil.HookID{EBPFFuncName: "kprobe__diagnostic_retransmit"}, KernelSymbol: "tcp_retransmit_skb"})
+		} else {
+			wantRetransmit = false
 		}
 	}
 	rt, err := newTCPGuessRuntime(kernel, probes)
@@ -179,9 +189,14 @@ func guessNetworkDiagnostics(kernel []bpfutil.ConstantPatch) (map[string]uint64,
 		return nil, err
 	}
 	// Incomplete workloads cannot publish a field confirmed on only one socket.
-	g.challenge("listener", g.listeners, "offset_sk_ack_backlog", "offset_sk_max_ack_backlog")
-	g.challenge("TCP queue", g.tcpQueues, "offset_write_seq", "offset_copied_seq", "offset_tcp_snd_una", "offset_tcp_snd_nxt", "offset_tcp_rcv_nxt", "offset_tcp_snd_wnd")
-	g.challenge("socket error", g.socketErrors, "offset_sk_err")
+	if full {
+		g.challenge("listener", g.listeners, "offset_sk_ack_backlog", "offset_sk_max_ack_backlog")
+		g.challenge("TCP queue", g.tcpQueues, "offset_write_seq", "offset_copied_seq", "offset_tcp_snd_una", "offset_tcp_snd_nxt", "offset_tcp_rcv_nxt", "offset_tcp_snd_wnd")
+		g.challenge("socket error", g.socketErrors, "offset_sk_err")
+	}
+	if wantRetransmit {
+		g.challenge("TCP retransmit", g.tcpRetransmits, "offset_tcp_total_retrans")
+	}
 	result := map[string]uint64{}
 	names := []string{}
 	for name, c := range g.candidates {

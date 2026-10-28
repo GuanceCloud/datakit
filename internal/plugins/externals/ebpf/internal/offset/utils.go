@@ -377,25 +377,6 @@ func newGuessConntrack() OffsetConntrackC {
 	return offset
 }
 
-func newGuessTCPSeq() OffsetTCPSeqC {
-	procName := filepath.Base(os.Args[0])
-	if len(procName) > KernelTaskCommLen-1 {
-		procName = procName[:KernelTaskCommLen-1]
-	}
-
-	procNameC := [KernelTaskCommLen]_Ctype_uchar{}
-	for i := 0; i < KernelTaskCommLen-1 && i < len(procName); i++ {
-		procNameC[i] = procName[i]
-	}
-
-	offset := OffsetTCPSeqC{
-		process_name: procNameC,
-		pid_tgid:     uint64(unix.Getpid())<<32 | uint64(unix.Gettid()),
-	}
-
-	return offset
-}
-
 func copyOffsetCT(src, dst *OffsetConntrackC) {
 	dst.offset_ct_origin_tuple = src.offset_ct_origin_tuple
 	dst.offset_ct_reply_tuple = src.offset_ct_reply_tuple
@@ -624,7 +605,8 @@ func tryGuessConntrack(status *OffsetConntrackC, check *OffsetCheck, conn *Conni
 			check.ctReplyTupleOk++
 		}
 	case GUESS_NS_COMMON_INUM:
-		if status.err == ERR_G_SK_NET {
+		if status.err == ERR_G_SK_NET || status.offset_ct_ns_common_inum > MAXOFFSET ||
+			(status.offset_ct_ns_common_inum == MAXOFFSET && conn.NetNS != status.netns) {
 			status.offset_ct_net += uint64(unsafe.Sizeof(uintptr(0)))
 			status.offset_ct_ns_common_inum = 0
 			check.ctNetOk = 0
@@ -779,7 +761,8 @@ func tryGuess(status *OffsetGuessC, check *OffsetCheck, conn *Conninfo, guessWhi
 	case GUESS_FLOWI6_DPORT:
 	case GUESS_SKADDR_SIN_PORT:
 	case GUESS_NS_COMMON_INUM:
-		if status.err == ERR_G_SK_NET {
+		if status.err == ERR_G_SK_NET || status.offset_ns_common_inum > MAXOFFSET ||
+			(status.offset_ns_common_inum == MAXOFFSET && conn.NetNS != status.netns) {
 			status.offset_sk_net += uint64(unsafe.Sizeof(uintptr(0)))
 			status.offset_ns_common_inum = 0
 			check.sknetOk = 0

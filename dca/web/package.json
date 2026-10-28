@@ -48,7 +48,8 @@
     "toml": "^3.0.0",
     "typescript": "^5.4.5",
     "url": "^0.11.3",
-    "web-vitals": "^3.5.2"
+    "web-vitals": "^3.5.2",
+    "rc-virtual-list": "3.19.2"
   },
   "scripts": {
     "start": "cross-env BROWSER=none react-scripts start",

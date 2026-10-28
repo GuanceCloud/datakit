@@ -1,0 +1,307 @@
+{
+  "base_commit": "fbb41d60563b89504219eacdcefe500f3cdf9018",
+  "source_sha256": {
+    "internal/plugins/externals/ebpf/internal/netflow/flow_core.go": "0cca6861a83a6c28f31c3a3ec6df8abf9cb0020b7f9f03290bc547c552d2f3c6",
+    "internal/plugins/externals/ebpf/internal/netflow/flow_collector.go": "bbd7f40b9011bed04c6d8baebf83acd45559e31c63cfe0fe542b1424f201e577",
+    "internal/plugins/externals/ebpf/internal/l7flow/payload_cache.go": "45f14461275677eec7540f367c3c28ed2f851c76b25503e6a12b95a248b12600",
+    "internal/plugins/externals/ebpf/internal/l7flow/payload_capture.go": "d2507d73d4a064ad5d4bc1549c5216972288d862f09fc3f77d3c6534838b8e92"
+  },
+  "collector_builds": {
+    "amd64": {
+      "command": [
+        "/usr/local/go/bin/go",
+        "build",
+        "-mod=vendor",
+        "-tags=ebpf,netgo",
+        "-o",
+        "/home/vico/labs/dk-ebpf-state-20261020/datakit-ebpf-amd64",
+        "./internal/plugins/externals/ebpf/cmd/datakit-ebpf"
+      ],
+      "CGO_ENABLED": 0,
+      "exit": 0,
+      "sha256": "32ea084242ba3cd06b81571b4b451ea8357047dcf59e192dd48f80945f10f382"
+    },
+    "386": {
+      "command": [
+        "/usr/local/go/bin/go",
+        "build",
+        "-mod=vendor",
+        "-tags=ebpf,netgo",
+        "-o",
+        "/home/vico/labs/dk-ebpf-state-20261020/datakit-ebpf-386",
+        "./internal/plugins/externals/ebpf/cmd/datakit-ebpf"
+      ],
+      "CGO_ENABLED": 0,
+      "exit": 0,
+      "sha256": "7da30958a2276cfd51b0e7817e0f0c7fc756af2e850a429310a9d03cd99e7a0a"
+    },
+    "arm64": {
+      "command": [
+        "/usr/local/go/bin/go",
+        "build",
+        "-mod=vendor",
+        "-tags=ebpf,netgo",
+        "-o",
+        "/home/vico/labs/dk-ebpf-state-20261020/datakit-ebpf-arm64",
+        "./internal/plugins/externals/ebpf/cmd/datakit-ebpf"
+      ],
+      "CGO_ENABLED": 0,
+      "exit": 0,
+      "sha256": "d5ef1462e575cd548ca8910600645a3fa50af7d4887a10b5dfc2fefbb9a72114"
+    }
+  },
+  "allocation_runs": [
+    {
+      "mode": "before",
+      "pkg": "netflow",
+      "command": [
+        "/home/vico/labs/dk-ebpf-state-20261020/netflow-before.test",
+        "-test.run=^$",
+        "-test.bench=^BenchmarkFlowMetadata$",
+        "-test.benchmem",
+        "-test.benchtime=100ms",
+        "-test.count=3"
+      ],
+      "exit": 0,
+      "binary_sha256": "3494af2cdaa1f6ea1b1a35f5b7b7257e938e0c6e3ddc82ce6d41b07344818b18",
+      "output": "/home/vico/labs/dk-ebpf-state-20261020/netflow-before-final-allocation.txt",
+      "output_sha256": "31b9d233003595075e947b3c545844a4723b4d9521a3b257515984bc2345b989",
+      "samples": [
+        "BenchmarkFlowMetadata-2   \t  916494\t       125.3 ns/op\t      26 B/op\t       2 allocs/op",
+        "BenchmarkFlowMetadata-2   \t  960758\t       122.3 ns/op\t      26 B/op\t       2 allocs/op",
+        "BenchmarkFlowMetadata-2   \t  976618\t       118.8 ns/op\t      26 B/op\t       2 allocs/op"
+      ]
+    },
+    {
+      "mode": "after",
+      "pkg": "netflow",
+      "command": [
+        "/home/vico/labs/dk-ebpf-state-20261020/netflow-after.test",
+        "-test.run=^$",
+        "-test.bench=^BenchmarkFlowMetadata$",
+        "-test.benchmem",
+        "-test.benchtime=100ms",
+        "-test.count=3"
+      ],
+      "exit": 0,
+      "binary_sha256": "f153b97c194fcd7e6837b25814a86d725986a8502d5ea851d8632d20e5ff0ed3",
+      "output": "/home/vico/labs/dk-ebpf-state-20261020/netflow-after-final-allocation.txt",
+      "output_sha256": "c1d1353ae35056d20c9af5bb68e52cc844dccff77138d7fe309bde03f6f93a7d",
+      "samples": [
+        "BenchmarkFlowMetadata-2   \t  943347\t       113.6 ns/op\t      10 B/op\t       1 allocs/op",
+        "BenchmarkFlowMetadata-2   \t 1000000\t       111.0 ns/op\t      10 B/op\t       1 allocs/op",
+        "BenchmarkFlowMetadata-2   \t 1000000\t       113.4 ns/op\t      10 B/op\t       1 allocs/op"
+      ]
+    },
+    {
+      "mode": "before",
+      "pkg": "l7flow",
+      "command": [
+        "/home/vico/labs/dk-ebpf-state-20261020/l7flow-before.test",
+        "-test.run=^$",
+        "-test.bench=^BenchmarkPayloadSharedAccepted$",
+        "-test.benchmem",
+        "-test.benchtime=100ms",
+        "-test.count=3"
+      ],
+      "exit": 0,
+      "binary_sha256": "ac96766aa3d779b258da9d8ddb9d47636c849b100cd532b9f531de5602a88cbc",
+      "output": "/home/vico/labs/dk-ebpf-state-20261020/l7flow-before-final-allocation.txt",
+      "output_sha256": "13d8356f174378a35a947f8beee51abe181c06adbe2e534f27b43211ea2de5f8",
+      "samples": [
+        "BenchmarkPayloadSharedAccepted/1460-2         \t   62944\t      1600 ns/op\t 912.63 MB/s\t    3325 B/op\t       2 allocs/op",
+        "BenchmarkPayloadSharedAccepted/1460-2         \t  108742\t       970.0 ns/op\t1505.19 MB/s\t    3325 B/op\t       2 allocs/op",
+        "BenchmarkPayloadSharedAccepted/1460-2         \t  114427\t       947.4 ns/op\t1540.99 MB/s\t    3325 B/op\t       2 allocs/op",
+        "BenchmarkPayloadSharedAccepted/16384-2        \t   18056\t      5960 ns/op\t2749.19 MB/s\t   33006 B/op\t       2 allocs/op",
+        "BenchmarkPayloadSharedAccepted/16384-2        \t   19946\t      5667 ns/op\t2891.13 MB/s\t   33006 B/op\t       2 allocs/op",
+        "BenchmarkPayloadSharedAccepted/16384-2        \t   23397\t      4946 ns/op\t3312.83 MB/s\t   33006 B/op\t       2 allocs/op"
+      ]
+    },
+    {
+      "mode": "after",
+      "pkg": "l7flow",
+      "command": [
+        "/home/vico/labs/dk-ebpf-state-20261020/l7flow-after.test",
+        "-test.run=^$",
+        "-test.bench=^BenchmarkPayloadSharedAccepted$",
+        "-test.benchmem",
+        "-test.benchtime=100ms",
+        "-test.count=3"
+      ],
+      "exit": 0,
+      "binary_sha256": "64b6921b33b82c428c9b5a033d2197d8d85ee4413539be92ff8bbbaa45f45e56",
+      "output": "/home/vico/labs/dk-ebpf-state-20261020/l7flow-after-final-allocation.txt",
+      "output_sha256": "4faf5b1218b7561c5a45292d0360651bf47e666918e364c27b89a4b38c4ab834",
+      "samples": [
+        "BenchmarkPayloadSharedAccepted/1460-2         \t  147034\t       775.5 ns/op\t1882.61 MB/s\t    1789 B/op\t       1 allocs/op",
+        "BenchmarkPayloadSharedAccepted/1460-2         \t  138184\t       731.8 ns/op\t1994.99 MB/s\t    1789 B/op\t       1 allocs/op",
+        "BenchmarkPayloadSharedAccepted/1460-2         \t  165306\t       702.9 ns/op\t2077.14 MB/s\t    1789 B/op\t       1 allocs/op",
+        "BenchmarkPayloadSharedAccepted/16384-2        \t   36633\t      2879 ns/op\t5691.74 MB/s\t   16621 B/op\t       1 allocs/op",
+        "BenchmarkPayloadSharedAccepted/16384-2        \t   39945\t      2829 ns/op\t5791.66 MB/s\t   16621 B/op\t       1 allocs/op",
+        "BenchmarkPayloadSharedAccepted/16384-2        \t   38217\t      3026 ns/op\t5414.56 MB/s\t   16621 B/op\t       1 allocs/op"
+      ]
+    }
+  ],
+  "checks": {
+    "full_tests": true,
+    "race_count": 3,
+    "lint_issues": 0,
+    "diff_check": true
+  },
+  "scope": "Four runtime files; local allocation figures do not establish customer RSS, whole-node CPU or loss improvement. Native arm64 runtime and customer same-load acceptance remain open.",
+  "local_evidence": "/home/vico/labs/dk-ebpf-state-20261020",
+  "live_state_fixture": {
+    "before": {
+      "live_bytes": {
+        "10000": [
+          46448688.0,
+          46445408.0,
+          46445296.0
+        ],
+        "65536": [
+          313631600.0,
+          313631600.0,
+          313631600.0
+        ]
+      },
+      "medians": {
+        "10000": 46445408.0,
+        "65536": 313631600.0
+      },
+      "output_sha256": "8898f3310bad9f178d64e1410d9bfa3ca5123551aff745a60aa28308ea0e4283"
+    },
+    "after": {
+      "live_bytes": {
+        "10000": [
+          45006208.0,
+          45002816.0,
+          45002816.0
+        ],
+        "65536": [
+          302092080.0,
+          302091968.0,
+          302097544.0
+        ]
+      },
+      "medians": {
+        "10000": 45002816.0,
+        "65536": 302092080.0
+      },
+      "output_sha256": "6e45ec025080684d0fee3f3d43a1fef9627c34ed44c0c11634c10c9c1e6a5982"
+    }
+  },
+  "testing_kernel": "5.10.200-5.ve1.x86_64",
+  "native": {
+    "command": {
+      "args": [
+        "python3",
+        "/home/vico/worktrees/dk-ebpf-l7-recovery/internal/plugins/externals/ebpf/vm/i386-smoke.py",
+        "--arch",
+        "amd64",
+        "--kernel",
+        "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/amd64-61/vmlinuz",
+        "--busybox",
+        "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/386-61/base-root/bin/busybox",
+        "--binary",
+        "/home/vico/labs/dk-ebpf-state-20261020/datakit-ebpf-amd64",
+        "--rootfs",
+        "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/amd64-61/base-root",
+        "--setup",
+        "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/amd64-61/base-root/setup",
+        "--nat",
+        "--nat-followup",
+        "--nat-identity",
+        "--soak-nat",
+        "--soak-seconds",
+        "600",
+        "--soak-concurrency",
+        "32",
+        "--duration",
+        "780",
+        "--connections",
+        "100",
+        "--l7",
+        "--l7-delay",
+        "50",
+        "--require-diagnostic-offsets",
+        "--full-network-metrics",
+        "--cpus",
+        "4",
+        "--memory",
+        "1536",
+        "--resource-sampling",
+        "30",
+        "--output",
+        "/home/vico/labs/dk-ebpf-state-20261020/strict-600s-amd64",
+        "--cpu-hotplug",
+        "--network-diagnostics",
+        "--soak-http"
+      ],
+      "binary_sha256": "32ea084242ba3cd06b81571b4b451ea8357047dcf59e192dd48f80945f10f382",
+      "source_base": "fbb41d60563b89504219eacdcefe500f3cdf9018",
+      "source_sha256": {
+        "internal/plugins/externals/ebpf/internal/netflow/flow_core.go": "0cca6861a83a6c28f31c3a3ec6df8abf9cb0020b7f9f03290bc547c552d2f3c6",
+        "internal/plugins/externals/ebpf/internal/netflow/flow_collector.go": "bbd7f40b9011bed04c6d8baebf83acd45559e31c63cfe0fe542b1424f201e577",
+        "internal/plugins/externals/ebpf/internal/l7flow/payload_cache.go": "45f14461275677eec7540f367c3c28ed2f851c76b25503e6a12b95a248b12600",
+        "internal/plugins/externals/ebpf/internal/l7flow/payload_capture.go": "d2507d73d4a064ad5d4bc1549c5216972288d862f09fc3f77d3c6534838b8e92"
+      },
+      "started_at": "2026-10-20T01:42:09.923034+00:00",
+      "exit": 0,
+      "finished_at": "2026-10-20T01:56:00.707009+00:00"
+    },
+    "kernel": "6.1.0-53-amd64",
+    "acceleration": "kvm",
+    "bpf": {
+      "objects": 16,
+      "programs": 295
+    },
+    "soak": {
+      "seconds": 600,
+      "concurrency": 32,
+      "connections": 18335,
+      "bytes_per_direction": 117180928,
+      "dnat": true
+    },
+    "http_soak": {
+      "requests": 915476,
+      "sides": 1830952,
+      "bytes_each_direction": 117180928,
+      "client_nat_checked": true
+    },
+    "l7": {
+      "openssl_modes": 4,
+      "tls_sides": 8,
+      "pipeline_sides": 8,
+      "request_bytes": 4063,
+      "response_bytes": 40
+    },
+    "l7_zero_copy": {
+      "fixed_body_sides": 6,
+      "full_header_sides": 4,
+      "chunked_sides": 4,
+      "mapped_sides": 2,
+      "shutdown_sides": 2,
+      "go_http_requests_per_family": 100,
+      "rounds": 1
+    },
+    "concurrent_l7": {
+      "writers": 4,
+      "requests": 128,
+      "sides": 256
+    },
+    "lifecycle_lost": 0,
+    "lifecycle_cpu_coverage": true,
+    "health_notification_failures": 26,
+    "rss_max_mib": 183.95,
+    "monitored_max": {
+      "perf_lost_total": 0,
+      "perf_read_errors": 0,
+      "sender_errors": 0,
+      "tpacket_drops": 0,
+      "flow_admission_failures": 0
+    },
+    "result_sha256": "637ff5923590d16d018f4b039e104f31674d38d4ec5663683d235088a8f92793",
+    "serial_sha256": "ca83283a60ba7cefa37d73ea3c258fd679e443f819fa7c670f6701ef6d7611b9",
+    "artifacts_sha256": "941f35ccaba9e63d7740918099b1087e02d0ad38594063519b206c65ccacbaae"
+  }
+}

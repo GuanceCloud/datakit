@@ -156,10 +156,35 @@ type ConnectionInfo struct {
 
 	NATDaddr [4]uint32 `json:"nat_daddr"`
 	NATDport uint32    `json:"nat_dport"`
+	NATState uint16    `json:"-"`
 
 	ProcessName string `json:"process_name"`
 	TaskName    string `json:"task_name"`
 	ServiceName string `json:"service_name"`
+}
+
+const (
+	NATUnknown uint16 = iota
+	NATProven
+	NATConflict
+)
+
+// ObserveNAT retains only packet proof for this socket generation. Conflicting
+// evidence stays unknown even when a later event is delayed or lacks a binding.
+func (conn *ConnectionInfo) ObserveNAT(event ConnectionInfo) {
+	if conn.NATState == NATConflict {
+		return
+	}
+	if event.NATState != NATConflict && (event.NATState != NATProven ||
+		event.NATDport == 0 || event.NATDaddr == [4]uint32{}) {
+		return
+	}
+	if event.NATState == NATConflict || conn.NATState == NATProven &&
+		(conn.NATDaddr != event.NATDaddr || conn.NATDport != event.NATDport) {
+		conn.NATDaddr, conn.NATDport, conn.NATState = [4]uint32{}, 0, NATConflict
+	} else {
+		conn.NATDaddr, conn.NATDport, conn.NATState = event.NATDaddr, event.NATDport, NATProven
+	}
 }
 
 func (conn ConnectionInfo) String() string {
@@ -203,29 +228,29 @@ func FnInOut(fn FnID) NICDirection {
 }
 
 type NetwrkData struct {
-	Conn            ConnectionInfo `json:"conn"`
-	CaptureSize     int            `json:"act_size"`
-	FnCallSize      int            `json:"fn_call_size"`
-	TCPSeq          uint32         `json:"tcp_seq"`
-	Thread          [2]uint64      `json:"thread"`
-	TS              uint64         `json:"ts"`
-	TSTail          uint64         `json:"ts_tail"`
-	Index           uint64         `json:"index"`
-	Fn              FnID           `json:"fn_id"`
-	Payload         []byte         `json:"payload"`
-	SockPtr         uint64
-	Gap             bool      `json:"-"`
-	Timeline        bool      `json:"-"`
-	WireSeq         bool      `json:"-"`
-	WireBase        [2]uint32 `json:"-"`
-	SourceCPU       int       `json:"-"`
-	SourceSeq       uint64    `json:"-"`
-	GapCount        uint64    `json:"-"`
-	LossEpoch       uint64    `json:"-"`
-	PayloadWait     time.Time `json:"-"`
-	PayloadResolved bool      `json:"-"`
-	WireClose       bool      `json:"-"`
-	CloseEnd        [2]uint32 `json:"-"`
+	Conn         ConnectionInfo `json:"conn"`
+	CaptureSize  int            `json:"act_size"`
+	FnCallSize   int            `json:"fn_call_size"`
+	TCPSeq       uint32         `json:"tcp_seq"`
+	Thread       [2]uint64      `json:"thread"`
+	TS           uint64         `json:"ts"`
+	TSTail       uint64         `json:"ts_tail"`
+	Index        uint64         `json:"index"`
+	Fn           FnID           `json:"fn_id"`
+	Payload      []byte         `json:"payload"`
+	SockPtr      uint64
+	Gap          bool      `json:"-"`
+	Timeline     bool      `json:"-"`
+	WireSeq      bool      `json:"-"`
+	WireBase     [2]uint32 `json:"-"`
+	SourceCPU    int       `json:"-"`
+	SourceSeq    uint64    `json:"-"`
+	GapCount     uint64    `json:"-"`
+	MissingBytes uint32    `json:"-"`
+	LossEpoch    uint64    `json:"-"`
+	QueuedAt     time.Time `json:"-"`
+	WireClose    bool      `json:"-"`
+	CloseEnd     [2]uint32 `json:"-"`
 }
 
 // IOBytes is the completed I/O size, distinct from the bounded parse prefix.

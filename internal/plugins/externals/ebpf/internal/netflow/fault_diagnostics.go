@@ -12,16 +12,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
-	"unsafe"
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/networkdiag"
-
-	"github.com/cilium/ebpf"
-
-	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
 )
 
 type FailedConnect struct {
@@ -77,7 +71,6 @@ func (tracer *NetFlowTracer) observeNetworkEvidence(state coreState) {
 		}
 	}
 	diagnosticCache.RLock()
-	result.ConnectFailures = append(result.ConnectFailures, diagnosticCache.State.Evidence.ConnectFailures...)
 	result.NamespaceCounters = diagnosticCache.State.Evidence.NamespaceCounters
 	result.NamespaceCountersUpdatedAt = diagnosticCache.State.Evidence.NamespaceCountersUpdatedAt
 	result.NamespacesExpected = diagnosticCache.State.Evidence.NamespacesExpected
@@ -91,47 +84,11 @@ func (tracer *NetFlowTracer) observeNetworkEvidence(state coreState) {
 	result.CounterReadErrors = diagnosticCache.State.Evidence.CounterReadErrors
 	result.CounterReadBudgetExceeded = diagnosticCache.State.Evidence.CounterReadBudgetExceeded
 	diagnosticCache.RUnlock()
-	for _, name := range []string{"bpfmap_connect_failures", "bpfmap_udp_errors"} {
-		mp, err := runtime.LookupMap(name)
-		if err != nil {
-			continue
-		}
-		var key uint64
-		var value failedConnectC
-		iter := mp.Iterate()
-		events := make(map[uint64]failedConnectC)
-		for iter.Next(&key, unsafe.Pointer(&value)) {
-			events[key] = value
-			if len(events) >= int(mp.MaxEntries()) {
-				break
-			}
-		}
-		// Immutable events are delivered only after successful removal. A failed
-		// delete leaves the event available for retry without duplicate reporting.
-		for key, value := range events {
-			if err := mp.Delete(&key); err != nil {
-				if err != ebpf.ErrKeyNotExist {
-					exporter.IncBPFMapObserveError(componentID, name, "delete")
-				}
-				continue
-			}
-			if name == "bpfmap_connect_failures" {
-				info := ReadConnInfo(&value.Conn, [4]uint32{}, 0)
-				result.ConnectFailures = append(result.ConnectFailures, FailedConnect{value.Start, value.End, info.Pid, info.Netns, U32BEToIP(info.Daddr, !ConnAddrIsIPv4(info.Meta)).String(), info.Dport, value.Errno, syscall.Errno(-value.Errno).Error()})
-			}
-			tracer.observeSocketFailure(value, name == "bpfmap_udp_errors")
-		}
-		if iter.Err() != nil {
-			exporter.IncBPFMapObserveError(componentID, name, "iterate")
-		}
-	}
-	if len(result.ConnectFailures) > 1024 {
-		result.ConnectFailures = append([]FailedConnect(nil), result.ConnectFailures[len(result.ConnectFailures)-1024:]...)
-	}
 	if result.NamespaceCountersUpdatedAt.IsZero() || time.Since(result.NamespaceCountersUpdatedAt) >= 10*time.Second {
 		tracer.sampleNamespaceCounters(state, &result)
 	}
 	diagnosticCache.Lock()
+	result.ConnectFailures = diagnosticCache.State.Evidence.ConnectFailures
 	diagnosticCache.State.Evidence = result
 	diagnosticCache.Unlock()
 	tracer.observeListenerEvidence()

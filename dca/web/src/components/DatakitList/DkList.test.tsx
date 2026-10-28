@@ -1,472 +1,257 @@
 // @ts-nocheck
-import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-
-const mockNavigate = jest.fn();
-const mockAlertError = jest.fn();
-const mockUpdateDatakits = jest.fn();
-const mockQueryDatakitList = jest.fn();
-const mockReloadDatakit = jest.fn();
-const mockUpgradeDatakit = jest.fn();
-const mockGetDatakitListByID = jest.fn();
-const mockOperateDatakit = jest.fn();
-const mockGetSearchValue = jest.fn();
-const mockMessageSuccess = jest.fn();
-const mockModalConfirm = jest.fn();
-let mockDidInitColumns = false;
-
-let mockDatakits = [
-  {
-    id: 'dk-1',
-    host_name: 'host-1',
-    ip: '10.0.0.1',
-    os: 'linux',
-    arch: 'amd64',
-    status: 'running',
-    version: '1.0.0',
-    run_in_container: false,
-    updated_at: Date.now(),
-    global_host_tags_string: '{"env":"prod"}',
-  },
-];
-
-let mockDatakitListResponse = {
-  success: true,
-  message: '',
-  content: {
-    data: mockDatakits,
-    pageInfo: {
-      count: 1,
-      pageIndex: 1,
-      pageSize: 20,
-      totalCount: 3,
-    },
-  },
-};
-
-let mockSearchValueResponse = {
-  success: true,
-  content: {
-    host_name: ['host-1'],
-  },
-};
-
-jest.mock('react-router-dom', () => ({
-  useNavigate: () => mockNavigate,
-}));
-
-jest.mock('react-redux', () => ({
-  connect: () => (Component) => Component,
-}));
-
-jest.mock('src/helper/helper', () => ({
-  alertError: (...args) => mockAlertError(...args),
-  getLatestDatakitVersion: (version, latestVersions) => latestVersions[`v${version.split('.')[0]}`],
-  isContainerMode: (dk) => !!dk?.run_in_container,
-  isDatakitManagement: (dk) => dk?.status === 'running',
-  isDatakitSessionLost: (dk) => dk?.status === 'running' && dk?.alive === false,
-  isDatakitUpgradeable: (dk, latestVersions) => dk?.status === 'running' && dk?.version !== latestVersions[`v${dk?.version.split('.')[0]}`] && !dk?.run_in_container,
-  isLoadingStatus: (dk) => ['upgrading', 'restarting'].includes(dk?.status),
-  isNewerDatakitVersionAvailable: (version, latestVersions) => version !== latestVersions[`v${version.split('.')[0]}`],
-  runJob: jest.fn((_limit, arr, fn) => Promise.all(arr.map(fn))),
-}));
-
-jest.mock('src/hooks', () => ({
-  useAppSelector: (selector) => selector({ datakit: { value: mockDatakits } }),
-}));
-
-jest.mock('src/pages/Dashboard/Dashboard', () => {
-  const React = require('react');
-  return {
-    DashboardContext: React.createContext({
-      currentWorkspace: { uuid: 'ws-1' },
-      latestDatakitVersions: { v1: '1.1.0', v2: '2.0.0' },
-    }),
-    getOSIcon: () => 'linux.png',
-  };
-});
-
-jest.mock('src/store/datakitApi', () => ({
-  useLazyGetDatakitListQuery: () => [mockQueryDatakitList, { currentData: mockDatakitListResponse, isFetching: false, isError: false }],
-  useLazyReloadDatakitQuery: () => [mockReloadDatakit],
-  useLazyUpgradeDatakitQuery: () => [mockUpgradeDatakit],
-  useLazyGetDatakitListByIDQuery: () => [mockGetDatakitListByID],
-  useLazyOperateDatakitQuery: () => [mockOperateDatakit],
-  useLazyGetSearchValueQuery: () => [mockGetSearchValue, { currentData: mockSearchValueResponse, isError: false }],
-}));
-
-jest.mock('../DatakitStatus/DatakitStatus', () => ({ datakit }) => <span>{datakit.status}</span>);
-jest.mock('./AdditionalColumnOptions/AdditionColumnOptions', () => ({
-  AdditionColumnOptions: ({ onValueChange }) => {
-    const React = require('react');
-    React.useEffect(() => {
-      if (!mockDidInitColumns) {
-        mockDidInitColumns = true;
-        onValueChange?.({
-          host_name: true,
-          ip: true,
-          os_arch: true,
-          status_text: true,
-          uptime: true,
-          environment: true,
-          last_update: true,
-          is_container_running: true,
-          datakit_version: true,
-          operation: true,
-        });
-      }
-    }, [onValueChange]);
-    return <button>display_column</button>;
-  },
-}));
-
-jest.mock('react-i18next', () => ({
-  useTranslation: () => ({
-    t: (key, params) => {
-      if (key === 'total_datakit') return `total:${params?.count}`;
-      if (key === 'selected_num') return `selected:${params?.num}`;
-      if (key === 'reload_datakit_message') return `reload:${params?.count}`;
-      if (key === 'datakit.operation_disabled.container_reload') return 'container reload disabled';
-      if (key === 'datakit.operation_disabled.container_upgrade') return 'container upgrade disabled';
-      if (key === 'datakit.operation_disabled.latest_version') return 'latest version disabled';
-      if (key === 'datakit.operation_disabled.not_running') return 'not running disabled';
-      return key;
-    },
-  }),
-}));
-
+import React from 'react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+jest.mock('@standard-schema/utils', () => ({ SchemaError: class SchemaError extends Error {} }))
+const mockDispatch = jest.fn()
+const mockNavigate = jest.fn()
+const mockT = (key, params) => params?.count === undefined ? key : key + ':' + params.count
+const mockHost = { id: '1', host_name: 'sbc-one', os: 'linux', arch: 'amd64', status: 'running', version: '1.0', global_host_tags_string: '{"env":"prod","project":"SBC","region":"north"}' }
+const mockQuery = jest.fn(() => ({ unwrap: () => Promise.resolve({ success: true, content: { data: [mockHost], pageInfo: { totalCount: 26 } } }) }))
+const mockResolve = jest.fn(() => ({ unwrap: () => Promise.resolve({ success: true, content: [mockHost, { ...mockHost, id: '7', host_name: 'sbc-seven' }] }) }))
+jest.mock('react-redux', () => ({ useDispatch: () => mockDispatch }))
+jest.mock('src/hooks', () => ({ useAppSelector: () => ({ email: 'test@example.com' }) }))
+jest.mock('src/hooks/useIsAdmin', () => ({ useCanManageDatakit: () => true }))
+jest.mock('react-router-dom', () => ({ useNavigate: () => mockNavigate }))
+jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockT }) }))
+jest.mock('src/store/baseApi', () => ({ getMsg: jest.fn() }))
+jest.mock('src/helper/helper', () => ({ ...jest.requireActual('src/helper/helper'), alertError: jest.fn() }))
+jest.mock('src/pages/Dashboard/Dashboard', () => ({ DashboardContext: require('react').createContext({ currentWorkspace: { uuid: 'workspace-1' }, latestDatakitVersions: {} }), getOSIcon: () => '' }))
+jest.mock('src/store/datakitApi', () => ({ useLazyGetDatakitListQuery: () => [mockQuery, { isFetching: false }], useLazyGetHostSelectionQuery: () => [mockResolve] }))
+jest.mock('./HostFilters', () => ({
+  ...jest.requireActual('./HostFilters'),
+  HostFilters: ({ onChange }) => <button onClick={() => onChange('tag:env', ['prod'])}>filter-prod</button>,
+  HostTags: () => <span>tags</span>
+}))
+jest.mock('./BulkHostOperation', () => ({ BulkHostOperation: ({ hosts }) => <div data-testid="bulk-targets">{hosts.map(host => host.id).join(',')}</div> }))
+jest.mock('../DatakitStatus/DatakitStatus', () => () => <span>running</span>)
+jest.mock('./AdditionalColumnOptions/AdditionColumnOptions', () => ({ AdditionColumnOptions: () => <span>columns</span> }))
 jest.mock('antd', () => {
-  const React = require('react');
+  const React = require('react')
   return {
-    App: {
-      useApp: () => ({
-        modal: {
-          confirm: (...args) => mockModalConfirm(...args),
-        },
-      }),
-    },
-    Avatar: ({ src }) => <img alt="avatar" src={src} />,
-    Button: ({ children, onClick, disabled }) => <button disabled={disabled} onClick={onClick}>{children}</button>,
-    Checkbox: ({ checked, onChange }) => <input aria-label="checkbox" type="checkbox" checked={checked} onChange={(e) => onChange?.(e)} />,
-    Input: ({ value, onChange, onPressEnter, placeholder }) => (
-      <input
-        placeholder={placeholder}
-        value={value}
-        onChange={onChange}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') {
-            onPressEnter?.(e);
-          }
-        }}
-      />
-    ),
+    App: { useApp: () => ({ modal: { confirm: jest.fn() } }) },
+    Avatar: () => null,
+    Button: ({ children, onClick, disabled, ...props }) => <button disabled={disabled} onClick={onClick} aria-label={props['aria-label']}>{children}</button>,
+    Dropdown: ({ children, menu }) => <div>{children}{menu.items.map(item => <button key={item.key} disabled={item.disabled} aria-pressed={menu.selectable ? menu.selectedKeys.includes(item.key) : undefined} onClick={() => menu.onClick({ key: item.key })}>{item.label}</button>)}</div>,
+    Input: ({ value, onChange, placeholder }) => <input value={value} onChange={onChange} placeholder={placeholder} />,
     Modal: ({ open, children }) => open ? <div>{children}</div> : null,
-    Select: ({ onChange, options = [], value }) => (
-      <select value={value} onChange={(e) => onChange?.(e.target.value)}>
-        {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-      </select>
-    ),
-    Space: ({ children }) => <div>{children}</div>,
-    Spin: () => <div>loading</div>,
-    Table: ({ dataSource, rowSelection, columns = [] }) => (
-      <div>
-        {rowSelection?.columnTitle}
-        <div>
-          {columns.map((column) => (
-            <span key={String(column.key || column.dataIndex || column.title)}>{column.title}</span>
-          ))}
-        </div>
-        {dataSource.map((item) => (
-          <div key={item.id}>
-            {columns.map((column) => {
-              const rawValue = column.dataIndex ? item[column.dataIndex] : undefined;
-              const content = column.render ? column.render(rawValue, item, 0) : rawValue;
-              return (
-                <div key={String(column.key || column.dataIndex || Math.random())}>
-                  {content}
-                </div>
-              );
-            })}
-          </div>
-        ))}
-      </div>
-    ),
-    Tooltip: ({ children, title }) => <div title={title}>{children}</div>,
-    Typography: {
-      Text: ({ children, onClick, disabled }) => <span aria-disabled={disabled} onClick={onClick}>{children}</span>,
-    },
-    message: {
-      success: (...args) => mockMessageSuccess(...args),
-    },
-  };
-});
-
-jest.mock('@ant-design/icons', () => ({
-  CloseCircleOutlined: ({ onClick }) => <button onClick={onClick}>remove</button>,
-  CopyOutlined: () => <span>copy</span>,
-  FilterFilled: () => <span>filter</span>,
-  LoadingOutlined: () => <span>loading</span>,
-  PlusOutlined: () => <span>plus</span>,
-  SearchOutlined: () => <span>search</span>,
-  SelectOutlined: () => <span>select</span>,
-}));
-
-import DkList from './DkList';
-
-describe('DkList', () => {
+    Select: () => null, Space: ({ children }) => <div>{children}</div>, Tooltip: ({ children }) => children,
+    Tag: ({ children, closable, onClose }) => <span>{children}{closable && <button onClick={onClose}>remove-filter</button>}</span>,
+    Table: ({ dataSource, columns, rowSelection, pagination, loading }) => <div data-testid="host-table" aria-busy={loading}>
+      {dataSource.map(host => <div key={host.id}><button onClick={() => rowSelection.onChange([host.id])}>select-{host.id}</button>{columns.filter(col => !col.hidden).map(col => <span key={col.key}>{col.render ? col.render(undefined, host) : host[col.dataIndex]}</span>)}</div>)}
+      <span data-testid="current-page">{pagination.current}</span>
+      <button onClick={() => pagination.onChange(1, 20)}>first-page</button>
+      <button onClick={() => pagination.onChange(2, 20)}>next-page</button>
+      <button onClick={() => pagination.onChange(3, 20)}>third-page</button>
+    </div>
+  }
+})
+const HostExplorer = require('./HostExplorer').default
+const { DashboardContext } = require('src/pages/Dashboard/Dashboard')
+describe('host selection scope', () => {
   beforeEach(() => {
-    jest.clearAllMocks();
-    mockDidInitColumns = false;
-    mockDatakits = [
-      {
-        id: 'dk-1',
-        host_name: 'host-1',
-        ip: '10.0.0.1',
-        os: 'linux',
-        arch: 'amd64',
-        status: 'running',
-        version: '1.0.0',
-        run_in_container: false,
-        updated_at: Date.now(),
-        global_host_tags_string: '{"env":"prod"}',
-      },
-    ];
-    mockDatakitListResponse = {
-      success: true,
-      message: '',
-      content: {
-        data: mockDatakits,
-        pageInfo: {
-          count: 1,
-          pageIndex: 1,
-          pageSize: 20,
-          totalCount: 3,
-        },
-      },
-    };
-    mockSearchValueResponse = {
-      success: true,
-      content: {
-        host_name: ['host-1'],
-      },
-    };
-    mockOperateDatakit.mockImplementation(() => ({
-      unwrap: () => Promise.resolve({ success: true }),
-    }));
-    mockReloadDatakit.mockImplementation(() => ({
-      unwrap: () => Promise.resolve({ success: true }),
-    }));
-    mockUpgradeDatakit.mockImplementation(() => ({
-      unwrap: () => Promise.resolve({ success: true }),
-    }));
-    mockGetDatakitListByID.mockImplementation(() => ({
-      unwrap: () => Promise.resolve({ success: true, content: [] }),
-    }));
-  });
+    jest.clearAllMocks()
+    mockQuery.mockImplementation(() => ({ unwrap: () => Promise.resolve({ success: true, content: { data: [mockHost], pageInfo: { totalCount: 26 } } }) }))
+    mockResolve.mockImplementation(() => ({ unwrap: () => Promise.resolve({ success: true, content: [mockHost, { ...mockHost, id: '7', host_name: 'sbc-seven' }] }) }))
+  })
+  it('resolves filtered IDs and clears them when filters change', async () => {
+    render(<HostExplorer />)
+    await screen.findByText('select-1')
+    fireEvent.click(screen.getByText('filter-prod'))
+    await waitFor(() => expect(mockQuery).toHaveBeenLastCalledWith(expect.objectContaining({ filter: '{"relation":"and","items":[{"field":"tag:env","operator":"in","value":["prod"]}]}' })))
+    fireEvent.click(screen.getByText('select-1'))
+    fireEvent.click(screen.getByText('host_explorer.select_matching:26'))
+    await screen.findByText('host_explorer.selected_snapshot:2')
+    expect(mockResolve).toHaveBeenCalledWith({ search: '', filter: '{"relation":"and","items":[{"field":"tag:env","operator":"in","value":["prod"]}]}', workspaceUUID: 'workspace-1' })
+    fireEvent.click(screen.getAllByText('host_explorer.bulk_restart')[0])
+    expect(screen.getByTestId('bulk-targets')).toHaveTextContent('1,7')
+    fireEvent.click(screen.getByText('remove-filter'))
+    await waitFor(() => expect(screen.queryByText('host_explorer.selected_snapshot:2')).not.toBeInTheDocument())
+  })
+  it('keeps explicit selected IDs across pages and opens a host with its context', async () => {
+    render(<HostExplorer />)
+    await screen.findByText('select-1')
+    fireEvent.click(screen.getByText('select-1'))
+    fireEvent.click(screen.getByText('next-page'))
+    await waitFor(() => expect(mockQuery).toHaveBeenLastCalledWith(expect.objectContaining({ pageIndex: 2 })))
+    expect(screen.getByText('host_explorer.selected:1')).toBeInTheDocument()
+    fireEvent.click(screen.getByText('sbc-one'))
+    expect(mockNavigate).toHaveBeenCalledWith('/dashboard/runinfo', { state: { datakit: expect.objectContaining({ id: '1', global_host_tags: { env: 'prod', project: 'SBC', region: 'north' } }) } })
+  })
+  it('shows the version by default and opens upgrade confirmation for only that host', async () => {
+    mockQuery.mockImplementation(() => ({ unwrap: () => Promise.resolve({ success: true, content: { data: [{ ...mockHost, version: '1.90.0' }], pageInfo: { totalCount: 1 } } }) }))
+    render(<DashboardContext.Provider value={{ currentWorkspace: { uuid: 'workspace-1' }, latestDatakitVersions: { v1: '1.94.1', v2: '2.9.0' } }}><HostExplorer /></DashboardContext.Provider>)
+    expect(await screen.findByText('1.90.0')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'upgrade sbc-one → 1.94.1' }))
+    expect(screen.getByTestId('bulk-targets')).toHaveTextContent('1')
+  })
+})
 
-  it('initializes list queries and updates datakits from successful responses', async () => {
-    render(<DkList updateDatakits={mockUpdateDatakits} />);
 
-    expect(mockQueryDatakitList).toHaveBeenCalled();
-    expect(mockGetSearchValue).toHaveBeenCalled();
-    expect(screen.getByText('total:3')).toBeInTheDocument();
-    expect(screen.getByText('host-1')).toBeInTheDocument();
-
-    await waitFor(() => {
-      expect(mockUpdateDatakits).toHaveBeenCalledWith([
-        expect.objectContaining({
-          id: 'dk-1',
-          global_host_tags: { env: 'prod' },
-        }),
-      ]);
-    });
-  });
-
-  it('clears the list and reports backend errors when list loading fails', async () => {
-    mockDatakitListResponse = {
-      success: false,
-      message: 'load failed',
-      content: {
-        data: [],
-      },
-    };
-
-    render(<DkList updateDatakits={mockUpdateDatakits} />);
-
-    await waitFor(() => {
-      expect(mockAlertError).toHaveBeenCalledWith('load failed');
-    });
-    expect(mockUpdateDatakits).toHaveBeenCalledWith([]);
-  });
-
-  it('keeps the current list while a refresh is in flight', async () => {
-    // a lazy query has no currentData until the in-flight request resolves
-    mockDatakitListResponse = undefined;
-
-    render(<DkList updateDatakits={mockUpdateDatakits} />);
-
-    await waitFor(() => {
-      expect(mockQueryDatakitList).toHaveBeenCalled();
-    });
-
-    expect(mockUpdateDatakits).not.toHaveBeenCalledWith([]);
-    expect(mockAlertError).not.toHaveBeenCalled();
-  });
-
-  it('supports batch selection state and refresh actions', async () => {
-    render(<DkList updateDatakits={mockUpdateDatakits} />);
-
-    const initialListCalls = mockQueryDatakitList.mock.calls.length;
-    const initialSearchCalls = mockGetSearchValue.mock.calls.length;
-
-    fireEvent.click(screen.getByText('batch_operation'));
-    fireEvent.click(screen.getByText('select_all'));
-    expect(screen.getByText('selected:3')).toBeInTheDocument();
-    expect(screen.getByText('deselect_all')).toBeInTheDocument();
-
-    await waitFor(() => {
-      fireEvent.click(screen.getByText('refresh'));
-    });
-
-    expect(mockQueryDatakitList.mock.calls.length).toBeGreaterThan(initialListCalls);
-    expect(mockGetSearchValue.mock.calls.length).toBeGreaterThan(initialSearchCalls);
-  });
-
-  it('searches again when pressing enter in the search input', async () => {
-    render(<DkList updateDatakits={mockUpdateDatakits} />);
-
-    const initialListCalls = mockQueryDatakitList.mock.calls.length;
-    const searchInput = screen.getByPlaceholderText('search_host_ip');
-
-    fireEvent.change(searchInput, { target: { value: 'host-1' } });
-    fireEvent.keyDown(searchInput, { key: 'Enter', code: 'Enter' });
-
-    await waitFor(() => {
-      expect(mockQueryDatakitList.mock.calls.length).toBeGreaterThan(initialListCalls);
-    });
-  });
-
-  it('debounces rapid search input changes into one list query', async () => {
-    jest.useFakeTimers();
-
-    try {
-      render(<DkList updateDatakits={mockUpdateDatakits} />);
-
-      const initialListCalls = mockQueryDatakitList.mock.calls.length;
-      const searchInput = screen.getByPlaceholderText('search_host_ip');
-
-      fireEvent.change(searchInput, { target: { value: 'h' } });
-      fireEvent.change(searchInput, { target: { value: 'ho' } });
-      fireEvent.change(searchInput, { target: { value: 'host' } });
-
-      expect(mockQueryDatakitList).toHaveBeenCalledTimes(initialListCalls);
-
-      act(() => {
-        jest.advanceTimersByTime(299);
-      });
-      expect(mockQueryDatakitList).toHaveBeenCalledTimes(initialListCalls);
-
-      act(() => {
-        jest.advanceTimersByTime(1);
-      });
-
-      expect(mockQueryDatakitList).toHaveBeenCalledTimes(initialListCalls + 1);
-      expect(mockQueryDatakitList).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'host' }));
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
-  it('navigates to the runinfo page from the management action', async () => {
-    render(<DkList updateDatakits={mockUpdateDatakits} />);
-
-    fireEvent.click(screen.getByRole('button', { name: 'management' }));
-
-    expect(mockNavigate).toHaveBeenCalledWith('/dashboard/runinfo', {
-      state: {
-        datakit: expect.objectContaining({ id: 'dk-1', host_name: 'host-1' }),
-      },
-    });
-  });
-
-  it('reloads a single datakit and updates its status on success', async () => {
-    render(<DkList updateDatakits={mockUpdateDatakits} />);
-
-    fireEvent.click(screen.getByRole('button', { name: 'reload' }));
-    expect(mockModalConfirm).toHaveBeenCalled();
-
-    await act(async () => {
-      await mockModalConfirm.mock.calls[0][0].onOk();
-    });
-
-    await waitFor(() => {
-      expect(mockReloadDatakit).toHaveBeenCalledWith(expect.objectContaining({ id: 'dk-1' }));
-    });
-    expect(mockMessageSuccess).toHaveBeenCalledWith('reload_datakit_success');
-    expect(mockUpdateDatakits).toHaveBeenCalledWith([
-      expect.objectContaining({
-        id: 'dk-1',
-        status: 'restarting',
-      }),
-    ]);
-  });
-
-  it('upgrades a single datakit and updates its status on success', async () => {
-    render(<DkList updateDatakits={mockUpdateDatakits} />);
-
-    fireEvent.click(screen.getByRole('button', { name: 'upgrade' }));
-    expect(mockModalConfirm).toHaveBeenCalled();
-
-    await act(async () => {
-      await mockModalConfirm.mock.calls[0][0].onOk();
-    });
-
-    await waitFor(() => {
-      expect(mockUpgradeDatakit).toHaveBeenCalledWith(expect.objectContaining({ id: 'dk-1' }));
-    });
-    expect(mockMessageSuccess).toHaveBeenCalledWith('upgrade_datakit_success');
-    expect(mockUpdateDatakits).toHaveBeenCalledWith([
-      expect.objectContaining({
-        id: 'dk-1',
-        status: 'upgrading',
-      }),
-    ]);
-  });
-
-  it('explains why reload and upgrade actions are disabled', async () => {
-    mockDatakits = [
-      {
-        id: 'dk-1',
-        host_name: 'host-1',
-        ip: '10.0.0.1',
-        os: 'linux',
-        arch: 'amd64',
-        status: 'running',
-        version: '1.0.0',
-        run_in_container: true,
-        updated_at: Date.now(),
-        global_host_tags_string: '{}',
-      },
-    ];
-    mockDatakitListResponse = {
-      success: true,
-      message: '',
-      content: {
-        data: mockDatakits,
-        pageInfo: {
-          count: 1,
-          pageIndex: 1,
-          pageSize: 20,
-          totalCount: 1,
-        },
-      },
-    };
-
-    render(<DkList updateDatakits={mockUpdateDatakits} />);
-
-    expect(screen.getByTitle('container reload disabled')).toBeInTheDocument();
-    expect(screen.getByTitle('container upgrade disabled')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'reload' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'upgrade' })).toBeDisabled();
-  });
-});
+describe('server-paginated host rows', () => {
+ const hostForPage = page => ({...mockHost,id:String(page),host_name:`host-page-${page}`})
+ const responseForPage = page => ({success:true,content:{data:[hostForPage(page)],pageInfo:{pageIndex:page,pageSize:20,totalCount:60}}})
+ beforeEach(() => {
+  jest.clearAllMocks()
+  mockQuery.mockImplementation(params => ({unwrap: () => Promise.resolve(responseForPage(params.pageIndex))}))
+ })
+ it('requests the new workspace separately and ignores the previous workspace response', async () => {
+  let completeOld
+  mockQuery.mockImplementation(params => ({ unwrap: () => params.workspaceUUID === 'workspace-1'
+    ? new Promise(resolve => { completeOld = resolve })
+    : Promise.resolve({ ...responseForPage(1), content: { ...responseForPage(1).content, data: [{ ...hostForPage(1), host_name: 'workspace-two-host' }] } }) }))
+  const view = render(<DashboardContext.Provider value={{ currentWorkspace: { uuid: 'workspace-1' }, latestDatakitVersions: {} }}><HostExplorer /></DashboardContext.Provider>)
+  await waitFor(() => expect(mockQuery).toHaveBeenCalledWith(expect.objectContaining({ workspaceUUID: 'workspace-1' })))
+  view.rerender(<DashboardContext.Provider value={{ currentWorkspace: { uuid: 'workspace-2' }, latestDatakitVersions: {} }}><HostExplorer /></DashboardContext.Provider>)
+  await screen.findByText('workspace-two-host')
+  expect(mockQuery).toHaveBeenLastCalledWith(expect.objectContaining({ workspaceUUID: 'workspace-2' }))
+  await act(async () => completeOld(responseForPage(1)))
+  expect(screen.queryByText('host-page-1')).not.toBeInTheDocument()
+  expect(screen.getByText('workspace-two-host')).toBeInTheDocument()
+ })
+ it('does not label old rows as the next page while its response is pending', async () => {
+  let finish
+  render(<HostExplorer />)
+  await screen.findByText('host-page-1')
+  mockQuery.mockImplementation(params => ({unwrap: () => params.pageIndex === 2 ? new Promise(resolve=>{finish=resolve}) : Promise.resolve(responseForPage(params.pageIndex))}))
+  fireEvent.click(screen.getByText('next-page'))
+  expect(screen.getByTestId('current-page')).toHaveTextContent('2')
+  expect(screen.queryByText('host-page-1')).not.toBeInTheDocument()
+  expect(screen.getByTestId('host-table')).toHaveAttribute('aria-busy','true')
+  await act(async()=>finish(responseForPage(2)))
+  expect(screen.getByText('host-page-2')).toBeInTheDocument()
+  expect(screen.getByTestId('host-table')).toHaveAttribute('aria-busy','false')
+ })
+ it('ignores an older request that arrives after a later page', async () => {
+  let finishSecond
+  render(<HostExplorer />)
+  await screen.findByText('host-page-1')
+  mockQuery.mockImplementation(params => ({unwrap: () => params.pageIndex === 2 ? new Promise(resolve=>{finishSecond=resolve}) : Promise.resolve(responseForPage(params.pageIndex))}))
+  fireEvent.click(screen.getByText('next-page'))
+  fireEvent.click(screen.getByText('third-page'))
+  await screen.findByText('host-page-3')
+  await act(async()=>finishSecond(responseForPage(2)))
+  expect(screen.getByText('host-page-3')).toBeInTheDocument()
+  expect(screen.queryByText('host-page-2')).not.toBeInTheDocument()
+ })
+ it('retains the requested page on manual and automatic refresh', async () => {
+  jest.useFakeTimers()
+  try {
+   render(<HostExplorer />)
+   await act(async()=>{jest.advanceTimersByTime(300)})
+   fireEvent.click(screen.getByText('next-page'))
+   await act(async()=>{})
+   expect(screen.getByText('host-page-2')).toBeInTheDocument()
+   fireEvent.click(screen.getByText('refresh'))
+   await act(async()=>{})
+   expect(mockQuery).toHaveBeenLastCalledWith(expect.objectContaining({pageIndex:2}))
+   await act(async()=>{jest.advanceTimersByTime(30000)})
+   expect(mockQuery).toHaveBeenLastCalledWith(expect.objectContaining({pageIndex:2}))
+   expect(screen.getByText('host-page-2')).toBeInTheDocument()
+  } finally {jest.useRealTimers()}
+ })
+ it('does not reset a fast page change when the initial search debounce finishes', async () => {
+  jest.useFakeTimers()
+  try {
+   render(<HostExplorer />)
+   await act(async()=>{})
+   fireEvent.click(screen.getByText('next-page'))
+   await act(async()=>{})
+   expect(screen.getByText('host-page-2')).toBeInTheDocument()
+   await act(async()=>{jest.advanceTimersByTime(300)})
+   expect(screen.getByTestId('current-page')).toHaveTextContent('2')
+   expect(screen.getByText('host-page-2')).toBeInTheDocument()
+  } finally {jest.useRealTimers()}
+ })
+ it('resets to the first page only after the search term changes', async () => {
+  jest.useFakeTimers()
+  try {
+   render(<HostExplorer />)
+   await act(async()=>{})
+   fireEvent.click(screen.getByText('next-page'))
+   await act(async()=>{})
+   fireEvent.change(screen.getByPlaceholderText('search_host_ip'), {target:{value:'gateway'}})
+   await act(async()=>{jest.advanceTimersByTime(300)})
+   expect(mockQuery).toHaveBeenLastCalledWith(expect.objectContaining({pageIndex:1,search:'gateway'}))
+   expect(screen.getByTestId('current-page')).toHaveTextContent('1')
+  } finally {jest.useRealTimers()}
+ })
+ it('sorts globally, resets the page and selection, and preserves sorting on later pages', async () => {
+  render(<HostExplorer />)
+  await screen.findByText('host-page-1')
+  fireEvent.click(screen.getByText('select-1'))
+  fireEvent.click(screen.getByText('next-page'))
+  await screen.findByText('host-page-2')
+  fireEvent.click(screen.getByText('host_explorer.sort_name_asc'))
+  await screen.findByText('host-page-1')
+  expect(mockQuery).toHaveBeenLastCalledWith(expect.objectContaining({pageIndex:1,sortBy:'host_name',sortOrder:'asc'}))
+  expect(screen.queryByText('host_explorer.selected:1')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByText('host_explorer.sort_name_desc'))
+  await waitFor(()=>expect(mockQuery).toHaveBeenLastCalledWith(expect.objectContaining({pageIndex:1,sortBy:'host_name',sortOrder:'desc'})))
+  fireEvent.click(screen.getByText('next-page'))
+  await screen.findByText('host-page-2')
+  expect(mockQuery).toHaveBeenLastCalledWith(expect.objectContaining({pageIndex:2,sortBy:'host_name',sortOrder:'desc'}))
+ })
+ it.each([
+  ['sort_name_asc', 'host_name', 'asc'],
+  ['sort_name_desc', 'host_name', 'desc'],
+  ['sort_updated_desc', 'updated_at', 'desc'],
+  ['sort_updated_asc', 'updated_at', 'asc'],
+  ['sort_registered_desc', 'id', 'desc'],
+  ['sort_registered_asc', 'id', 'asc'],
+ ])('maps menu option %s to server sorting and highlights it', async (label, sortBy, sortOrder) => {
+  render(<HostExplorer />)
+  await screen.findByText('host-page-1')
+  expect(screen.getAllByLabelText('host_explorer.sort_menu')).toHaveLength(1)
+  fireEvent.click(screen.getByText('host_explorer.' + label))
+  await waitFor(() => expect(mockQuery).toHaveBeenLastCalledWith(expect.objectContaining({sortBy, sortOrder})))
+  expect(screen.getByText('host_explorer.' + label)).toHaveAttribute('aria-pressed','true')
+ })
+ it('rejects a response for page one when page two was requested', async () => {
+  render(<HostExplorer />)
+  await screen.findByText('host-page-1')
+  mockQuery.mockImplementation(()=>({unwrap:()=>Promise.resolve(responseForPage(1))}))
+  fireEvent.click(screen.getByText('next-page'))
+  await screen.findByRole('alert')
+  expect(screen.queryByText('host-page-1')).not.toBeInTheDocument()
+  expect(screen.getByTestId('current-page')).toHaveTextContent('2')
+ })
+ it.each(['invalid regular expression', new Error('invalid regular expression'), { errorCode: 'params.filter.invalid_regex' }, { message: 'invalid regular expression' }])('reports invalid regex as a filter error and recovers after a successful query (%p)', async error => {
+  render(<HostExplorer />)
+  await screen.findByText('host-page-1')
+  mockQuery.mockImplementation(() => ({ unwrap: () => Promise.reject(error) }))
+  fireEvent.click(screen.getByText('next-page'))
+  expect(await screen.findByRole('alert')).toHaveTextContent('api.params.filter.invalid_regex')
+  expect(screen.queryByText('network_error')).not.toBeInTheDocument()
+  expect(screen.queryByText('host-page-1')).not.toBeInTheDocument()
+  mockQuery.mockImplementation(params => ({ unwrap: () => Promise.resolve(responseForPage(params.pageIndex)) }))
+  fireEvent.click(screen.getByText('first-page'))
+  await screen.findByText('host-page-1')
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+ })
+ it('retains network feedback for a transport failure', async () => {
+  mockQuery.mockImplementation(() => ({ unwrap: () => Promise.reject(new Error('Failed to fetch')) }))
+  render(<HostExplorer />)
+  expect(await screen.findByRole('alert')).toHaveTextContent('network_error')
+  expect(screen.queryByText('api.params.filter.invalid_regex')).not.toBeInTheDocument()
+ })
+ it('recognizes the error serialized by a real RTK Query request', async () => {
+  const { createApi } = jest.requireActual('@reduxjs/toolkit/query')
+  const { configureStore } = require('@reduxjs/toolkit')
+  const api = createApi({
+   reducerPath: 'regexErrorRegression',
+   baseQuery: async () => Promise.reject('invalid regular expression'),
+   endpoints: builder => ({ list: builder.query({ query: () => '/api/datakit/list' }) })
+  })
+  const store = configureStore({ reducer: { [api.reducerPath]: api.reducer }, middleware: getDefault => getDefault().concat(api.middleware) })
+  const log = jest.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+   mockQuery.mockImplementation(() => store.dispatch(api.endpoints.list.initiate(undefined, { forceRefetch: true })))
+   render(<HostExplorer />)
+   expect(await screen.findByRole('alert')).toHaveTextContent('api.params.filter.invalid_regex')
+   expect(screen.queryByText('network_error')).not.toBeInTheDocument()
+  } finally {
+   store.dispatch(api.util.resetApiState())
+   log.mockRestore()
+  }
+ })
+})

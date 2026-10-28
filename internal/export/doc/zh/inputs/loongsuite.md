@@ -3,7 +3,6 @@ title     : 'LoongSuite'
 summary   : '接收 LoongSuite 通过 OpenTelemetry 上报的链路数据'
 tagsGroup: '可观测工具'
 tags:
-  - '语言'
   - '链路追踪'
 __int_icon: 'icon/opentelemetry'
 ---

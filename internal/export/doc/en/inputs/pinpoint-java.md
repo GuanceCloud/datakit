@@ -4,7 +4,6 @@ summary   : 'Tracing Java applications with PinPoint'
 __int_icon: 'icon/pinpoint'
 tagsGroup: 'Observability Tools'
 tags:
-  - 'LANGUAGE'
   - 'TRACING'
 ---
 

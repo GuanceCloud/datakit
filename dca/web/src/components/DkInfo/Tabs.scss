@@ -9,12 +9,12 @@
       padding: 12px 15px;
     }
     .ant-tabs-ink-bar {
-      background: #FF6600;
+      background: var(--dca-brand-color, #FF6600);
     }
     .ant-tabs-tab-active {
       background: #fff;
       .ant-tabs-tab-btn{
-        color: #FF6600;
+        color: var(--dca-brand-color, #FF6600);
       }
     } 
   }

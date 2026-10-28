@@ -1,5 +1,48 @@
 # Changelog
 
+<!-- cspell:ignore upgrader undercounted unsampled -->
+
+## 2.17.0(2026/10/28) {#cl-2.17.0}
+
+This release is an iterative release, with the following main updates:
+
+### New Features {#cl-2.17.0-new}
+
+- Added support for receiving OpenLineage data lineage events through the DDTrace collector (#3297)
+- DDTrace now receives request counts, error counts, and latency distributions from Java clients as a preview feature, disabled by default (#3273)
+- DCA adds SNMP Profile management for creating, importing, editing, validating, copying, and deleting custom profiles (#3253, #3292)
+- MySQL, PostgreSQL, Oracle, and SQL Server add session blocking analysis and execution identities for deduplicating SQL activity samples, helping investigate blocking and long-running SQL (#3265)
+- PostgreSQL supports a configurable execution plan helper function, allowing existing database functions to be reused (#3271)
+- Helm supports node selectors and affinity rules for deploying DataKit on selected nodes (#3307)
+
+### Bug Fixes {#cl-2.17.0-fix}
+
+- Fixed excessive memory allocation when DDTrace processes malformed requests, which could cause DataKit to exit (#3301)
+- Fixed a possible crash when refreshing data filtering rules; failed updates now preserve the existing rules (#3300)
+- Fixed fully managed offline installation failures caused by inconsistent upgrader package names (#3298)
+- Fixed MySQL table schema collection being interrupted when a table has no creation time (#3299)
+- Fixed incorrect eBPF statistics during connection reuse, address translation, and connection closure, and improved protocol parsing and recovery (#3293)
+- Fixed eBPF startup failures or unavailable HTTP collection in some ARM environments (#3293)
+- Fixed undercounted eBPF traffic for large packets and inaccurate traffic statistics caused by malformed packets (#3313)
+- Fixed database activity records being dropped or retaining raw SQL when obfuscation fails; activity information is now preserved with an obfuscation failure marker (#3265)
+
+### Improvements {#cl-2.17.0-opt}
+
+- Improved DCA host filtering, sorting, pagination, and bulk operations, with continued result verification after upgrades and restarts (#3291)
+- Unified DCA editing for collector configurations, Pipelines, and Profiles, strengthened unsaved-change protection, and improved log viewing, filtering, and export (#3291)
+- eBPF now derives a Go memory budget from the container limit when no memory limit is configured; improved caches, output queues, and monitoring of resource usage and collection issues (#3262, #3293)
+
+### Compatibility Adjustments {#cl-2.17.0-brk}
+
+- SNMP Profile management requires DCA 0.3.0 or later, with matching DataKit and upgrader updates. Container deployments are read only; host deployments require a reload after saving, briefly interrupting collection (#3292)
+- Routine eBPF DNS queries and client ports in network traffic are now aggregated, while abnormal DNS queries retain detail. Update queries that rely on individual domains or original client ports (#3293)
+- eBPF DNS and network traffic now use the configured `interval` for aggregation, with a default and minimum of 60 seconds (#3293)
+- `ebpf-net` restores the `pid` tag and process-level separation for `netflow` and `httpflow`, which may increase time-series counts and HTTP data volume (#3313)
+- Oracle, SQL Server, and PostgreSQL activity durations use microseconds and may include idle time after execution; MySQL continues to report statement execution time in nanoseconds (#3265)
+- Keep DDTrace client statistics separate from span-derived statistics to avoid double counting. With automatic reporting enabled, clients may discard unsampled traces before upload, affecting DataKit's received and dropped trace counters (#3273)
+
+---
+
 ## 2.16.1(2026/10/22) {#cl-2.16.1}
 
 ### Bug Fixes {#cl-2.16.1-fix}

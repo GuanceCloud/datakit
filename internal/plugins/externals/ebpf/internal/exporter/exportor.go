@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -71,6 +72,7 @@ const (
 	dkLastErr = "/v1/lasterror"
 
 	maxPtSendCount   = 64
+	maxBatchBytes    = 4 << 20
 	senderQueueSize  = 1024
 	senderWorkerSize = 4
 
@@ -157,6 +159,7 @@ func Init(ctx context.Context, opts ...opt) {
 		stats.MustRegister(eCacheEvictionsTotalVec)
 		stats.MustRegister(eSenderQueueLen)
 		stats.MustRegister(eSenderQueueBytes)
+		stats.MustRegister(eDiagnosticMapFailures)
 		stats.MustRegister(eDeliveryPoints)
 		stats.MustRegister(eSenderBatchPoints)
 		stats.MustRegister(eSenderBatchBytes)
@@ -173,10 +176,7 @@ func Init(ctx context.Context, opts ...opt) {
 		stats.MustRegister(fileReads)
 		stats.MustRegister(fileReadErrors)
 		stats.MustRegister(eTPacketStatsTotal)
-		stats.MustRegister(eL7PayloadRecovery)
-		stats.MustRegister(eL7PayloadBytes)
-		stats.MustRegister(eL7PayloadCache)
-		stats.MustRegister(eL7PayloadNamespaces)
+		stats.MustRegister(eL7EventRecovery)
 		stats.MustRegister(eNICGroupCountVec)
 		stats.MustRegister(eNICGroupRouteCountVec)
 		stats.MustRegister(eAsyncQueueWaitDurationVec)
@@ -203,26 +203,27 @@ type task struct {
 }
 
 type Sender struct {
-	workers        sync.WaitGroup
-	cancel         context.CancelFunc
-	ctx            context.Context
-	ch             chan *task
-	httpCli        *http.Client
-	target         *target
-	sampling       *sampling
-	enqueueTimeout time.Duration
-	queueMu        sync.Mutex
-	stopping       bool
-	space          chan struct{}
-	queueBytes     int
-	maxQueueBytes  int
-	retryMin       time.Duration
-	retryMax       time.Duration
+	workers            sync.WaitGroup
+	cancel             context.CancelFunc
+	ctx                context.Context
+	ch                 chan *task
+	httpCli            *http.Client
+	target             *target
+	sampling           *sampling
+	enqueueTimeout     time.Duration
+	bulkEnqueueTimeout time.Duration
+	queueMu            sync.Mutex
+	stopping           bool
+	space              chan struct{}
+	queueBytes         int
+	maxQueueBytes      int
+	reservedQueueBytes int
+	retryMin           time.Duration
+	retryMax           time.Duration
 }
 
 type marshaler struct {
 	pbpts point.PBPoints
-	buf   []byte
 }
 
 func newHTTPTransport() *http.Transport {
@@ -267,17 +268,18 @@ func NewSender(ctx context.Context, target *target, sampling *sampling) *Sender 
 		cancel: workCancel,
 		ctx:    workCtx,
 		ch:     make(chan *task, senderQueueSize),
-		space:  make(chan struct{}, 1),
 		httpCli: &http.Client{
 			Transport: newHTTPTransport(),
 			Timeout:   senderRequestTimeout(),
 		},
-		target:         target,
-		sampling:       sampling,
-		enqueueTimeout: senderEnqueueTimeout(),
-		maxQueueBytes:  16 << 20,
-		retryMin:       time.Second,
-		retryMax:       30 * time.Second,
+		target:             target,
+		sampling:           sampling,
+		enqueueTimeout:     senderEnqueueTimeout(),
+		bulkEnqueueTimeout: durationFromEnv(envSenderEnqueueTimeout, 5*time.Second),
+		maxQueueBytes:      16 << 20,
+		reservedQueueBytes: 2 << 20,
+		retryMin:           time.Second,
+		retryMax:           30 * time.Second,
 	}
 	for i := 0; i < senderWorkerSize; i++ {
 		sender.workers.Add(1)
@@ -287,16 +289,21 @@ func NewSender(ctx context.Context, target *target, sampling *sampling) *Sender 
 }
 
 func (sender *Sender) runner(ctx context.Context) {
-	defer func() { sender.queueMu.Lock(); sender.stopping = true; sender.queueMu.Unlock(); sender.discardQueued() }()
+	defer func() {
+		sender.queueMu.Lock()
+		sender.stopping = true
+		sender.notifySpaceLocked()
+		sender.queueMu.Unlock()
+		sender.discardQueued()
+	}()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case t := <-sender.ch:
-			select {
-			case sender.space <- struct{}{}:
-			default:
-			}
+			sender.queueMu.Lock()
+			sender.notifySpaceLocked()
+			sender.queueMu.Unlock()
 			if t == nil {
 				continue
 			}
@@ -346,23 +353,29 @@ func (sender *Sender) deliver(ctx context.Context, t *task) {
 	}
 }
 
+// Closing a generation wakes every blocked producer. A buffered notification
+// can strand another waiter even when one completion frees room for both.
+func (sender *Sender) notifySpaceLocked() {
+	if sender.space != nil {
+		close(sender.space)
+		sender.space = nil
+	}
+}
+
 func (sender *Sender) releaseTask(t *task) {
 	if t == nil {
 		return
 	}
+	sender.queueMu.Lock()
 	if t.reserved {
-		sender.queueMu.Lock()
 		sender.queueBytes -= len(t.payload)
-		ObserveSenderQueueBytes(sender.queueBytes)
-		sender.queueMu.Unlock()
 		t.reserved = false
+		ObserveSenderQueueBytes(sender.queueBytes)
 	}
+	sender.notifySpaceLocked()
+	sender.queueMu.Unlock()
 	t.payload = nil
 	ObserveSenderQueue(len(sender.ch))
-	select {
-	case sender.space <- struct{}{}:
-	default:
-	}
 }
 
 func (sender *Sender) discardQueued() {
@@ -385,10 +398,17 @@ func (sender *Sender) feed(name string, cat point.Category, data []*point.Point)
 }
 
 func (sender *Sender) feedWithSampling(name string, cat point.Category, data []*point.Point, sample bool) error {
+	return sender.feedWithPolicy(name, cat, data, sample, true)
+}
+
+func (sender *Sender) feedWithPolicy(name string, cat point.Category, data []*point.Point, sample, wait bool) error {
 	if sender == nil {
 		return fmt.Errorf("sender not init")
 	}
 
+	// Sampling may return a subslice. Release the original caller-owned slice
+	// too, including points omitted by sampling or by a failed later batch.
+	defer clearPointSlice(data)
 	catStr := cat.String()
 
 	if sample {
@@ -413,93 +433,116 @@ func (sender *Sender) feedWithSampling(name string, cat point.Category, data []*
 	// changes timestamps or applies sampling a second time.
 	defer clearPointSlice(data)
 	m := &marshaler{}
-	for start := 0; start < len(data); start += maxPtSendCount {
-		end := min(start+maxPtSendCount, len(data))
-		payload, err := m.marshalOwned(data[start:end])
+	for start := 0; start < len(data); {
+		payload, count, err := m.marshalBatch(data[start:], sender.batchByteLimit())
+		end := start + count
 		if err != nil {
 			AddSenderDropped("encode_error", len(data)-start)
 			return err
 		}
 		t := &task{targetURL: targetURL, input: name, payload: payload, points: end - start}
-		reason, err := sender.enqueueTask(t)
+		reason, err := sender.enqueueTaskWithWait(t, wait)
 		if err != nil {
 			if remaining := len(data) - end; remaining > 0 {
 				AddSenderDropped(reason, remaining)
+				ObserveDelivery(name, reason, remaining)
 			}
 			return err
 		}
 		clearPointSlice(data[start:end])
 		ObserveDelivery(name, "queued", t.points)
+		start = end
 	}
 
 	return nil
 }
 
 func (sender *Sender) enqueueTask(t *task) (string, error) {
+	return sender.enqueueTaskWithWait(t, true)
+}
+
+func (sender *Sender) enqueueTaskWithWait(t *task, wait bool) (string, error) {
 	if sender == nil || sender.ch == nil {
 		return "enqueue_error", fmt.Errorf("sender queue not initialized")
 	}
 	if t == nil || t.points == 0 {
 		return "", nil
 	}
-	if sender.ctx != nil && sender.ctx.Err() != nil {
-		AddSenderDropped("context_canceled", t.points)
-		return "context_canceled", sender.ctx.Err()
-	}
-	sender.queueMu.Lock()
-	limit := sender.maxQueueBytes
-	if limit <= 0 {
-		limit = 16 << 20
-	}
-	if len(t.payload) > limit-sender.queueBytes {
-		sender.queueMu.Unlock()
-		AddSenderDropped("byte_limit", t.points)
-		ObserveDelivery(t.input, "byte_limit", t.points)
-		return "byte_limit", fmt.Errorf("sender memory budget full")
-	}
-	sender.queueBytes += len(t.payload)
-	t.reserved = true
-	ObserveSenderQueueBytes(sender.queueBytes)
-	sender.queueMu.Unlock()
 	timeout := sender.enqueueTimeout
+	if bulkSenderInput(t.input) && sender.bulkEnqueueTimeout > 0 {
+		timeout = sender.bulkEnqueueTimeout
+	}
 	if timeout <= 0 {
 		timeout = defaultSenderEnqueueTimeout
 	}
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	var done <-chan struct{}
 	if sender.ctx != nil {
 		done = sender.ctx.Done()
 	}
+	fail := func(reason string, err error) (string, error) {
+		AddSenderDropped(reason, t.points)
+		ObserveDelivery(t.input, reason, t.points)
+		return reason, err
+	}
 	for {
 		sender.queueMu.Lock()
-		stopped := sender.stopping || (sender.ctx != nil && sender.ctx.Err() != nil)
-		if !stopped {
+		if sender.stopping || (sender.ctx != nil && sender.ctx.Err() != nil) {
+			sender.queueMu.Unlock()
+			return fail("context_canceled", context.Canceled)
+		}
+		limit := sender.maxQueueBytes
+		if limit <= 0 {
+			limit = 16 << 20
+		}
+		reason := "byte_limit"
+		// Raw network logs cannot consume the headroom retained for aggregates
+		// and diagnostics. Queued and in-flight bytes share the same hard cap.
+		if bulkSenderInput(t.input) {
+			limit -= min(sender.reservedQueueBytes, limit/2)
+		}
+		if len(t.payload) > limit {
+			sender.queueMu.Unlock()
+			return fail("batch_too_large", fmt.Errorf("sender batch exceeds memory budget"))
+		}
+		if len(t.payload) <= limit-sender.queueBytes {
+			// Publish ownership before the worker can receive the task.
+			sender.queueBytes += len(t.payload)
+			t.reserved = true
 			select {
 			case sender.ch <- t:
+				ObserveSenderQueueBytes(sender.queueBytes)
 				sender.queueMu.Unlock()
 				ObserveSenderQueue(len(sender.ch))
 				return "", nil
 			default:
+				sender.queueBytes -= len(t.payload)
+				t.reserved = false
+				reason = "queue_full"
 			}
 		}
+		if sender.space == nil {
+			sender.space = make(chan struct{})
+		}
+		space := sender.space
 		sender.queueMu.Unlock()
-		if stopped {
-			AddSenderDropped("context_canceled", t.points)
-			sender.releaseTask(t)
-			return "context_canceled", context.Canceled
+		if !wait {
+			return fail(reason, fmt.Errorf("sender %s for %s", reason, t.targetURL))
+		}
+		if timer == nil {
+			timer = time.NewTimer(timeout)
 		}
 		select {
-		case <-sender.space:
+		case <-space:
 		case <-done:
-			AddSenderDropped("context_canceled", t.points)
-			sender.releaseTask(t)
-			return "context_canceled", sender.ctx.Err()
+			return fail("context_canceled", sender.ctx.Err())
 		case <-timer.C:
-			AddSenderDropped("queue_full", t.points)
-			ObserveDelivery(t.input, "queue_full", t.points)
-			sender.releaseTask(t)
-			return "queue_full", fmt.Errorf("sender queue full for %s after %s", t.targetURL, timeout)
+			return fail(reason, fmt.Errorf("sender %s for %s after %s", reason, t.targetURL, timeout))
 		}
 	}
 }
@@ -526,44 +569,65 @@ func clearPointSlice(pts []*point.Point) {
 	}
 }
 
-func (m *marshaler) marshal(pts []*point.Point) ([]byte, error) {
-	if len(pts) == 0 {
-		return nil, nil
-	}
+// Each repeated PBPoint has a tag and a varint length. Size once before
+// allocating; an indivisible oversized point keeps its fields unchanged and is
+// rejected explicitly at admission if it exceeds the whole sender budget.
+func (m *marshaler) marshalBatch(pts []*point.Point, byteLimit int) ([]byte, int, error) {
 	defer m.releasePBPoints()
-
-	m.pbpts.Arr = m.pbpts.Arr[:0]
-	for i := range pts {
-		if pts[i] == nil {
-			continue
+	count := min(len(pts), maxPtSendCount)
+	for _, pt := range pts[:count] {
+		if pt != nil {
+			m.pbpts.Arr = append(m.pbpts.Arr, pt.PBPoint())
 		}
-		m.pbpts.Arr = append(m.pbpts.Arr, pts[i].PBPoint())
 	}
-
 	size := m.pbpts.Size()
+	if size > byteLimit {
+		size, count = 0, 0
+		kept := 0
+		for _, pt := range pts[:min(len(pts), maxPtSendCount)] {
+			entryBytes := 0
+			if pt != nil {
+				n := m.pbpts.Arr[kept].Size()
+				entryBytes = n + 2
+				for n >= 128 {
+					entryBytes++
+					n >>= 7
+				}
+			}
+			if count > 0 && size+entryBytes > byteLimit {
+				break
+			}
+			count++
+			size += entryBytes
+			if pt != nil {
+				kept++
+			}
+		}
+		clear(m.pbpts.Arr[kept:])
+		m.pbpts.Arr = m.pbpts.Arr[:kept]
+	}
 	if size == 0 {
-		return nil, nil
+		return nil, count, nil
 	}
-
-	if cap(m.buf) < size {
-		m.buf = make([]byte, size)
-	} else {
-		m.buf = m.buf[:size]
-	}
-
-	n, err := m.pbpts.MarshalToSizedBuffer(m.buf)
+	// Each batch transfers this allocation to its consumer; no scratch buffer
+	// survives here to be reused while an earlier batch is queued or retried.
+	payload := make([]byte, size)
+	n, err := m.pbpts.MarshalToSizedBuffer(payload)
 	if err != nil {
-		return nil, err
+		return nil, count, err
 	}
-	return m.buf[:n], nil
+	return payload[:n], count, nil
 }
 
-// Hand the encoded allocation directly to its single owner. Subsequent batches
-// must allocate their own bytes; retries never observe a reused scratch buffer.
-func (m *marshaler) marshalOwned(pts []*point.Point) ([]byte, error) {
-	payload, err := m.marshal(pts)
-	m.buf = nil
-	return payload, err
+func (sender *Sender) batchByteLimit() int {
+	if sender.maxQueueBytes > 0 {
+		return min(maxBatchBytes, sender.maxQueueBytes)
+	}
+	return maxBatchBytes
+}
+
+func bulkSenderInput(input string) bool {
+	return input == "bpf-netlog/netlog" || input == "ebpf-net/bpftracing"
 }
 
 func (m *marshaler) releasePBPoints() {
@@ -601,6 +665,11 @@ func (sender *Sender) postData(ctx context.Context, buf []byte, enc point.Encodi
 		return "request_error", err
 	}
 	defer resp.Body.Close() //nolint:errcheck
+	// DataKit returns a small response body. Consume it so the transport can
+	// reuse the connection; cap work for oversized error responses.
+	if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10)); err != nil {
+		log.Debugf("read exporter response: %v", err)
+	}
 
 	if resp.StatusCode != http.StatusOK {
 		result := "http_error"
@@ -675,12 +744,15 @@ func (sender *Sender) Close(ctx context.Context) {
 	}
 	sender.queueMu.Lock()
 	sender.stopping = true
+	sender.notifySpaceLocked()
 	sender.queueMu.Unlock()
-	ticker := time.NewTicker(20 * time.Millisecond)
-	defer ticker.Stop()
 	for {
 		sender.queueMu.Lock()
 		empty := sender.queueBytes == 0
+		if !empty && sender.space == nil {
+			sender.space = make(chan struct{})
+		}
+		space := sender.space
 		sender.queueMu.Unlock()
 		if empty {
 			break
@@ -690,8 +762,7 @@ func (sender *Sender) Close(ctx context.Context) {
 			sender.cancel()
 			sender.workers.Wait()
 			return
-		case <-sender.space:
-		case <-ticker.C:
+		case <-space:
 		}
 	}
 	sender.cancel()
@@ -701,4 +772,11 @@ func Close(ctx context.Context) { globalSender.Close(ctx) }
 
 func FeedSelectedPoint(name string, cat point.Category, data []*point.Point) error {
 	return globalSender.feedWithSampling(name, cat, data, false)
+}
+
+// FeedCapturedPoint submits selected detail logs without waiting for the sender.
+// Packet consumers can hold a connection lock here: a slow output must not
+// stall capture and turn a log admission failure into missing network evidence.
+func FeedCapturedPoint(name string, cat point.Category, data []*point.Point) error {
+	return globalSender.feedWithPolicy(name, cat, data, false, false)
 }

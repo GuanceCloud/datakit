@@ -34,6 +34,7 @@ func TestParseFlagsResetsFeatureGlobals(t *testing.T) {
 		EBPFTrace: FlagTrace{
 			ConvTraceToDD: true,
 		},
+		BPFNetLog: FlagBPFNetLog{EnableMetric: true},
 	})
 	if err != nil {
 		t.Fatalf("parse flags first pass: %v", err)
@@ -99,5 +100,17 @@ func TestTLSOnlyRequestsApplicationRuntime(t *testing.T) {
 	}
 	if !enableHTTPFlowTLS || !enableHTTPFlow {
 		t.Fatal("TLS requested without application runtime")
+	}
+}
+
+func TestNetlogRequiresAnOutput(t *testing.T) {
+	defer resetFeatureFlags()
+	for _, cfg := range []FlagBPFNetLog{{}, {EnableLog: true}, {EnableMetric: true}} {
+		if _, _, err := parseFlags(&Flag{Enabled: []string{inputNameNetlog}, BPFNetLog: cfg}); err != nil {
+			t.Fatal(err)
+		}
+		if enableBpfNetlog != (cfg.EnableLog || cfg.EnableMetric) {
+			t.Fatal("collector startup does not follow configured outputs", cfg)
+		}
 	}
 }

@@ -40,17 +40,14 @@ static __always_inline void write_offset_ct(struct offset_conntrack *offset)
 static __always_inline void ct_get_netns(struct nf_conn *ct, struct offset_conntrack *offset)
 {
     struct net *sknet = NULL;
-    DK_READ_KERNEL_PTR(&sknet, dk_offset_ptr(ct, offset->offset_ct_net));
-    int err = DK_READ_VALUE(offset->netns, sknet, offset->offset_ct_ns_common_inum);
-    if (err != 0 || sknet == NULL || ((__u64)sknet & (DK_KPTR_SIZE - 1)) != 0 ||
-        offset->offset_ct_ns_common_inum > 200)
+    int err = DK_READ_KERNEL_PTR(&sknet, dk_offset_ptr(ct, offset->offset_ct_net));
+    if (err != 0 || sknet == NULL || ((__u64)sknet & (DK_KPTR_SIZE - 1)) != 0)
     {
         offset->err = ERR_G_NS_INUM;
+        return;
     }
-    else
-    {
-        offset->err = 0;
-    }
+    err = DK_READ_VALUE(offset->netns, sknet, offset->offset_ct_ns_common_inum);
+    offset->err = err != 0 ? ERR_G_NS_INUM : 0;
 }
 
 static __always_inline int get_nf_conntrack_tuple(struct nf_conn_tuple *conn, struct nf_conntrack_tuple *tuple)

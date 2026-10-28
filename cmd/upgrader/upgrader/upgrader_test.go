@@ -340,6 +340,9 @@ func TestDoUpgradeRunsScriptInWritableInstallDir(t *T.T) {
 		t.Skip("shell script cwd assertion is for non-Windows upgrader")
 	}
 
+	// doUpgrade stops DataKit even when the upgrade script is a test fixture.
+	useCommandService(t, &commandService{installed: true, running: true})
+
 	installDir := t.TempDir()
 	scriptFile := filepath.Join(installDir, "install.sh")
 	script := `#!/bin/sh

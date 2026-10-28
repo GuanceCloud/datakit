@@ -42,6 +42,7 @@ import (
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io/dataway"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/pipeline/plval"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs/snmp/snmputil"
 )
 
 var (
@@ -798,6 +799,7 @@ func ReloadDataKit(ctx context.Context) error {
 
 			case 2:
 				l.Info("before ReloadInputConfig")
+				snmputil.ResetDefaultProfilesCache()
 
 				if err := config.ReloadInputConfig(); err != nil {
 					l.Errorf("ReloadInputConfig failed: %v", err)

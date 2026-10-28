@@ -150,6 +150,81 @@ def check_tolerations(chart, work):
             assert pod_spec.get("tolerations", []) == tolerations, (profile, name)
 
 
+def check_scheduling(chart, work):
+    selector = {"example.com/project": "project-a", "example.com/enabled": "true"}
+    node_affinity = {
+        "nodeAffinity": {
+            "requiredDuringSchedulingIgnoredDuringExecution": {
+                "nodeSelectorTerms": [
+                    {"matchExpressions": [
+                        {"key": "example.com/project", "operator": "In",
+                         "values": ["project-a", "project-a-shared"]},
+                        {"key": "example.com/excluded", "operator": "DoesNotExist"},
+                    ]},
+                    {"matchExpressions": [
+                        {"key": "example.com/pool", "operator": "In", "values": ["dedicated"]},
+                    ]},
+                ],
+            },
+            "preferredDuringSchedulingIgnoredDuringExecution": [
+                {"weight": 50, "preference": {"matchExpressions": [
+                    {"key": "topology.kubernetes.io/zone", "operator": "In", "values": ["zone-a"]},
+                ]}},
+            ],
+        },
+    }
+    pod_affinity = {
+        "podAffinity": {
+            "requiredDuringSchedulingIgnoredDuringExecution": [
+                {"labelSelector": {"matchLabels": {"app": "project-a"}},
+                 "namespaces": ["project-a"], "topologyKey": "kubernetes.io/hostname"},
+            ],
+        },
+        "podAntiAffinity": {
+            "preferredDuringSchedulingIgnoredDuringExecution": [
+                {"weight": 100, "podAffinityTerm": {
+                    "labelSelector": {"matchLabels": {"app": "other-agent"}},
+                    "topologyKey": "kubernetes.io/hostname",
+                }},
+            ],
+        },
+    }
+    cases = [
+        ("omitted", {}),
+        ("empty", {"nodeSelector": {}, "affinity": {}}),
+        ("null", {"nodeSelector": None, "affinity": None}),
+        ("selector", {"nodeSelector": selector}),
+        ("node-affinity", {"affinity": node_affinity}),
+        ("pod-affinity", {"affinity": pod_affinity}),
+        ("combined", {"nodeSelector": selector, "affinity": {**node_affinity, **pod_affinity}}),
+        ("tolerations", {"nodeSelector": selector, "affinity": node_affinity, "tolerations": [
+            {"key": "dedicated", "operator": "Equal", "value": "project-a", "effect": "NoSchedule"},
+        ]}),
+    ]
+    values = work / "scheduling.yaml"
+    for profile, kind, args in [
+        ("regular", "DaemonSet", []),
+        ("deployment", "Deployment", ["--set", "workload.kind=Deployment"]),
+        ("cloud", "Deployment", ["-f", chart / "values-gke-autopilot.yaml"]),
+        ("partner", "DaemonSet", ["-f", chart / PRESET]),
+    ]:
+        baseline = resource(render(chart, *args), kind)["spec"]["template"]["spec"]
+        assert "nodeSelector" not in baseline and "affinity" not in baseline, profile
+        for name, settings in cases:
+            values.write_text(yaml.safe_dump(settings))
+            actual = resource(render(chart, *args, "-f", values), kind)["spec"]["template"]["spec"]
+            for key in ("nodeSelector", "affinity"):
+                if settings.get(key):
+                    assert actual.pop(key) == settings[key], (profile, name, key)
+                else:
+                    assert key not in actual, (profile, name, key)
+            if "tolerations" in settings:
+                assert actual["tolerations"] == settings["tolerations"], (profile, name)
+                actual["tolerations"] = baseline["tolerations"]
+            assert actual == baseline, (profile, name, "unrelated Pod fields changed")
+        helm("lint", chart, *args, "-f", values)
+
+
 def check_extra_volumes(chart, work):
     extra = {
         "extraVolumes": [
@@ -366,6 +441,7 @@ def main():
         helm("lint", chart)
         helm("lint", chart, *preset)
         check_tolerations(chart, work)
+        check_scheduling(chart, work)
         check_extra_volumes(chart, work)
         check_extra_volume_conflicts(chart, work)
         check_external_dataway_secret(chart)
@@ -429,6 +505,7 @@ def main():
         assert packaged_docs == docs, "Customer YAML rendered from the package must match local output"
         check_partner(packaged_docs, version)
         check_external_dataway_secret(packaged_chart)
+        check_scheduling(packaged_chart, work)
         # A Chart-only release must continue to use the existing DataKit image.
         helm("package", chart, "--version", "2.14.1", "--app-version", "2.14.0", "--destination", work)
         docs = render(work / "datakit-2.14.1.tgz",
@@ -441,7 +518,8 @@ def main():
         assert workload["spec"]["template"]["spec"]["containers"][0]["image"] == \
             "pubrepo.truewatch.com/truewatch/datakit:2.14.0"
     print(f"PASS: chart lint, regular/Cloud API modes, Partner V2, CI_VERSION={version}, "
-          "tolerations (15 cases), extra volumes and mounts (including conflicts), next release image, ENV references, Secret rollout, "
+          "tolerations (15 cases), scheduling (32 cases each for source and packaged charts), "
+          "extra volumes and mounts (including conflicts), next release image, ENV references, Secret rollout, "
           "external/managed/literal DataWay modes, invalid settings, package and YAML, Chart-only release")
 
 

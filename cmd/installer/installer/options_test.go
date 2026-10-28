@@ -30,6 +30,12 @@ func TestUpdateDownloadURLs(t *T.T) {
 			fmt.Sprintf("https://%s/datakit-%s-%s-%s.tar.gz",
 				arg.DataKitBaseURL, runtime.GOOS, runtime.GOARCH, arg.DataKitVersion),
 			arg.DistDatakitURL)
+		assert.Equal(t,
+			fmt.Sprintf("https://%s/dk_upgrader-%s-%s-%s.tar.gz",
+				arg.DataKitBaseURL, runtime.GOOS, runtime.GOARCH, arg.DataKitVersion), arg.DistDkUpgraderURL)
+		assert.Equal(t,
+			fmt.Sprintf("https://%s/dk_upgrader-%s-%s.tar.gz",
+				arg.DataKitBaseURL, runtime.GOOS, runtime.GOARCH), arg.DistDkUpgraderFallbackURL)
 
 		assert.Equal(t,
 			fmt.Sprintf("https://%s/dd-image/dd-java-agent.jar", arg.BrandURL),
@@ -41,7 +47,7 @@ func TestUpdateDownloadURLs(t *T.T) {
 
 		arg.DataKitBaseURL = "zhuyun-static-files-testing.oss-cn-hangzhou.aliyuncs.com/datakit-tw"
 		arg.DataKitVersion = "1.2.3"
-		arg.DistBaseURL = "http://some.nginx.com"
+		arg.DistBaseURL = "http://some.nginx.com/datakit"
 		assert.NoError(t, arg.UpdateDownloadURLs())
 
 		t.Logf("args: %+#v", arg)
@@ -50,8 +56,21 @@ func TestUpdateDownloadURLs(t *T.T) {
 			fmt.Sprintf("%s/datakit-%s-%s-%s.tar.gz",
 				arg.DistBaseURL, runtime.GOOS, runtime.GOARCH, arg.DataKitVersion),
 			arg.DistDatakitURL)
+		assert.Equal(t,
+			fmt.Sprintf("%s/dk_upgrader-%s-%s-%s.tar.gz",
+				arg.DistBaseURL, runtime.GOOS, runtime.GOARCH, arg.DataKitVersion), arg.DistDkUpgraderURL)
+		assert.Equal(t,
+			fmt.Sprintf("%s/dk_upgrader-%s-%s.tar.gz",
+				arg.DistBaseURL, runtime.GOOS, runtime.GOARCH), arg.DistDkUpgraderFallbackURL)
 
 		assert.Equal(t, fmt.Sprintf("%s/apm_lib/dd-java-agent.jar", arg.DistBaseURL), arg.DistDatakitAPMInjJavaLibURL)
+
+		arg.DataKitVersion = ""
+		assert.NoError(t, arg.UpdateDownloadURLs())
+		assert.Equal(t,
+			fmt.Sprintf("%s/dk_upgrader-%s-%s.tar.gz",
+				arg.DistBaseURL, runtime.GOOS, runtime.GOARCH), arg.DistDkUpgraderURL)
+		assert.Empty(t, arg.DistDkUpgraderFallbackURL)
 	})
 }
 

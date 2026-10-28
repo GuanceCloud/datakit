@@ -155,12 +155,25 @@ func doSaveConfig(param *saveConfigParam) *ws.ResponseError {
 		return &ws.ResponseError{ErrorCode: "toml.format.error", ErrorMsg: "toml format error"}
 	}
 
-	if err := os.MkdirAll(filepath.Dir(param.Path), os.ModePerm); err != nil {
-		return &ws.ResponseError{ErrorCode: "dir.mkdir.failed", ErrorMsg: err.Error()}
+	if param.IsNew {
+		if err := os.MkdirAll(filepath.Dir(param.Path), os.ModePerm); err != nil {
+			return &ws.ResponseError{ErrorCode: "dir.mkdir.failed", ErrorMsg: err.Error()}
+		}
 	}
 
-	// create and save
-	if writeErr := os.WriteFile(param.Path, configContent, dk.ConfPerm); writeErr != nil {
+	// Editing must not recreate a file removed since the last stats refresh.
+	flags := os.O_WRONLY | os.O_TRUNC
+	if param.IsNew {
+		flags |= os.O_CREATE
+	}
+	file, writeErr := os.OpenFile(param.Path, flags, dk.ConfPerm) //nolint:gosec
+	if writeErr == nil {
+		_, writeErr = file.Write(configContent)
+		if closeErr := file.Close(); writeErr == nil {
+			writeErr = closeErr
+		}
+	}
+	if writeErr != nil {
 		l.Errorf("Write file %s failed: %s", param.Path, writeErr.Error())
 		// keep the underlying error: permission denied, file locked by an anti
 		// virus or a path pointing at a directory all fail the same way, and the
@@ -776,12 +789,13 @@ Send:
 
 func getDatakitLogTailAction(conn *websocket.Conn, data any, dk *ws.DataKit) {
 	var (
-		buffer   []byte
-		fileSeek int64
-		fileSize int64
-		file     *os.File
-		err      error
-		logFile  string
+		buffer       []byte
+		fileSize     int64
+		file         *os.File
+		err          error
+		logFile      string
+		streamOffset int64
+		initialPage  *logPage
 	)
 
 	response := &ws.DCAResponse{}
@@ -822,17 +836,24 @@ func getDatakitLogTailAction(conn *websocket.Conn, data any, dk *ws.DataKit) {
 		fileSize = info.Size()
 	}
 
-	if fileSize >= 2000 {
-		fileSeek = -2000
-	} else {
-		fileSeek = -1 * fileSize
-	}
-
 	buffer = make([]byte, 1024)
 
-	_, err = file.Seek(fileSeek, io.SeekEnd)
+	if messageData.Query.Get("format") == "lines-v2" {
+		initialPage, err = readLogPage(file, 1000, nil, "")
+		if err == nil {
+			response.SetSuccess(initialPage)
+			message.Data = response
+			if err = conn.WriteMessage(websocket.TextMessage, message.Bytes()); err != nil {
+				return
+			}
+			streamOffset = initialPage.End
+			_, err = file.Seek(streamOffset, io.SeekStart)
+		}
+	} else {
+		err = seekCompleteLogTail(file, fileSize, 2000)
+	}
 	if err != nil {
-		l.Errorf("Seek offset %v error: %s", fileSeek, err.Error())
+		l.Errorf("seek log tail failed: %s", err.Error())
 		response.SetError(&ws.ResponseError{ErrorCode: "dca.log.file.seek.error", ErrorMsg: "seek datakit log file error"})
 		goto Send
 	}
@@ -847,7 +868,12 @@ func getDatakitLogTailAction(conn *websocket.Conn, data any, dk *ws.DataKit) {
 			break
 		}
 		if n > 0 {
-			response.SetSuccess(buffer[0:n])
+			if messageData.Query.Get("format") == "lines-v2" {
+				response.SetSuccess(agentLogChunk{Protocol: "dca-log-v1", Kind: "chunk", Start: streamOffset, Data: buffer[:n]})
+				streamOffset += int64(n)
+			} else {
+				response.SetSuccess(buffer[0:n])
+			}
 			message.Data = response
 
 			if err := conn.WriteMessage(websocket.TextMessage, message.Bytes()); err != nil {
@@ -902,8 +928,14 @@ func reloadDatakitAction(_ *ws.Client, response *ws.DCAResponse, data *ws.Action
 // nolint:gochecknoinits
 func init() {
 	HostActionHandlerMap = map[string]ws.ActionHandler{
+		ws.GetDatakitLogPageAction:        ws.GetActionHandler(ws.GetDatakitLogPageAction, getDatakitLogPageAction),
 		ws.GetDatakitStatsAction:          ws.GetActionHandler(ws.GetDatakitStatsAction, getDatakitStatsAction),
 		ws.GetDatakitConfigAction:         ws.GetActionHandler(ws.GetDatakitConfigAction, getDatakitConfigAction),
+		ws.ListSNMPProfilesAction:         ws.GetActionHandler(ws.ListSNMPProfilesAction, listSNMPProfilesAction),
+		ws.GetSNMPProfileAction:           ws.GetActionHandler(ws.GetSNMPProfileAction, getSNMPProfileAction),
+		ws.SaveSNMPProfileAction:          ws.GetActionHandler(ws.SaveSNMPProfileAction, mutateSNMPProfileAction("save")),
+		ws.ValidateSNMPProfileAction:      ws.GetActionHandler(ws.ValidateSNMPProfileAction, mutateSNMPProfileAction("validate")),
+		ws.DeleteSNMPProfileAction:        ws.GetActionHandler(ws.DeleteSNMPProfileAction, mutateSNMPProfileAction("delete")),
 		ws.SaveDatakitConfigAction:        ws.GetActionHandler(ws.SaveDatakitConfigAction, saveDatakitConfigAction),
 		ws.DeleteDatakitConfigAction:      ws.GetActionHandler(ws.DeleteDatakitConfigAction, deleteDatakitConfigAction),
 		ws.GetDatakitPipelineAction:       ws.GetActionHandler(ws.GetDatakitPipelineAction, getDatakitPipelineAction),

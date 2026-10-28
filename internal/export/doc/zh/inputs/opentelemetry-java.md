@@ -3,7 +3,6 @@ title     : 'OpenTelemetry Java'
 summary   : 'OpenTelemetry Java 集成'
 tagsGroup: '可观测工具'
 tags:
-  - '语言'
   - '链路追踪'
 __int_icon: 'icon/opentelemetry'
 ---

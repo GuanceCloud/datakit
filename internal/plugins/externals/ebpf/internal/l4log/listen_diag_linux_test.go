@@ -98,14 +98,9 @@ func TestListenDiagNativeProcFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close() //nolint:errcheck
-	ns, err := netns.Get()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ns.Close() //nolint:errcheck
-	nns := newNetNsHandle(true, false, ns)
-	nns.diagUnavailableUntil = time.Now().Add(time.Minute)
-	records, err := nns.tcpPortListen(nil)
+	state := currentListenerRefresh(t)
+	state.diagUnavailableUntil = time.Now().Add(time.Minute)
+	records, err := state.read()
 	if err != nil {
 		t.Fatal(err)
 	}

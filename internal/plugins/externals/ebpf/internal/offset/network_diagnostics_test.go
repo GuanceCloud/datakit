@@ -17,6 +17,8 @@ import (
 
 	"github.com/cilium/ebpf/btf"
 	"github.com/stretchr/testify/require"
+
+	bpfutil "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
 )
 
 func TestDiagnosticOffsetsRequireExactBTFFieldLayout(t *testing.T) {
@@ -90,13 +92,13 @@ func TestDiagnosticFailedChallengeCannotPublishPartialOffsets(t *testing.T) {
 func TestDiagnosticSnapshotMatchesNativeBPFLayout(t *testing.T) {
 	require.Equal(t, uintptr(4112), unsafe.Sizeof(diagnosticSnapshot{}))
 	require.Equal(t, uintptr(16), unsafe.Offsetof(diagnosticSnapshot{}.Bytes))
-	require.Equal(t, uintptr(16), unsafe.Sizeof(diagnosticControl{}))
+	require.Equal(t, uintptr(24), unsafe.Sizeof(diagnosticControl{}))
 	require.Equal(t, uintptr(20), unsafe.Sizeof(diagnosticPacket{}))
 }
 func TestDisabledDiagnosticInferencePreservesVerifiedSequencePatches(t *testing.T) {
 	t.Setenv(DisableKernelBTFEnv, "1")
 	patches := NetworkDiagnosticPatches(nil, false)
-	require.Len(t, patches, 7)
+	require.Len(t, patches, 8)
 	for _, patch := range patches {
 		require.NotEqual(t, "offset_copied_seq", patch.Name)
 		require.NotEqual(t, "offset_write_seq", patch.Name)
@@ -129,4 +131,39 @@ func TestDiagnosticScanUsesTCPAllocationBoundary(t *testing.T) {
 		g.observe(s, map[string]uint32{"field": i%3 + 1})
 	}
 	require.Equal(t, uint64(128), g.candidates["field"].offset(), "matching neighbor memory cannot enter the candidate set")
+}
+
+func TestRetransmitCandidateRejectsCorrelatedLossCounters(t *testing.T) {
+	var c diagnosticCandidate
+	for _, total := range []uint32{0, 1, 1, 2, 2, 2} {
+		var memory [512]byte
+		binary.LittleEndian.PutUint32(memory[128:], total)
+		binary.LittleEndian.PutUint32(memory[256:], total)
+		c.observe(memory[:], total)
+	}
+	require.Zero(t, c.offset(), "single-segment observations must reject correlated loss counters")
+	var memory [512]byte
+	binary.LittleEndian.PutUint32(memory[128:], 3)
+	binary.LittleEndian.PutUint32(memory[256:], 4)
+	c.observe(memory[:], 3)
+	require.Equal(t, uint64(128), c.offset(), "an entry snapshot separates pre-accounting total_retrans from the updated lost counter")
+}
+
+func TestConfirmedSequenceDiagnosticsAreReused(t *testing.T) {
+	t.Setenv(DisableKernelBTFEnv, "1")
+	values := map[string]uint64{}
+	for i, field := range diagnosticOffsetFields {
+		values[field.name] = uint64(100 + 4*i)
+	}
+	guess := completeCachedKernelOffsets()
+	plan := completeKernelOffsetPlan(guess, true, func([]bpfutil.ConstantPatch) ([]bpfutil.ConstantPatch, *OffsetTCPSeqC, error) {
+		return networkDiagnosticPatches(values), &OffsetTCPSeqC{offset_copied_seq: int32(values["offset_copied_seq"]), offset_write_seq: int32(values["offset_write_seq"])}, nil
+	})
+	// All required fields are already independently confirmed. A second probe
+	// would require privileges this test deliberately does not provide.
+	for _, patch := range NetworkDiagnosticPatches(plan.Patches, true) {
+		if patch.Value != values[patch.Name] {
+			t.Fatalf("lost independently confirmed %s: got=%v want=%d", patch.Name, patch.Value, values[patch.Name])
+		}
+	}
 }

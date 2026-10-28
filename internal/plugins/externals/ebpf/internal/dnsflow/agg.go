@@ -19,7 +19,11 @@ import (
 )
 
 type aggKey struct {
-	dknetflow.BaseKey
+	summary       bool
+	clientService dnsService
+	SAddr, DAddr  [4]uint32
+	SPort, DPort  uint32
+	Transport     string
 
 	sType string
 	dType string
@@ -29,8 +33,7 @@ type aggKey struct {
 	queryDomain string
 	queryType   string
 
-	family    string
-	direction string
+	family string
 }
 
 type aggValue struct {
@@ -49,50 +52,75 @@ func avgLatency(total int64, count int) int64 {
 func kv2point(key *aggKey, value *aggValue, pTime time.Time,
 	addTags map[string]string, k8sNetInfo *cli.K8sInfo,
 ) (*point.Point, error) {
+	base := dknetflow.BaseKey{SAddr: dknetflow.U32BEToIP(key.SAddr, key.family == "IPv6").String(),
+		DAddr: dknetflow.U32BEToIP(key.DAddr, key.family == "IPv6").String(),
+		SPort: key.SPort, DPort: key.DPort, Transport: key.Transport}
+	// Keep the aggregation key in client/server order. Local-address discovery
+	// may complete during a window; project its current side only when exporting.
+	// This also avoids a shared recorder lock and a missing-address error per query.
+	direction := dknetflow.DirectionOutgoing
+	sType, dType := key.sType, key.dType
+	if key.clientService.name != "" {
+		base.SAddr = "*"
+	}
+	if _, err := dknetflow.SrcIPPortRecorder.Query(key.DAddr); err == nil {
+		direction = dknetflow.DirectionIncoming
+		base.SAddr, base.DAddr = base.DAddr, base.SAddr
+		base.SPort, base.DPort = base.DPort, base.SPort
+		sType, dType = dType, sType
+	}
+	scope := "query"
+	if key.summary {
+		scope = "endpoint"
+		if key.clientService.name != "" {
+			scope = "service"
+		}
+	}
 	tags := map[string]string{
-		"family": key.family,
+		"aggregation_scope": scope,
+		"family":            key.family,
 
-		"direction": key.direction,
+		"direction": direction,
 		"transport": key.Transport,
 
-		"src_ip": key.SAddr,
-		"dst_ip": key.DAddr,
+		"src_ip": base.SAddr,
+		"dst_ip": base.DAddr,
 
-		"src_ip_type": key.sType,
-		"dst_ip_type": key.dType,
+		"src_ip_type": sType,
+		"dst_ip_type": dType,
 	}
 	if key.queryType != "" {
 		tags["query_type"] = key.queryType
 	}
-	sPort := strconv.FormatInt(int64(key.SPort), 10)
-	dPort := strconv.FormatInt(int64(key.DPort), 10)
+	sPort := strconv.FormatInt(int64(base.SPort), 10)
+	dPort := strconv.FormatInt(int64(base.DPort), 10)
 
-	if key.SPort == math.MaxUint32 {
+	if base.SPort == math.MaxUint32 {
 		sPort = "*"
 		tags["src_port"] = "*"
 	} else {
 		tags["src_port"] = sPort
 	}
 
-	if key.DPort == math.MaxUint32 {
+	if base.DPort == math.MaxUint32 {
 		dPort = "*"
 		tags["dst_port"] = "*"
 	} else {
 		tags["dst_port"] = dPort
 	}
 
-	switch key.direction {
+	switch direction {
 	case dknetflow.DirectionIncoming:
 		tags["client_port"] = dPort
 		tags["server_port"] = sPort
-		tags["client_ip"] = key.DAddr
-		tags["server_ip"] = key.SAddr
+		tags["client_ip"] = base.DAddr
+		tags["server_ip"] = base.SAddr
 		tags["conn_side"] = "server"
 	case dknetflow.DirectionOutgoing:
 		tags["client_port"] = sPort
 		tags["server_port"] = dPort
-		tags["client_ip"] = key.SAddr
-		tags["server_ip"] = key.DAddr
+		tags["client_ip"] = base.SAddr
+		tags["server_ip"] = base.DAddr
 		tags["conn_side"] = "client"
 	}
 
@@ -112,7 +140,10 @@ func kv2point(key *aggKey, value *aggValue, pTime time.Time,
 		fields["query_domain"] = key.queryDomain
 	}
 
-	tags = dknetflow.AddK8sTags2Map(k8sNetInfo, &key.BaseKey, tags)
+	tags = dknetflow.AddK8sTags2Map(k8sNetInfo, &base, tags)
+	if key.clientService.name != "" {
+		key.clientService.addTags(tags, direction)
+	}
 
 	kvs := point.NewTags(tags)
 	kvs = append(kvs, point.NewKVs(fields)...)
@@ -122,8 +153,10 @@ func kv2point(key *aggKey, value *aggValue, pTime time.Time,
 }
 
 type FlowAgg struct {
-	data  map[aggKey]*aggValue
-	limit int
+	pods     dnsPodLookup
+	services map[dnsClient]dnsService
+	data     map[aggKey]*aggValue
+	limit    int
 }
 
 func (agg *FlowAgg) Len() int {
@@ -182,9 +215,6 @@ func (agg *FlowAgg) Append(dnsKey DNSQAKey, stats DNSStats) error {
 		key.Transport = "tcp"
 	}
 
-	// direction
-	key.direction = dknetflow.DirectionOutgoing
-
 	// port
 	key.SPort = uint32(dnsKey.ClientPort)
 	key.DPort = uint32(dnsKey.ServerPort)
@@ -196,8 +226,10 @@ func (agg *FlowAgg) Append(dnsKey DNSQAKey, stats DNSStats) error {
 	}
 
 	// ip
-	key.SAddr = dknetflow.U32BEToIP(dnsKey.ClientIP, !dnsKey.IsV4).String()
-	key.DAddr = dknetflow.U32BEToIP(dnsKey.ServerIP, !dnsKey.IsV4).String()
+	key.SAddr, key.DAddr = dnsKey.ClientIP, dnsKey.ServerIP
+	if dnsKey.IsV4 {
+		key.SAddr, key.DAddr = [4]uint32{0, 0, 0, dnsKey.ClientIP[3]}, [4]uint32{0, 0, 0, dnsKey.ServerIP[3]}
+	}
 
 	// ip type
 	if dnsKey.IsV4 {
@@ -214,15 +246,17 @@ func (agg *FlowAgg) Append(dnsKey DNSQAKey, stats DNSStats) error {
 		return nil
 	}
 
-	_, err := dknetflow.SrcIPPortRecorder.Query(dnsKey.ServerIP)
-	if err == nil {
-		key.direction = dknetflow.DirectionIncoming
-		// swap ip type
-		key.sType, key.dType = key.dType, key.sType
-		// swap ip addr
-		key.SAddr, key.DAddr = key.DAddr, key.SAddr
-		// swap port
-		key.SPort, key.DPort = key.DPort, key.SPort
+	// Keep diagnosis separate from routine volume: normal name misses are not
+	// failures, but their rcode remains distinct in the summary.
+	key.summary = stats.RCODE >= 0 && classifyDNS(stats) == ""
+	if key.summary {
+		key.SPort = math.MaxUint32
+		key.queryDomain = "*"
+		key.clientService = agg.clientService(key.SAddr, dnsKey.IsV4)
+		if key.clientService.name != "" {
+			key.SAddr = [4]uint32{}
+			key.sType = "*"
+		}
 	}
 
 	// agg latency and count ++
@@ -249,7 +283,7 @@ func (agg *FlowAgg) Append(dnsKey DNSQAKey, stats DNSStats) error {
 }
 
 func (agg *FlowAgg) ToPoint(tags map[string]string, k8sInfo *cli.K8sInfo) []*point.Point {
-	var result []*point.Point
+	result := make([]*point.Point, 0, len(agg.data))
 
 	pTime := ntp.Now()
 	for k, v := range agg.data {
@@ -264,5 +298,6 @@ func (agg *FlowAgg) ToPoint(tags map[string]string, k8sInfo *cli.K8sInfo) []*poi
 }
 
 func (agg *FlowAgg) Clean() {
-	agg.data = make(map[aggKey]*aggValue)
+	agg.data = nil
+	agg.services = nil
 }

@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/netrole"
+
 	"github.com/GuanceCloud/cliutils/point"
 	"github.com/GuanceCloud/platypus/pkg/ast"
 	"github.com/google/gopacket"
@@ -25,7 +27,6 @@ import (
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/ntp"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
-	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/netflow"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/pkg/cli"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/pkg/spanid"
 )
@@ -382,14 +383,15 @@ type PValue struct {
 
 	tcpInfo TCPLog
 
-	httpInfo  HTTPLog
-	http2Info HTTP2Log
+	httpInfo   *HTTPLog
+	http2Info  *HTTP2Log
+	http2Probe http2ProtocolProbe
 
-	tlsSNI tlsClientHelloState
+	tlsSNI     *tlsClientHelloState
+	tlsSNIDone bool
 
-	lastGetTS            int64
-	directionLastProbeTS int64
-	directionProbeMisses uint8
+	firstSeenTS int64
+	lastGetTS   int64
 
 	baseKVsCache     point.KVs
 	baseTagsCacheTS  int64
@@ -415,9 +417,6 @@ const (
 	defaultBlacklistCacheLimit    = 65_536
 	maxBlacklistCacheLimit        = 1_000_000
 
-	directionProbeBaseInterval = 200 * time.Millisecond
-	directionProbeMaxInterval  = 5 * time.Second
-
 	l4logConnCacheLimitEnv     = "DK_EBPF_L4LOG_CONN_CACHE_LIMIT"
 	defaultL4logConnCacheLimit = 65536
 	maxL4logConnCacheLimit     = 1_000_000
@@ -437,7 +436,10 @@ type conns struct {
 type TCPConns struct {
 	reuseIdx uint64 // 避免 time_wait 中的连接重复
 
-	conns conns
+	conns           conns
+	gatherMu        sync.Mutex
+	gatherReady     chan struct{}
+	completedBudget l7CompletionBudget
 
 	blacklistMu               sync.Mutex
 	blacklistCache            map[blacklistCacheKey]blacklistCacheEntry
@@ -503,7 +505,8 @@ func NewTCPConns(gtags map[string]string, ctrID, nsUID string,
 
 		connLimit: l4logConnCacheLimit(),
 
-		stop: make(chan struct{}),
+		stop:        make(chan struct{}),
+		gatherReady: make(chan struct{}, 1),
 	}
 }
 
@@ -613,7 +616,7 @@ func (conns *TCPConns) signalStop() {
 	})
 }
 
-func (conns *TCPConns) getVal(k *PMeta, ts int64, syncFlagOnly bool) (*PValue, *connMap, bool) {
+func (conns *TCPConns) getVal(k *PMeta, ts int64, newHandshake bool) (*PValue, *connMap, bool) {
 	if k == nil {
 		return nil, nil, false
 	}
@@ -628,10 +631,9 @@ func (conns *TCPConns) getVal(k *PMeta, ts int64, syncFlagOnly bool) (*PValue, *
 	var tcpReuse bool
 
 	if mps, v, ok := conns.conns.twoMSLPool.getMapAndV(key); ok {
-		if syncFlagOnly && v.tcpInfo.RetransmitsSYN < 3 { // maybe resuse
+		if newHandshake { // Handshake identity was checked before selecting a new generation.
 			v.reuseByNxt = true
 			tcpReuse = true
-			v.tcpInfo.RetransmitsSYN = 0
 		} else if !v.reuseByNxt {
 			v.lastGetTS = ts
 			return v, mps, true
@@ -644,7 +646,8 @@ func (conns *TCPConns) getVal(k *PMeta, ts int64, syncFlagOnly bool) (*PValue, *
 	}
 
 	v := &PValue{
-		sMACEQ: conns.trustLocal,
+		sMACEQ:      conns.trustLocal,
+		firstSeenTS: ts,
 	}
 	if id, ok := genID128(); ok {
 		// set conn innter traceid
@@ -690,6 +693,7 @@ func (conns *TCPConns) markTCPTimeWait(k *PMeta) {
 			nk.reuseidx = conns.reuseIdx
 			// 写回
 			mps2msl.insert(nk, e)
+			mps2msl.markDirty(nk)
 			mps2msl.insert(key, val)
 			mps2msl.markDirty(key)
 		} else {
@@ -711,9 +715,10 @@ func (conns *TCPConns) update(txRx int8, k *PMeta, ln *PktTCPHdr, pktLen,
 		exporter.IncBPFEventDrop("l4log", "packet", "negative_payload")
 		return
 	}
-	if tcpPayloadSize > int64(len(payload)) {
-		tcpPayloadSize = int64(len(payload))
-	}
+	// Snaplen truncates captured content, not the TCP sequence range. Keep
+	// complete payload lengths for accounting and only captured bytes for L7.
+	capturedPayloadSize := min(tcpPayloadSize, int64(len(payload)))
+	payload = payload[:capturedPayloadSize]
 
 	var smac string
 	if txRx == directionRX {
@@ -737,10 +742,32 @@ func (conns *TCPConns) update(txRx int8, k *PMeta, ln *PktTCPHdr, pktLen,
 		return
 	}
 
-	// get conn stautus
-
 	synOnly := ln.Flags.HasFlag(TCPSYN) && !ln.Flags.HasFlag(TCPACK)
-	pktVal, pktMap, _ := conns.getVal(k, ln.TS, synOnly)
+	if ln.Flags.HasFlag(TCPSYN) {
+		_, active, activeFound := conns.conns.pool.getMapAndV(*k)
+		if !activeFound || active.tcpInfo.startsNewGeneration(txRx, ln) {
+			if waiting, old, oldKey, found := conns.conns.twoMSLPool.getHandshake(*k, txRx, ln); found {
+				// A retained generation, including an aliased one, must never displace
+				// the live connection or mutate its protocol state.
+				old.tcpInfo.Handle(txRx, payload, tcpPayloadSize, ln, k, scale)
+				old.lastGetTS = ln.TS
+				waiting.markDirty(oldKey)
+				return
+			}
+			if activeFound {
+				old := active
+				// Preserve the old counters and pending detail until the consumer
+				// settles them. A new handshake must not inherit its parser or sequence state.
+				old.reuseByNxt = true
+				conns.markTCPTimeWait(k)
+				select {
+				case conns.gatherReady <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}
+	pktVal, pktMap, _ := conns.getVal(k, ln.TS, ln.Flags.HasFlag(TCPSYN))
 	if pktVal == nil {
 		return
 	}
@@ -769,22 +796,32 @@ func (conns *TCPConns) update(txRx int8, k *PMeta, ln *PktTCPHdr, pktLen,
 		conns.markTCPTimeWait(k)
 	}
 
-	if enableL7HTTP && pktVal.httpInfo.ShouldHandle(payload) {
-		_ = pktVal.httpInfo.Handle(pktVal, txRx, payload, tcpPayloadSize, ln, k,
-			pktState, pktVal.tcpInfo.GetPktChunk(false, false).ChunkID)
+	if enableL7HTTP && (pktVal.httpInfo != nil || len(payload) > 0) {
+		if pktVal.httpInfo == nil {
+			pktVal.httpInfo = &HTTPLog{completionBudget: &conns.completedBudget}
+		}
+		if pktVal.httpInfo.ShouldHandle(payload) {
+			_ = pktVal.httpInfo.Handle(pktVal, txRx, payload, capturedPayloadSize, ln, k,
+				pktState, pktVal.tcpInfo.GetPktChunk(false, false).ChunkID)
+		}
 	}
-	if enableL7HTTP2 && pktVal.http2Info.ShouldHandle(txRx, payload) {
-		pktVal.http2Info.Handle(txRx, payload, tcpPayloadSize, ln, k,
-			pktState, pktVal.tcpInfo.GetPktChunk(false, false).ChunkID)
+	if enableL7HTTP2 {
+		if h2 := pktVal.http2ForPacket(payload); h2 != nil && h2.ShouldHandle(txRx, payload, ln.Flags) {
+			h2.completionBudget = &conns.completedBudget
+			h2.Handle(txRx, payload, capturedPayloadSize, ln, k,
+				pktState, pktVal.tcpInfo.GetPktChunk(false, false).ChunkID)
+		}
 	}
+
+	conns.requestL7Gather(pktVal)
 
 	pktVal.observeTLSSNI(txRx, payload, k, conns.nsUID)
 
 	// maybe proto will change
-	if pktVal.httpInfo.isHTTP {
+	if pktVal.httpInfo != nil && pktVal.httpInfo.isHTTP {
 		pktVal.tcpInfo.l7proto = L7ProtoHTTP
 	}
-	if pktVal.http2Info.isHTTP2 {
+	if pktVal.http2Info != nil && pktVal.http2Info.isHTTP2 {
 		if pktVal.http2Info.isGRPC {
 			pktVal.tcpInfo.l7proto = L7ProtoGRPC
 		} else {
@@ -792,89 +829,46 @@ func (conns *TCPConns) update(txRx int8, k *PMeta, ln *PktTCPHdr, pktLen,
 		}
 	}
 
-	if synOnly {
-		if txRx == directionRX {
-			pktVal.tcpInfo.direction = directionIncoming
-		} else if txRx == directionTX {
-			pktVal.tcpInfo.direction = directionOutgoing
+	if ln.Flags.HasFlag(TCPSYN) {
+		if (txRx == directionRX) == synOnly {
+			pktVal.tcpInfo.observeRole(directionIncoming, netrole.Observed)
+		} else {
+			pktVal.tcpInfo.observeRole(directionOutgoing, netrole.Observed)
 		}
-		pktVal.tcpInfo.roleFact = true
-	} else if !pktVal.tcpInfo.roleFact {
-		if role, ok := netflow.ResolveSocketDirection(k.SrcIP, k.DstIP, uint32(k.SrcPort), uint32(k.DstPort), conns.nsUID, ln.TS); ok {
-			if role == netflow.DirectionIncoming {
-				pktVal.tcpInfo.direction = directionIncoming
-			} else {
-				pktVal.tcpInfo.direction = directionOutgoing
+	}
+	if pktVal.httpInfo != nil && len(pktVal.httpInfo.elems) > 0 {
+		if v := pktVal.httpInfo.elems[0]; v != nil {
+			switch v.Direction {
+			case DOutging:
+				pktVal.tcpInfo.observeRole(directionOutgoing, netrole.Protocol)
+			case DIncoming:
+				pktVal.tcpInfo.observeRole(directionIncoming, netrole.Protocol)
 			}
 		}
 	}
-	switch pktVal.tcpInfo.direction {
-	case directionIncoming:
-	case directionOutgoing:
-	case directionUnknown:
-		if pktVal.shouldProbeDirection(ln.TS, synOnly) {
-			d := conns.portListen.Query(conns.nsUID, k, v6, pktVal.sMACEQ)
-			pktVal.recordDirectionProbe(ln.TS, d)
-			if d != directionUnknown {
-				pktVal.tcpInfo.direction = d
-				break
-			}
+	if pktVal.http2Info != nil && pktVal.http2Info.isHTTP2 {
+		switch pktVal.http2Info.preface.direction {
+		case directionTX:
+			pktVal.tcpInfo.observeRole(directionOutgoing, netrole.Protocol)
+		case directionRX:
+			pktVal.tcpInfo.observeRole(directionIncoming, netrole.Protocol)
 		}
-
-		if len((pktVal.httpInfo.elems)) > 0 {
-			if v := pktVal.httpInfo.elems[0]; v != nil {
-				switch v.Direction {
-				case DOutging:
-					pktVal.tcpInfo.direction = directionOutgoing
-				case DIncoming:
-					pktVal.tcpInfo.direction = directionIncoming
-				}
-			}
-		}
-		if synOnly {
-			switch txRx {
-			case directionRX:
-				pktVal.tcpInfo.direction = directionIncoming
-			case directionTX:
-				pktVal.tcpInfo.direction = directionOutgoing
-			}
-		}
-	default:
 	}
 }
 
-func (v *PValue) shouldProbeDirection(ts int64, force bool) bool {
-	if force || ts <= 0 || v.directionLastProbeTS == 0 {
-		return true
-	}
-
-	interval := directionProbeBaseInterval
-	if misses := v.directionProbeMisses; misses > 1 {
-		for i := uint8(1); i < misses; i++ {
-			interval *= 2
-			if interval >= directionProbeMaxInterval {
-				interval = directionProbeMaxInterval
-				break
-			}
-		}
-	}
-
-	return ts-v.directionLastProbeTS >= interval.Nanoseconds()
-}
-
-func (v *PValue) recordDirectionProbe(ts int64, d conndirection) {
-	if ts > 0 {
-		v.directionLastProbeTS = ts
-	}
-
-	if d == directionUnknown {
-		if v.directionProbeMisses < ^uint8(0) {
-			v.directionProbeMisses++
-		}
+// Completed transactions must wake the consumer independently of the maintenance
+// timer. The one-slot notification coalesces busy packet streams without adding a
+// second payload queue or waiting on output while holding the capture lock.
+func (conns *TCPConns) requestL7Gather(v *PValue) {
+	httpReady := v.httpInfo != nil && v.httpInfo.completed >= maxFeedCount
+	h2Ready := v.http2Info != nil && len(v.http2Info.elems)-len(v.http2Info.active) >= maxFeedCount
+	if !httpReady && !h2Ready {
 		return
 	}
-
-	v.directionProbeMisses = 0
+	select {
+	case conns.gatherReady <- struct{}{}:
+	default:
+	}
 }
 
 func (conns *TCPConns) shouldDropByBlacklist(k *PMeta, v6 bool, ts int64) bool {
@@ -1044,75 +1038,50 @@ func (conns *TCPConns) evictExpiredBlacklistCacheLocked(now int64) int {
 }
 
 func (conns *TCPConns) _ForceGather(nicIPList []string) {
-	conns.conns.Lock()
-	defer conns.conns.Unlock()
-
-	for _, pool := range conns.conns.pool.maps {
-		fullScan := needConnMapFullScan(pool, defaultTCPKeepAlive, true)
-		conns.feedNetworkLog(pool,
-			false, true, fullScan, nicIPList)
-	}
-	for _, map2msl := range conns.conns.twoMSLPool.maps {
-		fullScan := needConnMapFullScan(map2msl, twoMSL, true)
-		conns.feedNetworkLog(map2msl,
-			false, true, fullScan, nicIPList)
-	}
+	conns.gatherMu.Lock()
+	defer conns.gatherMu.Unlock()
+	conns.gatherPools(nicIPList, true, true)
 }
 
 func (conns *TCPConns) _Gather(nicIPList []string) {
-	conns.conns.Lock()
-	defer conns.conns.Unlock()
+	conns.gatherMu.Lock()
+	defer conns.gatherMu.Unlock()
+	conns.gatherPools(nicIPList, false, false)
+}
 
-	{
-		connPool := []*connMap{}
-		lenMaps := len(conns.conns.pool.maps)
-		for i := 0; i < lenMaps; i++ {
-			mps := conns.conns.pool.maps[i]
-			fullScan := needConnMapFullScan(mps, defaultTCPKeepAlive, false)
-			conns.feedNetworkLog(mps,
-				false, false, fullScan, nicIPList)
-
-			// keepalive
-			if time.Since(mps.tn) >= defaultTCPKeepAlive {
-				if lenMaps > i+1 {
-					// 如果超时，把其他元素移动到后一个的 map 中
-					for k, v := range mps.m {
-						conns.conns.pool.maps[i+1].insert(k, v)
-					}
-				} else { // 后一个 map 不存在则不迁移
-					connPool = append(connPool, mps)
+func (conns *TCPConns) gatherPools(nicIPList []string, force, flushTCP bool) {
+	for _, waiting := range []bool{false, true} {
+		conns.conns.Lock()
+		pool := &conns.conns.pool
+		timeout := defaultTCPKeepAlive
+		if waiting {
+			pool, timeout = &conns.conns.twoMSLPool, twoMSL
+		}
+		// Capture may append time buckets while output is encoded.
+		maps := append([]*connMap(nil), pool.maps...)
+		conns.conns.Unlock()
+		for _, m := range maps {
+			conns.conns.Lock()
+			fullScan := needConnMapFullScan(m, timeout, force || flushTCP)
+			conns.conns.Unlock()
+			conns.feedNetworkLog(m, waiting, force, fullScan, flushTCP, nicIPList)
+		}
+		conns.conns.Lock()
+		kept := pool.maps[:0]
+		for i, m := range pool.maps {
+			if time.Since(m.tn) >= timeout && i+1 < len(pool.maps) {
+				next := pool.maps[i+1]
+				for k, v := range m.m {
+					next.insert(k, v)
+					next.markDirty(k)
 				}
 			} else {
-				connPool = append(connPool, mps)
+				kept = append(kept, m)
 			}
 		}
-
-		conns.conns.pool.maps = connPool
-	}
-
-	{
-		connPool := []*connMap{}
-		lenMaps := len(conns.conns.twoMSLPool.maps)
-		for i := 0; i < lenMaps; i++ {
-			mps := conns.conns.twoMSLPool.maps[i]
-			fullScan := needConnMapFullScan(mps, twoMSL, false)
-			conns.feedNetworkLog(mps,
-				true, false, fullScan, nicIPList)
-
-			// 2msl
-			if time.Since(mps.tn) >= twoMSL {
-				if lenMaps > i+1 {
-					for k, v := range mps.m {
-						conns.conns.twoMSLPool.maps[i+1].insert(k, v)
-					}
-				} else {
-					connPool = append(connPool, mps)
-				}
-			} else {
-				connPool = append(connPool, mps)
-			}
-		}
-		conns.conns.twoMSLPool.maps = connPool
+		clear(pool.maps[len(kept):])
+		pool.maps = kept
+		conns.conns.Unlock()
 	}
 }
 
@@ -1129,17 +1098,31 @@ func (conns *TCPConns) CapturePacket(ctx context.Context, name, mac, netns strin
 		return
 	}
 
+	conns.capturePackets(ctx, name, mac, netns, h)
+}
+
+type captureSocket interface {
+	ZeroCopyReadPacketData() ([]byte, gopacket.CaptureInfo, error)
+	SocketStats() (afpacket.SocketStats, afpacket.SocketStatsV3, error)
+	Close()
+}
+
+func (conns *TCPConns) capturePackets(ctx context.Context, name, mac, netns string, h captureSocket) {
 	if !conns.started.CompareAndSwap(0, 1) {
 		// or maybe started == -1
 		log.Warnf("already started (name: %s ,iface: %s)", name, mac)
 		return
 	}
 
+	defer func() {
+		finalTPacketStats("l4log", &conns.lastTPacketStats, h)
+		h.Close()
+		conns.started.Store(-1)
+		conns.signalStop()
+	}()
 	layerLi := make([]gopacket.LayerType, 0, 10)
 	decoder := NewPktDecoder()
 	stringCache := newPacketStringCache()
-	var readErrLastLog int64
-	var readErrSuppressed uint64
 
 	ticker := time.NewTicker(time.Minute * 5)
 	defer ticker.Stop()
@@ -1156,10 +1139,6 @@ func (conns *TCPConns) CapturePacket(ctx context.Context, name, mac, netns strin
 					name, mac, netns, s3.Drops(), s3.Packets(), s3.QueueFreezes())
 			}
 		case <-ctx.Done():
-			h.Close()
-			if old := conns.started.Swap(-1); old == 1 {
-				conns.signalStop()
-			}
 			return
 		default:
 		}
@@ -1169,18 +1148,45 @@ func (conns *TCPConns) CapturePacket(ctx context.Context, name, mac, netns strin
 			if isPacketReadTimeout(err) {
 				continue
 			}
-			logPacketReadError(name, mac, netns, err, &readErrLastLog, &readErrSuppressed)
-			continue
+			exporter.IncBPFEventDrop("l4log", "packet", "read_error")
+			log.Errorf("stop failed packet reader name=%s mac=%s ns=%s err=%v", name, mac, netns, err)
+			return
 		}
 
 		conns.handleCapturedPacket(decoder, layerLi, stringCache, buf, ci)
 	}
 }
 
+// Bound declared IP bytes by the original frame or enclosing datagram, not
+// the captured prefix: legitimate snaplen truncation must keep complete counts.
+func decodedIPPayloadSize(decoder *pktDecoder, layer gopacket.LayerType, available int) (int, bool) {
+	var total, header, minimum int
+	switch layer {
+	case layers.LayerTypeIPv4:
+		total, header, minimum = int(decoder.ipv4.Length), len(decoder.ipv4.Contents), minIPv4Header
+	case layers.LayerTypeIPv6:
+		total, header, minimum = minIPv6Header+int(decoder.ipv6.Length), len(decoder.ipv6.Contents), minIPv6Header
+		// gopacket removes Hop-by-Hop from Payload but keeps Contents at 40 bytes.
+		if decoder.ipv6.HopByHop != nil {
+			header += decoder.ipv6.HopByHop.ActualLength
+		}
+	default:
+		return 0, false
+	}
+	if header < minimum || total < header || total > available {
+		return 0, false
+	}
+	return total - header, true
+}
+
 func (conns *TCPConns) handleCapturedPacket(decoder *pktDecoder, layerLi []gopacket.LayerType,
 	stringCache *packetStringCache, buf []byte, ci gopacket.CaptureInfo,
 ) {
 	if conns == nil || decoder == nil {
+		return
+	}
+	if ci.Length < len(buf) {
+		exporter.IncBPFEventDrop("l4log", "packet", "invalid_length")
 		return
 	}
 	if stringCache == nil {
@@ -1209,6 +1215,11 @@ func (conns *TCPConns) handleCapturedPacket(decoder *pktDecoder, layerLi []gopac
 	}
 
 	ipLayerType := layerLi[1]
+	ipPayloadSize, valid := decodedIPPayloadSize(decoder, ipLayerType, ci.Length-len(decoder.eth.Contents))
+	if !valid {
+		exporter.IncBPFEventDrop("l4log", "packet", "invalid_length")
+		return
+	}
 	var vxlanPkt bool
 	var vniID uint32
 
@@ -1219,6 +1230,11 @@ func (conns *TCPConns) handleCapturedPacket(decoder *pktDecoder, layerLi []gopac
 			return
 		}
 
+		udpLength, udpHeader := int(decoder.udp.Length), len(decoder.udp.Contents)
+		if udpLength < udpHeader || udpLength > ipPayloadSize {
+			exporter.IncBPFEventDrop("l4log", "packet", "invalid_length")
+			return
+		}
 		layerLi = layerLi[:0]
 		_ = decoder.vxlanDecode.DecodeLayers(decoder.udp.Payload, &layerLi)
 		if len(layerLi) < 4 || layerLi[0] != layers.LayerTypeVXLAN ||
@@ -1230,10 +1246,20 @@ func (conns *TCPConns) handleCapturedPacket(decoder *pktDecoder, layerLi []gopac
 		vxlanPkt = true
 		vniID = decoder.vxlan.VNI
 		ipLayerType = layerLi[2]
+		available := udpLength - udpHeader - len(decoder.vxlan.Contents) - len(decoder.eth.Contents)
+		ipPayloadSize, valid = decodedIPPayloadSize(decoder, ipLayerType, available)
+		if !valid {
+			exporter.IncBPFEventDrop("l4log", "packet", "invalid_length")
+			return
+		}
 	default:
 		return
 	}
 
+	if ipPayloadSize < len(decoder.tcp.Contents) {
+		exporter.IncBPFEventDrop("l4log", "packet", "invalid_length")
+		return
+	}
 	k := PMeta{
 		VNIID:   vniID,
 		VXLAN:   vxlanPkt,
@@ -1242,13 +1268,14 @@ func (conns *TCPConns) handleCapturedPacket(decoder *pktDecoder, layerLi []gopac
 	}
 
 	ln := PktTCPHdr{
-		SrcMAC: stringCache.macString(decoder.eth.SrcMAC),
-		DstMAC: stringCache.macString(decoder.eth.DstMAC),
-		AckSeq: decoder.tcp.Ack,
-		Seq:    decoder.tcp.Seq,
-		Win:    uint32(decoder.tcp.Window),
-		TS:     ci.Timestamp.UnixNano(),
-		TXRX:   txrxStr,
+		SrcMAC:         stringCache.macString(decoder.eth.SrcMAC),
+		DstMAC:         stringCache.macString(decoder.eth.DstMAC),
+		AckSeq:         decoder.tcp.Ack,
+		Seq:            decoder.tcp.Seq,
+		Win:            uint32(decoder.tcp.Window),
+		TS:             ci.Timestamp.UnixNano(),
+		TXRX:           txrxStr,
+		TCPPayloadSize: ipPayloadSize - len(decoder.tcp.Contents),
 	}
 
 	if len(decoder.tcp.Contents) >= 14 {
@@ -1268,19 +1295,10 @@ func (conns *TCPConns) handleCapturedPacket(decoder *pktDecoder, layerLi []gopac
 	if ipLayerType == layers.LayerTypeIPv4 {
 		k.SrcIP = stringCache.ipString(decoder.ipv4.SrcIP)
 		k.DstIP = stringCache.ipString(decoder.ipv4.DstIP)
-
-		if ci.Length > 64 {
-			ln.TCPPayloadSize = int(decoder.ipv4.Length) -
-				len(decoder.ipv4.BaseLayer.Contents) -
-				len(decoder.tcp.BaseLayer.Contents)
-		}
 	} else {
 		isipv6 = true
 		k.SrcIP = stringCache.ipString(decoder.ipv6.SrcIP)
 		k.DstIP = stringCache.ipString(decoder.ipv6.DstIP)
-
-		ln.TCPPayloadSize = int(decoder.ipv6.Length) -
-			len(decoder.tcp.BaseLayer.Contents)
 	}
 
 	conns.update(txRx, &k, &ln, int64(ci.Length),
@@ -1312,31 +1330,6 @@ func (conns *TCPConns) logPacketDirectionUnknown() {
 	log.Warnf("iface %s, name %s, packet direction unknown", conns.nsUID, conns.ifaceNameMAC)
 }
 
-func logPacketReadError(name, mac, netns string, err error, lastLog *int64, suppressed *uint64) {
-	if err == nil {
-		return
-	}
-
-	now := time.Now().UnixNano()
-	last := atomic.LoadInt64(lastLog)
-	if last != 0 && now-last < int64(time.Minute) {
-		atomic.AddUint64(suppressed, 1)
-		return
-	}
-	if !atomic.CompareAndSwapInt64(lastLog, last, now) {
-		atomic.AddUint64(suppressed, 1)
-		return
-	}
-
-	n := atomic.SwapUint64(suppressed, 0)
-	if n > 0 {
-		log.Errorf("read packet failed name=%s mac=%s ns=%s err=%v (suppressed %d similar errors)",
-			name, mac, netns, err, n)
-		return
-	}
-	log.Errorf("read packet failed name=%s mac=%s ns=%s err=%v", name, mac, netns, err)
-}
-
 // The gather worker owns aggregation; every exit submits its final window.
 func (conns *TCPConns) flushAggregates() {
 	if enabledNetMetric {
@@ -1362,7 +1355,7 @@ func (conns *TCPConns) flushAggregates() {
 	conns.aggHTTP.Clean()
 }
 
-func (conns *TCPConns) Gather(ctx context.Context, nicIPList []string) {
+func (conns *TCPConns) Gather(ctx context.Context, nicIPList []string, interval time.Duration) {
 	stateMetrics := exporter.NewStateMetrics()
 	defer stateMetrics.Close()
 	defer func() {
@@ -1370,11 +1363,11 @@ func (conns *TCPConns) Gather(ctx context.Context, nicIPList []string) {
 		conns._ForceGather(nicIPList)
 		conns.flushAggregates()
 	}()
-	aggTicker := time.NewTicker(time.Second * 60)
+	if interval <= 0 {
+		interval = time.Minute
+	}
+	aggTicker := time.NewTicker(interval)
 	defer aggTicker.Stop()
-
-	aggHTTPTicker := time.NewTicker(time.Second * 60)
-	defer aggHTTPTicker.Stop()
 
 	ticker := time.NewTicker(time.Second * 8)
 	defer ticker.Stop()
@@ -1386,6 +1379,8 @@ func (conns *TCPConns) Gather(ctx context.Context, nicIPList []string) {
 				conns.ifaceNameMAC[0], conns.ifaceNameMAC[1], conns.nsUID)
 
 			return
+		case <-conns.gatherReady:
+			conns._Gather(nicIPList)
 		case <-ticker.C:
 			conns.conns.Lock()
 			stateMetrics.Cache("l4log", "conn_pool", conns.conns.pool.entries())
@@ -1397,13 +1392,19 @@ func (conns *TCPConns) Gather(ctx context.Context, nicIPList []string) {
 			stateMetrics.Aggregate("l4log_httpflow", conns.aggHTTP.Len())
 
 		case <-aggTicker.C:
+			conns.gatherMu.Lock()
+			conns.gatherPools(nicIPList, false, true)
 			// netflow data (cat: Network)
+			feed := conns.feed
+			if feed == nil {
+				feed = exporter.FeedPoint
+			}
 			if enabledNetMetric {
 				stateMetrics.Aggregate("l4log_netflow", conns.agg.Len())
 				flushStart := time.Now()
 				pts := conns.agg.ToPoint(conns.runtimeTags(), k8sNetInfo)
 				if len(pts) > 0 {
-					if err := exporter.FeedPoint("bpf-netlog/netflow",
+					if err := feed("bpf-netlog/netflow",
 						point.Network, pts); err != nil {
 						log.Errorf("feed point(toatl %d) failed: %v", len(pts), err)
 						exporter.ObserveAggFlush("l4log_netflow", len(pts), time.Since(flushStart), "error")
@@ -1416,16 +1417,16 @@ func (conns *TCPConns) Gather(ctx context.Context, nicIPList []string) {
 			}
 
 			conns.agg.Clean()
+			conns.gatherMu.Unlock()
 			stateMetrics.Aggregate("l4log_netflow", 0)
 
-		case <-aggHTTPTicker.C:
 			// httpflow
 			if enabledNetMetric {
 				stateMetrics.Aggregate("l4log_httpflow", conns.aggHTTP.Len())
 				flushStart := time.Now()
 				pts := conns.aggHTTP.ToPoint(conns.runtimeTags(), k8sNetInfo)
 				if len(pts) > 0 {
-					if err := exporter.FeedPoint("bpf-netlog/httpflow",
+					if err := feed("bpf-netlog/httpflow",
 						point.Network, pts); err != nil {
 						log.Errorf("feed point(toatl %d) failed: %v", len(pts), err)
 						exporter.ObserveAggFlush("l4log_httpflow", len(pts), time.Since(flushStart), "error")

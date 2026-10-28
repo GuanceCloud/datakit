@@ -149,8 +149,11 @@ func TestFrameBatchTailOwnershipAndSequence(t *testing.T) {
 	dec := &redisDecPipe{}
 	first := []byte("*2\r\n$3\r\nGET\r\n$1\r\na\r\n")
 	second := []byte("*2\r\n$3\r\nGET\r\n$1\r\nb\r\n")
-	batch := append(append([]byte{}, first...), second[:5]...)
-	dec.Decode(comm.NICDEgress, &comm.NetwrkData{Payload: batch, FnCallSize: len(batch), TCPSeq: 100, TS: 1, TSTail: 2}, 1, nil)
+	// Seed an owned partial header. Its later compacted tail must still account
+	// for the entire allocation, including the consumed prefix.
+	dec.Decode(comm.NICDEgress, &comm.NetwrkData{Payload: first[:3], FnCallSize: 3, TCPSeq: 100, TS: 1, TSTail: 1}, 1, nil)
+	batch := append(append([]byte{}, first[3:]...), second[:5]...)
+	dec.Decode(comm.NICDEgress, &comm.NetwrkData{Payload: batch, FnCallSize: len(batch), TCPSeq: 103, TS: 1, TSTail: 2}, 1, nil)
 	clear(batch)
 	if string(dec.streams[0].buf) != string(second[:5]) {
 		t.Fatal("incomplete frame aliases returned event")

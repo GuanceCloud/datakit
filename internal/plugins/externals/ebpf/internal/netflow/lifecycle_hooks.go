@@ -58,6 +58,10 @@ func validSocketTraceFormat(data []byte, state bool, pointerSize int) bool {
 		expected["oldstate"] = [2]int{8 + pointerSize, 4}
 		expected["newstate"] = [2]int{12 + pointerSize, 4}
 	}
+	return validTraceFields(data, expected)
+}
+
+func validTraceFields(data []byte, expected map[string][2]int) bool {
 	for _, line := range strings.Split(string(data), "\n") {
 		for name, layout := range expected {
 			if !strings.Contains(line, name+";") {
@@ -100,4 +104,20 @@ func traceProtocolOffset(data []byte) int {
 		return offset
 	}
 	return 0
+}
+
+// Select one retransmit notification source. The kernel counter is sampled on
+// I/O and destruction as well, so an absent tracepoint cannot corrupt totals.
+func retransmitDisabledPrograms(readFormat func(string, string) []byte) []string {
+	if validRetransmitTraceFormat(readFormat("tcp", "tcp_retransmit_skb"), strconv.IntSize/8) {
+		return []string{"kprobe____tcp_retransmit_skb"}
+	}
+	return []string{"tracepoint__tcp_retransmit_skb"}
+}
+
+func validRetransmitTraceFormat(data []byte, pointerSize int) bool {
+	return validTraceFields(data, map[string][2]int{
+		"skbaddr": {8, pointerSize},
+		"skaddr":  {8 + pointerSize, pointerSize},
+	})
 }

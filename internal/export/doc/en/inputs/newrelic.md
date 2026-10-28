@@ -3,7 +3,7 @@ title     : 'New Relic'
 summary   : 'Receive data from New Relic Agent'
 tagsGroup: 'Observability Tools'
 tags:
-  - 'MONITORING PLATFORM'
+  - 'Monitoring Tools'
   - 'TRACING'
 __int_icon      : ''
 dashboard :

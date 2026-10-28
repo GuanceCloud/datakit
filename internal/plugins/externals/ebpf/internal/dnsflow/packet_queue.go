@@ -9,7 +9,13 @@ import (
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
 )
 
-const dnsPacketQueueByteLimit = 16 << 20
+const (
+	dnsPacketQueueByteLimit = 16 << 20
+	// Every non-nil message is charged at least its struct size. Let the byte
+	// budget govern burst admission instead of rejecting a small batch while
+	// almost all of that budget is free. Slots only retain pointers.
+	dnsPacketQueueSlots = dnsPacketQueueByteLimit / int(unsafe.Sizeof(DNSPacketInfo{}))
+)
 
 // Count retained metadata and capacity, including the item being processed.
 // Shared strings are conservatively charged per reference. Decoding and the

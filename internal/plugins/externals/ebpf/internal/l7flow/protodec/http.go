@@ -23,66 +23,6 @@ var (
 
 var log = logger.SLogger("decoder")
 
-const (
-	HTTPMethodUnknown = 0x00 + iota
-	HTTPMethodGET
-	HTTPMethodPOST
-	HTTPMethodPUT
-	HTTPMethodDELETE
-	HTTPMethodHEAD
-	HTTPMethodOPTIONS
-	HTTPMethodPATCH
-
-	HTTPMethodCONNECT
-	HTTPMethodTRACE
-)
-
-func HTTPMethodInt(method int) string {
-	switch method {
-	case HTTPMethodGET:
-		return "GET"
-	case HTTPMethodPOST:
-		return "POST"
-	case HTTPMethodPUT:
-		return "PUT"
-	case HTTPMethodDELETE:
-		return "DELETE"
-	case HTTPMethodHEAD:
-		return "HEAD"
-	case HTTPMethodOPTIONS:
-		return "OPTIONS"
-	case HTTPMethodPATCH:
-		return "PATCH"
-	case HTTPMethodCONNECT:
-		return "CONNECT"
-	case HTTPMethodTRACE:
-		return "TRACE"
-	default:
-		return ""
-	}
-}
-
-// func HTTPMethodString(method string) int {
-// 	switch method {
-// 	case "GET":
-// 		return HTTPMethodGET
-// 	case "POST":
-// 		return HTTPMethodPOST
-// 	case "PUT":
-// 		return HTTPMethodPUT
-// 	case "DELETE":
-// 		return HTTPMethodDELETE
-// 	case "HEAD":
-// 		return HTTPMethodHEAD
-// 	case "OPTIONS":
-// 		return HTTPMethodOPTIONS
-// 	case "PATCH":
-// 		return HTTPMethodPATCH
-// 	default:
-// 		return HTTPMethodUnknown
-// 	}
-// }
-
 func FindHTTPURI(payload []byte) string {
 	idx := bytes.Index(payload, []byte(" "))
 
@@ -150,11 +90,12 @@ type httpInfo struct {
 	reqBytes  int64
 	respBytes int64
 
-	ktime    [4]uint64
-	ts       int64
-	dur      [2]uint64
-	reqDone  bool
-	respDone bool
+	ktime      [4]uint64
+	ts         int64
+	dur        [2]uint64
+	reqDone    bool
+	respDone   bool
+	incomplete bool
 }
 
 type httpDecPipe struct {

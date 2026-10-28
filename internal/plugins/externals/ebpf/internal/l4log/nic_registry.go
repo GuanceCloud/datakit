@@ -61,9 +61,6 @@ const (
 	containerBootstrapBudgetPerRound   = 8
 	containerBootstrapDeferLogInterval = time.Minute
 	namespaceDiscoveryGracePeriod      = time.Minute
-	fallbackFuseCooldown               = 10 * time.Minute
-	fallbackFuseDropThreshold          = 1024
-	fallbackFuseFreezeThreshold        = 32
 )
 
 func (nsInf *netnsInformation) Close() {
@@ -163,56 +160,12 @@ func (m *netlogMonitor) activeFallbackCaptureCount() int {
 	}
 
 	total := 0
-	for nsUID := range m.netnsInfo {
-		total += m.namespaceFallbackCaptureCount(nsUID)
+	for nsUID, nsInf := range m.netnsInfo {
+		if nsInf != nil && !nsInf.hostNS {
+			total += m.namespaceFallbackCaptureCount(nsUID)
+		}
 	}
 	return total
-}
-
-func (m *netlogMonitor) fallbackFuseActive(now time.Time) bool {
-	if m == nil {
-		return false
-	}
-	return now.Before(m.fallbackFuseUntil)
-}
-
-func (m *netlogMonitor) collectFallbackProtectionSnapshot() fallbackProtectionSnapshot {
-	if m == nil {
-		return fallbackProtectionSnapshot{}
-	}
-
-	var snapshot fallbackProtectionSnapshot
-	for nsUID, nsInf := range m.netnsInfo {
-		if !nsInf.hostNS && nsInf.bootstrapPending {
-			snapshot.pending++
-		}
-		m.collectNamespaceFallbackProtection(nsUID, &snapshot)
-	}
-
-	return snapshot
-}
-
-func (m *netlogMonitor) tripFallbackFuse(now time.Time, reason string) {
-	if m == nil {
-		return
-	}
-
-	m.fallbackFuseUntil = now.Add(fallbackFuseCooldown)
-	stopped := 0
-	for nsUID, nsInf := range m.netnsInfo {
-		if nsInf == nil || nsInf.hostNS {
-			continue
-		}
-		nsInf.bootstrapPending = true
-		stopped += m.stopNamespaceFallbackCaptures(nsUID)
-	}
-
-	if reason != m.lastFallbackFuseReason || time.Since(m.lastFallbackFuseLoggedAt) >= time.Minute {
-		log.Warnf("trip fallback packet capture fuse reason=%s cooldown=%s stopped=%d",
-			reason, fallbackFuseCooldown, stopped)
-		m.lastFallbackFuseReason = reason
-		m.lastFallbackFuseLoggedAt = now
-	}
 }
 
 func (m *netlogMonitor) CmpAndCleanNetNsNIC(netnsInfo map[string]*netnsSnapshot) {

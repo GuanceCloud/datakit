@@ -10,15 +10,16 @@ import (
 	"net"
 	"time"
 
-	"github.com/GuanceCloud/cliutils/point"
 	logs "github.com/GuanceCloud/tracing-protos/opentelemetry-gen-go/collector/logs/v1"
 	metrics "github.com/GuanceCloud/tracing-protos/opentelemetry-gen-go/collector/metrics/v1"
 	trace "github.com/GuanceCloud/tracing-protos/opentelemetry-gen-go/collector/trace/v1"
 	dkio "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io"
 	itrace "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/trace"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	_ "google.golang.org/grpc/encoding/gzip"
 	"google.golang.org/grpc/peer"
+	"google.golang.org/grpc/status"
 )
 
 type gRPC struct {
@@ -124,17 +125,13 @@ func (l *LogsServiceServer) Export(ctx context.Context, logsReq *logs.ExportLogs
 	remoteIP := getRemoteIP(ctx)
 	log.Debugf("get gRPC logging from %s", remoteIP)
 
-	pts := l.input.parseLogRequest(logsReq.GetResourceLogs(), remoteIP)
-	if len(pts) != 0 {
-		if err := l.input.feeder.Feed(point.Logging, pts,
-			dkio.WithSource(inputName),
-			dkio.WithCollectCost(time.Since(start)),
-		); err != nil {
-			log.Error(err.Error())
-		}
+	rejected, message, feedErr := l.input.feedLogBatch(logsReq.GetResourceLogs(), remoteIP, start)
+	if feedErr != nil {
+		return nil, status.Error(codes.Unavailable, "temporarily unable to accept SecurityContext logs")
 	}
 	out = &logs.ExportLogsServiceResponse{PartialSuccess: &logs.ExportLogsPartialSuccess{
-		RejectedLogRecords: 0,
+		RejectedLogRecords: rejected,
+		ErrorMessage:       message,
 	}}
 	return out, nil
 }

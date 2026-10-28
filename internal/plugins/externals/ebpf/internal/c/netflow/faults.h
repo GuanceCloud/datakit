@@ -56,9 +56,11 @@ static __always_inline int connect_exit(struct pt_regs *ctx)
     struct flow_key key = {};
     struct flow_snapshot *flow = existing_tcp((struct sock *)call.sk, &key);
     failure.birth = flow ? key.birth : 0;
-    // A timestamp key retains simultaneous failures and retries by the same PID.
-    if (bpf_map_update_elem(&bpfmap_connect_failures, &failure.start, &failure, BPF_NOEXIST) < 0)
-        record_failure(FAIL_DIAGNOSTIC);
+    struct socket_error_key event_key = {.at = failure.end, .task = tid};
+    long error_code =
+        bpf_map_update_elem(&bpfmap_connect_failures, &event_key, &failure, BPF_NOEXIST);
+    if (error_code < 0)
+        diagnostic_failure(DIAG_CONNECT_FAILURES, error_code);
     if (flow)
     {
         flow_begin(flow);
@@ -107,13 +109,13 @@ static __always_inline void observe_listener(struct sock *sk)
     if (!stats)
     {
         struct listener_stats initial = {};
-        bpf_map_update_elem(&bpfmap_listener_stats, &conn, &initial, BPF_NOEXIST);
+        long error = bpf_map_update_elem(&bpfmap_listener_stats, &conn, &initial, BPF_NOEXIST);
         stats = bpf_map_lookup_elem(&bpfmap_listener_stats, &conn);
-    }
-    if (!stats)
-    {
-        record_failure(FAIL_DIAGNOSTIC);
-        return;
+        if (!stats)
+        {
+            diagnostic_failure(DIAG_LISTENERS, error);
+            return;
+        }
     }
     __sync_fetch_and_add(&stats->writers, 1);
     __sync_fetch_and_add(&stats->version, 1);

@@ -6,6 +6,8 @@
 package mysql
 
 import (
+	"fmt"
+	"regexp"
 	"testing"
 	"time"
 
@@ -83,6 +85,56 @@ func TestGetDatabaseTablesFiltersBeforePopulatingMetadata(t *testing.T) {
 	tables, err := ipt.getDatabaseTables("app_db")
 	require.NoError(t, err)
 	require.Empty(t, tables)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestGetDatabaseTablesWithNullCreateTime(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close() //nolint:errcheck
+
+	ipt := defaultInput()
+	ipt.db = db
+	ipt.timeoutDuration = time.Second
+	ipt.Interval.Duration = time.Minute
+	require.NoError(t, ipt.Object.CollectSchemas.initFilters())
+
+	const createTime = "2026-10-26 10:00:00"
+	tableRows := sqlmock.NewRows([]string{"name", "engine", "row_format", "create_time"}).
+		AddRow("before_null", "InnoDB", "Dynamic", createTime).
+		AddRow("null_time", "InnoDB", "Dynamic", nil).
+		AddRow("after_null", "InnoDB", "Dynamic", createTime)
+	mock.ExpectQuery(regexp.QuoteMeta(fmt.Sprintf(sqlGetDatabaseTables, "app_db"))).WillReturnRows(tableRows)
+
+	const tableNames = `"before_null","null_time","after_null"`
+	columnRows := sqlmock.NewRows([]string{
+		"table_name", "name", "column_type", "column_default", "nullable", "ordinal_position", "column_key", "extra",
+	}).AddRow("after_null", "id", "bigint", nil, "NO", 1, "PRI", "")
+	mock.ExpectQuery(regexp.QuoteMeta(fmt.Sprintf(sqlGetTableColumns, "app_db", tableNames))).WillReturnRows(columnRows)
+	mock.ExpectQuery(regexp.QuoteMeta(fmt.Sprintf(sqlGetTablePartitions, "app_db", tableNames))).WillReturnRows(
+		sqlmock.NewRows([]string{"table_name"}),
+	)
+	mock.ExpectQuery(regexp.QuoteMeta(fmt.Sprintf(sqlGetTableForeignKeys, "app_db", tableNames))).WillReturnRows(
+		sqlmock.NewRows([]string{"table_name"}),
+	)
+	mock.ExpectQuery(regexp.QuoteMeta(sqlIndexesExpressionColumnCheck)).WillReturnRows(
+		sqlmock.NewRows([]string{"count"}).AddRow(1),
+	)
+	mock.ExpectQuery(regexp.QuoteMeta(fmt.Sprintf(sqlGetIndexes8, "app_db", tableNames))).WillReturnRows(
+		sqlmock.NewRows([]string{"table_name"}),
+	)
+
+	tables, err := ipt.getDatabaseTables("app_db")
+	require.NoError(t, err)
+	require.Len(t, tables, 3)
+	for i, name := range []string{"before_null", "null_time", "after_null"} {
+		require.Equal(t, name, tables[i].Name)
+	}
+	require.Equal(t, createTime, tables[0].CreateTime)
+	require.Empty(t, tables[1].CreateTime)
+	require.Equal(t, createTime, tables[2].CreateTime)
+	require.Len(t, tables[2].Columns, 1)
+	require.Equal(t, "id", tables[2].Columns[0].Name)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

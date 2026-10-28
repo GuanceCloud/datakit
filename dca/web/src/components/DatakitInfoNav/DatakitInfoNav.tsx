@@ -12,12 +12,6 @@ export function DatakitInfoNav({ datakit }: { datakit: IDatakit }) {
     const defaultTabItems = useMemo(() => {
         return [
             {
-                label: t("label.index"),
-                key: "0",
-                path: "",
-                types: ["host", "container"]
-            },
-            {
                 label: t("label.run_info"),
                 key: "1",
                 path: "/runinfo",
@@ -81,7 +75,7 @@ export function DatakitInfoNav({ datakit }: { datakit: IDatakit }) {
 
     const changeKey = (key: string) => {
         if (navMap[key]) {
-            navigate(navMap[key])
+            navigate(navMap[key], { state: { datakit } })
         } else {
             navigate("/dashboard")
         }

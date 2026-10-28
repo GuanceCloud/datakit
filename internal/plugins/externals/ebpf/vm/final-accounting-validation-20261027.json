@@ -1,0 +1,540 @@
+{
+  "date": "2026-10-27",
+  "branch": "3293-fix-ebpf-memory",
+  "base_commit": "b84ea71e2dcb08e86c837a062d4b39253490774e",
+  "state": "local uncommitted candidate; not pushed or deployed",
+  "native_source": {
+    "changed_production_sha256": {
+      "internal/httpapi/api_write.go": "3308e683706cbceec20bff12a1c0ee8e1028b6c46ba7c6cb96f1a442f5c64fed",
+      "internal/httpapi/err.go": "ac0362db8ef94a0f8accdd358b07eeb8746d16d3ea34844b42af20a36842d1c3",
+      "internal/plugins/externals/ebpf/internal/c/common/bpf_helpers.h": "59df0a0448b7ff13a0ed6f10459d575d28141980484345c4df175088404761de",
+      "internal/plugins/externals/ebpf/internal/c/netflow/bpfmap.h": "fc0e449e4613317e6c8aa3f4b7afa92c4e5f9aaec15e483a746a14344555ca39",
+      "internal/plugins/externals/ebpf/internal/cmd/run/run.go": "86ad55b970679119a954398b4894646fe54ff092d84c8b33b1ffb6050a7388ae",
+      "internal/plugins/externals/ebpf/internal/dnsflow/dnsrecord.go": "1a1a2fe8e9342452835d7249c0b10ffbbd88f5452c97139bcb98569f0401166e",
+      "internal/plugins/externals/ebpf/internal/exporter/summarylog.go": "d79209514e10efe8c60c978062ca891754b611f4029e8c7b9bef9b87bf0cd679",
+      "internal/plugins/externals/ebpf/internal/l7flow/event_recovery.go": "1b321c8b8c562b2d823940be0642d3050523d16cd785938a254a3a24fedafd34",
+      "internal/plugins/externals/ebpf/internal/l7flow/l7flow.go": "f6a960fa3f69a5b1d410f2f74a869e762c7afc4074f63dbfffc4ba674303ea4d",
+      "internal/plugins/externals/ebpf/internal/l7flow/protodec/agg.go": "a1d4861b9c4ef28290303d14f4c19f5d94b915d6ea1260ea7f1961711bd0112e",
+      "internal/plugins/externals/ebpf/internal/l7flow/queue.go": "644801e8b7b7272181a1df2fabd5aafab75a92377c5d8a3ac0ec83aff1883ad3",
+      "internal/plugins/externals/ebpf/internal/netflow/agg.go": "5e7121f22fd73857ac6db0f90ec8f69e8ad6e827f53260e1d34587b80ac6996e",
+      "internal/plugins/externals/ebpf/internal/netflow/conn_stats.go": "8a39a58d026e390148b975817e6d477a567c6debfd1d19e0fb5e037ab28c274f",
+      "internal/plugins/externals/ebpf/internal/netflow/flow_collector.go": "313d69220534a45fb53e44a39bd6a18d6d7c9965188a2ef69e993796e86b4e53",
+      "internal/plugins/externals/ebpf/internal/netflow/flow_core.go": "fb2449c6b28ecf3ed1295b6aafbe05a50711e3dd34f215a1e3fad3e98a86ee82",
+      "internal/plugins/externals/ebpf/internal/netflow/network_evidence.go": "ca2d3b1562371c10e24ea8cf0c176c529c20b9af14921646defadb51c61b8515",
+      "internal/plugins/externals/ebpf/internal/netflow/utils.go": "d13cdaafe7dd24d4fd3f721786dfca7c4710f858c882bd5b8db16caf4be4b7ef",
+      "internal/plugins/externals/ebpf/internal/networkdiag/log_policy.go": "5dcfa6e1be6d5733e8de4be224676c00b01342b6570478237019f8991d1fc3bf",
+      "internal/plugins/externals/ebpf/internal/networkdiag/monitor.go": "0de6a2309451ccec0f0bfb232df36d42864610ea686bc86ee488bcb18f345ff0",
+      "internal/plugins/externals/ebpf/internal/networkdiag/output.go": "ae4d381d250c7cf0b0a5349ee989eede9baba9c9097eee535f1d6993caddf18c",
+      "internal/plugins/externals/ebpf/internal/offset/offset_linux.go": "3dde1a7a00d81d9111dd255ba33762874d6d7e606f40e254f853ed956f7afcd3",
+      "internal/plugins/externals/ebpf/internal/offset/resolver.go": "a03ff3a817367355ec77c6461a51815451f5a961c474068ca7c9d5e5de6ff766",
+      "internal/plugins/inputs/ebpf/input.go": "2f580728d3c867ef477cbed9b66e594eedeb65d4d78e2bef696e6b52072da15e",
+      "internal/plugins/inputs/ebpf/network_measurement.go": "53100d54af42fbd92a0dd927a4cdba3e6039e2331077078ea311eae44ed458f7"
+    },
+    "resolver_policy": "Native no-BTF runs preceded the current-sysfs-BTF fast path. Their resolver.go is the base commit version; other production files match these hashes. Both guests hide /sys/kernel/btf and use confirmed private-socket offsets. The final BTF path is validated separately on native arm64."
+  },
+  "repairs": {
+    "nat": "Native ESTABLISHED marker overlapped NAT publication bits (0x80000000); moved to independent userspace bit 0x4000. Socket proof and true conflict rejection are preserved.",
+    "l7": "Parser wait now includes the existing 2 s transport-recovery deadline plus 100 ms polling and 250 ms consumer tick. Deterministic old-deadline regression fails before and passes after; no new recovery maps or capacity."
+  },
+  "runs": [
+    {
+      "arch": "amd64",
+      "kernel": "6.1.0-53-amd64",
+      "command": [
+        "python3",
+        "/home/vico/worktrees/dk-ebpf-l7-recovery/internal/plugins/externals/ebpf/vm/i386-smoke.py",
+        "--arch",
+        "amd64",
+        "--kernel",
+        "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/amd64-61/vmlinuz",
+        "--busybox",
+        "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/386-61/base-root/bin/busybox",
+        "--binary",
+        "/home/vico/labs/dk-ebpf-final-accounting-20261027/datakit-ebpf-final",
+        "--rootfs",
+        "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/amd64-61/base-root",
+        "--setup",
+        "/home/vico/labs/dk-ebpf-final-accounting-20261027/setup",
+        "--nat",
+        "--nat-followup",
+        "--nat-identity",
+        "--soak-nat",
+        "--soak-http",
+        "--soak-seconds",
+        "600",
+        "--soak-concurrency",
+        "64",
+        "--duration",
+        "760",
+        "--connections",
+        "100",
+        "--l7",
+        "--l7-delay",
+        "50",
+        "--require-diagnostic-offsets",
+        "--cpus",
+        "4",
+        "--memory",
+        "1536",
+        "--resource-sampling",
+        "15",
+        "--cpu-hotplug",
+        "--output",
+        "/home/vico/labs/dk-ebpf-final-accounting-20261027/native-amd64-final"
+      ],
+      "exit": 0,
+      "binary_sha256": "ca82206ce30a081beca36c720d1a0b1629e46a327df8ab538266c5ece509467c",
+      "validator_sha256": "e96ee9646057740f866c5662df58f12cefc4184dc5cd1f389173223829a66ee7",
+      "artifacts": {
+        "/home/vico/labs/dk-ebpf-final-accounting-20261027/native-amd64-final/result.json": "09271c7b9994678b420082b90d35c060e840784e7f9b7a163049afe9d99c9fb5",
+        "/home/vico/labs/dk-ebpf-final-accounting-20261027/native-amd64-final/serial.log": "d8102f74a9d25d85fc7b65f2ae8974b27561c042627f8f79de83118e1cc4dd09",
+        "/home/vico/labs/dk-ebpf-final-accounting-20261027/native-amd64-final/artifacts.log": "d195344ffb81b0aa342328a2a58ab2b1bec7d404faffa128eec5b44ee45b941a"
+      },
+      "bpf": {
+        "objects": 16,
+        "programs": 295
+      },
+      "soak": {
+        "seconds": 600,
+        "concurrency": 64,
+        "connections": 36373,
+        "bytes_per_direction": 232633088,
+        "dnat": true
+      },
+      "http": {
+        "requests": 1817446,
+        "sides": 3634892,
+        "bytes_each_direction": 232633088,
+        "client_nat_checked": true
+      },
+      "zero_copy_contract": {
+        "fixed_body_sides": 6,
+        "observed_header_sides": 2,
+        "unobserved_header_exports": 0,
+        "tcp_bytes_checked": true,
+        "gap_counters_checked": true,
+        "go_http_requests_per_family": 100,
+        "rounds": 1
+      },
+      "lifecycle": {
+        "tcp_lifecycle_source": "native perf: sock:inet_sock_set_state, tcp:tcp_destroy_sock",
+        "tcp_lifecycle_lost": 0,
+        "tcp_lifecycle_read_errors": 0
+      },
+      "map_and_notification_failures": {
+        "diagnostic_admission": 0,
+        "flow_admission": 0,
+        "io_correlation": 0,
+        "notification": 4,
+        "socket_admission": 0,
+        "udp_tuple": 0
+      },
+      "recovery": {
+        "buffered": 4342,
+        "delivered": 4342,
+        "no_entry": 241
+      },
+      "wire_source_gap_or_quarantine": false,
+      "process_resources": {
+        "rss_peak_mib": 191.140625,
+        "cpu_average_cores_over_all_samples": 0.16714113581293116,
+        "cpu_peak_interval_cores": 0.3020698576972833,
+        "cpu_stat_hz": 100,
+        "sample_period_seconds": 15,
+        "scope": "Collector process only; excludes separately measured kernel map allocation, parent DataKit, and BPF CPU charged to applications. Initramfs cannot validate customer physical-disk I/O."
+      }
+    },
+    {
+      "arch": "386",
+      "kernel": "6.1.0-53-686",
+      "command": [
+        "python3",
+        "/home/vico/worktrees/dk-ebpf-l7-recovery/internal/plugins/externals/ebpf/vm/i386-smoke.py",
+        "--arch",
+        "386",
+        "--kernel",
+        "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/386-61/vmlinuz",
+        "--busybox",
+        "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/386-61/base-root/bin/busybox",
+        "--binary",
+        "/home/vico/labs/dk-ebpf-final-accounting-20261027/datakit-ebpf-final-386",
+        "--rootfs",
+        "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/386-61/base-root",
+        "--setup",
+        "/home/vico/labs/dk-ebpf-final-accounting-20261027/setup-386",
+        "--nat",
+        "--nat-followup",
+        "--nat-identity",
+        "--soak-nat",
+        "--soak-http",
+        "--soak-seconds",
+        "60",
+        "--soak-concurrency",
+        "32",
+        "--duration",
+        "220",
+        "--connections",
+        "100",
+        "--l7",
+        "--l7-delay",
+        "50",
+        "--require-diagnostic-offsets",
+        "--cpus",
+        "2",
+        "--memory",
+        "768",
+        "--resource-sampling",
+        "15",
+        "--cpu-hotplug",
+        "--output",
+        "/home/vico/labs/dk-ebpf-final-accounting-20261027/native-386-final"
+      ],
+      "exit": 0,
+      "binary_sha256": "96f669652f24a742d149ae205e2a2b5cc3d0a89e5b66220464514b01e713fceb",
+      "validator_sha256": "e96ee9646057740f866c5662df58f12cefc4184dc5cd1f389173223829a66ee7",
+      "artifacts": {
+        "/home/vico/labs/dk-ebpf-final-accounting-20261027/native-386-final/result.json": "211a721fee87c1d4422a100f061f99d5bfd00f6c3d611c51cdf9614bfac09b9d",
+        "/home/vico/labs/dk-ebpf-final-accounting-20261027/native-386-final/serial.log": "2ea44e635986bc277b2a4724194630dc0127472dba003ec1ee96f8cb08ab9def",
+        "/home/vico/labs/dk-ebpf-final-accounting-20261027/native-386-final/artifacts.log": "2b36034f5d5bd05398b23f99587e8ad67aa33ce1224dd396f00c48e941e9a72b"
+      },
+      "bpf": {
+        "objects": 16,
+        "programs": 295
+      },
+      "soak": {
+        "seconds": 60,
+        "concurrency": 32,
+        "connections": 1785,
+        "bytes_per_direction": 11273600,
+        "dnat": true
+      },
+      "http": {
+        "requests": 88075,
+        "sides": 176150,
+        "bytes_each_direction": 11273600,
+        "client_nat_checked": true
+      },
+      "zero_copy_contract": {
+        "fixed_body_sides": 6,
+        "observed_header_sides": 2,
+        "unobserved_header_exports": 0,
+        "tcp_bytes_checked": true,
+        "gap_counters_checked": true,
+        "go_http_requests_per_family": 100,
+        "rounds": 1
+      },
+      "lifecycle": {
+        "tcp_lifecycle_source": "native perf: sock:inet_sock_set_state, tcp:tcp_destroy_sock",
+        "tcp_lifecycle_lost": 0,
+        "tcp_lifecycle_read_errors": 0
+      },
+      "map_and_notification_failures": {
+        "diagnostic_admission": 0,
+        "flow_admission": 0,
+        "io_correlation": 0,
+        "notification": 94,
+        "socket_admission": 0,
+        "udp_tuple": 0
+      },
+      "recovery": {
+        "buffered": 2506,
+        "delivered": 2506,
+        "no_entry": 136
+      },
+      "wire_source_gap_or_quarantine": false,
+      "process_resources": {
+        "rss_peak_mib": 110.58203125,
+        "cpu_average_cores_over_all_samples": 0.09457943925233644,
+        "cpu_peak_interval_cores": 0.26601941747572805,
+        "cpu_stat_hz": 100,
+        "sample_period_seconds": 15,
+        "scope": "Collector process only; excludes separately measured kernel map allocation, parent DataKit, and BPF CPU charged to applications. Initramfs cannot validate customer physical-disk I/O."
+      }
+    }
+  ],
+  "retained_failed_controls": {
+    "nat": "/home/vico/labs/dk-ebpf-final-accounting-20261027/nat-flags-before.log",
+    "l7_before_deadline_fix": {
+      "directory": "/home/vico/labs/dk-ebpf-final-accounting-20261027/native-amd64-natfix",
+      "expected_http": 1755763,
+      "client_http": 1755273,
+      "server_http": 1755353,
+      "wire_gap": 118,
+      "quarantined": 48
+    },
+    "negative_validator_controls": "/home/vico/labs/dk-ebpf-final-accounting-20261027/validator-mutation-results.json",
+    "zero_copy_scope": "Normal HTTP/TLS/vector/NAT/count/byte checks remain strict. Metadata-only sendfile/splice ranges cannot reconstruct unseen headers or chunk framing; no all-traffic packet backend was restored. Negative mutations reject fabricated hidden-header exports and lost TCP bytes."
+  },
+  "final_source_checks": {
+    "race": "15 packages passed on final resolver source. First run passed 12 packages; three FIFO/AF_UNIX packages failed only because TMPDIR used Windows D:. Those three passed unchanged with a Linux ext4 temporary directory. Original failed output retained.",
+    "logs": {
+      "/home/vico/labs/dk-ebpf-final-accounting-20261027/final-all-race-btf.log": "414bb5784640c2fda028afdd324a2f0a12423add06ef5aa59b75c4be7b946c06",
+      "/home/vico/labs/dk-ebpf-final-accounting-20261027/final-all-race-btf.json": "bd21aebb412826be3f7b7a6e4704283dfff6eb5e50bfc880e2f22cfd5a335484",
+      "/home/vico/labs/dk-ebpf-final-accounting-20261027/final-linux-tmp-retry.log": "eb01bc37ecc2156bc2f0a7fb05a568901141878e88694b466af80332e3c01e6c",
+      "/home/vico/labs/dk-ebpf-final-accounting-20261027/final-linux-tmp-retry.json": "7266c43dcd43ee4aae182fca042eb36d76bf6261433e90798979e8a1c56b3e6c",
+      "/home/vico/labs/dk-ebpf-final-accounting-20261027/lint-final-btf.log": "a76cc6b2b503dce720d345709b9276f0d463b9a664040d2c5c93082c7f2ec2ae",
+      "/home/vico/labs/dk-ebpf-final-accounting-20261027/lint-final-btf.json": "2fdbacf0cfaaec00119e244135f8a8b59e1a0991c90bc78012a4ee59ada382e1"
+    },
+    "lint": "0 issues; golangci-lint final modified packages",
+    "diff_check": "passed"
+  },
+  "arm64_final_source": {
+    "kernel": "6.8.0-147-generic aarch64",
+    "binary_sha256": "90ffe36575b2db712ab2c01d91765e4dd208046f148ed708179eb795685cc028",
+    "version_comparison": {
+      "tags": {
+        "2.14.3": "728027b65284a64da463a622a63eaba7748fb25a",
+        "2.15.0": "73c14c325eca4298ae4416954b8dc0cde3dcb9a4"
+      },
+      "official_2.14.3_native": "BTF fast path -> ebpf-net tracer started; stopped by harness after35s, exit0",
+      "official_2.14.3_PID_namespace": "same BTF fast path -> tracer started; stopped by harness after35s, exit0",
+      "official_2.15.0_PID_namespace": "TCP offset probe missed event; exit1 after0.55s",
+      "regression": "2.15.0 removed direct-current-BTF success path and always invokes socket confirmation. The ARM ninth-parameter macro bug and host PID/TID filter both predate this release. Mandatory IPv6 cork confirmation is new in2.15.0.",
+      "official_source_contract": [
+        "https://raw.githubusercontent.com/torvalds/linux/v6.18/Documentation/ABI/testing/sysfs-kernel-btf",
+        "https://docs.kernel.org/bpf/libbpf/libbpf_overview.html#bpf-co-re-compile-once-run-everywhere"
+      ],
+      "limits": "Only6.8.0-147 ARM64 verified. No6.18 reproduction; user deployment PID settings unknown. Startup success is not a complete validation of process ownership in PID namespaces."
+    },
+    "version_raw_commands": {
+      "2.14.3_host": {
+        "case": "stable-2.14.3",
+        "command": [
+          "/tmp/dk-ebpf-arm64-startup-20261027/stable-2.14.3/externals/datakit-ebpf",
+          "run",
+          "--enabled",
+          "ebpf-net",
+          "--datakit-apiserver",
+          "127.0.0.1:19529",
+          "--log-level",
+          "debug",
+          "--log",
+          "/tmp/dk-ebpf-arm64-startup-20261027/stable-2.14.3/run-1793113574/collector.log",
+          "--pprof-host",
+          "127.0.0.1",
+          "--pprof-port",
+          "16060"
+        ],
+        "exit": 0,
+        "elapsed": 35.41471029499371
+      },
+      "2.14.3_pidns": {
+        "version": "2.14.3",
+        "command": [
+          "unshare",
+          "--pid",
+          "--fork",
+          "--mount-proc",
+          "/tmp/dk-ebpf-arm64-startup-20261027/stable-2.14.3/externals/datakit-ebpf",
+          "run",
+          "--enabled",
+          "ebpf-net",
+          "--datakit-apiserver",
+          "127.0.0.1:19529",
+          "--pidfile",
+          "/tmp/dk-ebpf-arm64-startup-20261027/namespace-stable-2.14.3/pid",
+          "--log",
+          "/tmp/dk-ebpf-arm64-startup-20261027/namespace-stable-2.14.3/collector.log",
+          "--log-level",
+          "debug",
+          "--pprof-host",
+          "127.0.0.1",
+          "--pprof-port",
+          "16060"
+        ],
+        "sha256": "b600a758f6b3ce53c3e9b4a4c9949b062e4212767d6b349da9b99e3d556c7ed7",
+        "exit": 0,
+        "elapsed": 35.44671332100552,
+        "terminated_by_harness": true,
+        "tracer_started": true,
+        "BTF_fastpath": true
+      },
+      "2.15.0_pidns": {
+        "version": "2.15.0",
+        "command": [
+          "unshare",
+          "--pid",
+          "--fork",
+          "--mount-proc",
+          "/tmp/dk-ebpf-arm64-startup-20261027/stable-2.15.0/externals/datakit-ebpf",
+          "run",
+          "--enabled",
+          "ebpf-net",
+          "--datakit-apiserver",
+          "127.0.0.1:19529",
+          "--pidfile",
+          "/tmp/dk-ebpf-arm64-startup-20261027/namespace-stable-2.15.0/pid",
+          "--log",
+          "/tmp/dk-ebpf-arm64-startup-20261027/namespace-stable-2.15.0/collector.log",
+          "--log-level",
+          "debug",
+          "--pprof-host",
+          "127.0.0.1",
+          "--pprof-port",
+          "16060"
+        ],
+        "sha256": "17f29b4221fc5065e226dfeabb13031c6a85b7ac17dc432f80de5fb98c5ba1b8",
+        "exit": 1,
+        "elapsed": 0.5496655589959119,
+        "terminated_by_harness": false,
+        "tracer_started": false,
+        "BTF_fastpath": false
+      }
+    },
+    "http": {
+      "http-current-btf-host": {
+        "candidate_sha256": "90ffe36575b2db712ab2c01d91765e4dd208046f148ed708179eb795685cc028",
+        "expected_http_requests": 200,
+        "ready": true,
+        "pid_namespace_isolated": false,
+        "command": [
+          "/tmp/dk-ebpf-arm64-startup-20261027/datakit-ebpf-current-btf",
+          "run",
+          "--enabled",
+          "ebpf-net",
+          "--l7net-enabled",
+          "httpflow",
+          "--datakit-apiserver",
+          "127.0.0.1:19529",
+          "--log-level",
+          "debug",
+          "--log",
+          "/tmp/dk-ebpf-arm64-startup-20261027/http-current-btf-host/collector.log",
+          "--pprof-host",
+          "127.0.0.1",
+          "--pprof-port",
+          "16060"
+        ],
+        "smoke": "requests=200 success=200",
+        "traffic_elapsed": 0.848888699998497,
+        "rss_after_traffic": "VmRSS:\t  109680 kB",
+        "rss_before_stop": "VmRSS:\t  110472 kB",
+        "collector_exit": 0,
+        "elapsed": 72.37467068199476,
+        "httpflow": {
+          "client": 200,
+          "server": 200
+        },
+        "netflow": {
+          "server": {
+            "bytes_read": 21400,
+            "bytes_written": 20600,
+            "tcp_established": 1,
+            "tcp_closed": 1
+          },
+          "client": {
+            "bytes_read": 20600,
+            "bytes_written": 21400,
+            "tcp_established": 1,
+            "tcp_closed": 1
+          }
+        },
+        "passed": true
+      },
+      "http-current-btf-pidns": {
+        "candidate_sha256": "90ffe36575b2db712ab2c01d91765e4dd208046f148ed708179eb795685cc028",
+        "expected_http_requests": 200,
+        "ready": true,
+        "pid_namespace_isolated": true,
+        "command": [
+          "unshare",
+          "--pid",
+          "--fork",
+          "--mount-proc",
+          "/tmp/dk-ebpf-arm64-startup-20261027/datakit-ebpf-current-btf",
+          "run",
+          "--enabled",
+          "ebpf-net",
+          "--l7net-enabled",
+          "httpflow",
+          "--datakit-apiserver",
+          "127.0.0.1:19529",
+          "--log-level",
+          "debug",
+          "--log",
+          "/tmp/dk-ebpf-arm64-startup-20261027/http-current-btf-pidns/collector.log",
+          "--pprof-host",
+          "127.0.0.1",
+          "--pprof-port",
+          "16060"
+        ],
+        "smoke": "requests=200 success=200",
+        "traffic_elapsed": 0.8516788289998658,
+        "rss_after_traffic": "VmRSS:\t  112368 kB",
+        "rss_before_stop": "VmRSS:\t  110888 kB",
+        "collector_exit": 0,
+        "elapsed": 72.37762267299695,
+        "httpflow": {
+          "client": 200,
+          "server": 200
+        },
+        "netflow": {
+          "client": {
+            "bytes_read": 20600,
+            "bytes_written": 21400,
+            "tcp_established": 1,
+            "tcp_closed": 1
+          },
+          "server": {
+            "bytes_read": 21400,
+            "bytes_written": 20600,
+            "tcp_established": 1,
+            "tcp_closed": 1
+          }
+        },
+        "passed": true
+      }
+    },
+    "no_btf_cold_start": {
+      "case": "current-btf-disabled-cold",
+      "command": [
+        "/tmp/dk-ebpf-arm64-startup-20261027/datakit-ebpf-current-btf",
+        "run",
+        "--enabled",
+        "ebpf-net",
+        "--datakit-apiserver",
+        "127.0.0.1:19529",
+        "--log-level",
+        "debug",
+        "--log",
+        "/tmp/dk-ebpf-arm64-startup-20261027/current-btf-disabled-cold/run-1793114365/collector.log",
+        "--pprof-host",
+        "127.0.0.1",
+        "--pprof-port",
+        "16060"
+      ],
+      "exit": 0,
+      "elapsed": 36.766172490002646,
+      "environment": {
+        "DK_EBPF_DISABLE_BTF_OFFSETS": "1"
+      },
+      "offset_cache_removed_before_start": true,
+      "tracer_started": true
+    },
+    "BTF_vs_runtime_guess": {
+      "current_btf_host": "http-current-btf-host/collector.log",
+      "runtime_guess": "current-btf-disabled-cold/run-1793114365/collector.log",
+      "base_field_count": 34,
+      "base_differences": {},
+      "passed": true
+    },
+    "pre_fastpath_TCP_confirmation": "100/100 native confirmations after rejecting changing TCP_INFO reference snapshots",
+    "cleanup": {
+      "test_processes": [],
+      "remaining_kprobe_events": [],
+      "removed_created_files": [
+        "/usr/local/datakit/externals/datakit-ebpf.stderr",
+        "/usr/local/datakit/externals/datakit-ebpf.offset"
+      ]
+    },
+    "limitations": "User Apple VM6.18 unavailable. PID namespace test shares host network namespace, fixture is outside collector PID namespace; proves transactions/bytes capture, not complete K8s/process metadata support in all container setups.",
+    "artifacts": {
+      "/home/vico/labs/dk-ebpf-arm64-startup-20261027/summary.json": "296c52bcd393d6b55520db7a1af31e13d877ee41578e64e200ba4edd3883c125",
+      "/home/vico/labs/dk-ebpf-arm64-startup-20261027/current-btf-source-identity.json": "515b040f1bd7a85d2863cfb0f6b89deabccddfa24c42f958798de28fd16cf2b2",
+      "/home/vico/labs/dk-ebpf-arm64-startup-20261027/current-btf-source.diff": "b4b0402762cbbee7001d5a2d14cc98298b41f70d6e3f477404579c6868b68784",
+      "/home/vico/labs/dk-ebpf-arm64-startup-20261027/version-2.14.3-to-2.15.0-offset.diff": "d5e8d97117dd51896e205eb1ab74d1e49695c3b7ccccbfc6aa7d323ee7f401ea",
+      "/home/vico/labs/dk-ebpf-arm64-startup-20261027/evidence.tar.gz": "78ce270b383ebd85d00c0c804c0fc8943ef5fe82aa1da0371d8dab29e05bbe7c"
+    },
+    "resolver_sha256": "bc9886fc7e74630a770fe8e23417cb5603997892812d5dc10565840a17883575"
+  }
+}

@@ -1,0 +1,2135 @@
+{
+  "validated_local_date": "2026-10-28",
+  "timezone": "Asia/Shanghai",
+  "branch": "3293-fix-ebpf-memory",
+  "state": "uncommitted working tree; no cluster config changes or deployment",
+  "source_identity": {
+    "base": "b84ea71e2dcb08e86c837a062d4b39253490774e",
+    "files": {
+      "internal/httpapi/api_write.go": "3308e683706cbceec20bff12a1c0ee8e1028b6c46ba7c6cb96f1a442f5c64fed",
+      "internal/httpapi/err.go": "ac0362db8ef94a0f8accdd358b07eeb8746d16d3ea34844b42af20a36842d1c3",
+      "internal/plugins/externals/ebpf/internal/c/common/bpf_helpers.h": "59df0a0448b7ff13a0ed6f10459d575d28141980484345c4df175088404761de",
+      "internal/plugins/externals/ebpf/internal/c/netflow/bpfmap.h": "fc0e449e4613317e6c8aa3f4b7afa92c4e5f9aaec15e483a746a14344555ca39",
+      "internal/plugins/externals/ebpf/internal/c/offset_guess/offset_tcp_seq.c": "b46f7682b17645ed92c54503cafe4eae7cba6af89fec56e2e54c355a85411dc0",
+      "internal/plugins/externals/ebpf/internal/cmd/run/run.go": "86ad55b970679119a954398b4894646fe54ff092d84c8b33b1ffb6050a7388ae",
+      "internal/plugins/externals/ebpf/internal/dnsflow/dnsrecord.go": "1a1a2fe8e9342452835d7249c0b10ffbbd88f5452c97139bcb98569f0401166e",
+      "internal/plugins/externals/ebpf/internal/exporter/summarylog.go": "d79209514e10efe8c60c978062ca891754b611f4029e8c7b9bef9b87bf0cd679",
+      "internal/plugins/externals/ebpf/internal/l7flow/event_recovery.go": "1b321c8b8c562b2d823940be0642d3050523d16cd785938a254a3a24fedafd34",
+      "internal/plugins/externals/ebpf/internal/l7flow/l7flow.go": "f6a960fa3f69a5b1d410f2f74a869e762c7afc4074f63dbfffc4ba674303ea4d",
+      "internal/plugins/externals/ebpf/internal/l7flow/protodec/agg.go": "a1d4861b9c4ef28290303d14f4c19f5d94b915d6ea1260ea7f1961711bd0112e",
+      "internal/plugins/externals/ebpf/internal/l7flow/queue.go": "644801e8b7b7272181a1df2fabd5aafab75a92377c5d8a3ac0ec83aff1883ad3",
+      "internal/plugins/externals/ebpf/internal/netflow/agg.go": "5e7121f22fd73857ac6db0f90ec8f69e8ad6e827f53260e1d34587b80ac6996e",
+      "internal/plugins/externals/ebpf/internal/netflow/conn_stats.go": "8a39a58d026e390148b975817e6d477a567c6debfd1d19e0fb5e037ab28c274f",
+      "internal/plugins/externals/ebpf/internal/netflow/flow_collector.go": "313d69220534a45fb53e44a39bd6a18d6d7c9965188a2ef69e993796e86b4e53",
+      "internal/plugins/externals/ebpf/internal/netflow/flow_core.go": "fb2449c6b28ecf3ed1295b6aafbe05a50711e3dd34f215a1e3fad3e98a86ee82",
+      "internal/plugins/externals/ebpf/internal/netflow/network_evidence.go": "ca2d3b1562371c10e24ea8cf0c176c529c20b9af14921646defadb51c61b8515",
+      "internal/plugins/externals/ebpf/internal/netflow/utils.go": "d13cdaafe7dd24d4fd3f721786dfca7c4710f858c882bd5b8db16caf4be4b7ef",
+      "internal/plugins/externals/ebpf/internal/networkdiag/log_policy.go": "5dcfa6e1be6d5733e8de4be224676c00b01342b6570478237019f8991d1fc3bf",
+      "internal/plugins/externals/ebpf/internal/networkdiag/monitor.go": "0de6a2309451ccec0f0bfb232df36d42864610ea686bc86ee488bcb18f345ff0",
+      "internal/plugins/externals/ebpf/internal/networkdiag/output.go": "ae4d381d250c7cf0b0a5349ee989eede9baba9c9097eee535f1d6993caddf18c",
+      "internal/plugins/externals/ebpf/internal/offset/network_diagnostics.go": "fed6fd2990044bb241e86f7289bf55c88f6c41c7d5bf4a9f1aa58856410a62c2",
+      "internal/plugins/externals/ebpf/internal/offset/offset_linux.go": "080192981542e6a1268a46ed08ac749231da684e1d4eaff0a3f28c4a5dd21d7d",
+      "internal/plugins/externals/ebpf/internal/offset/offset_tcp_seq.go": "31864fad44f35902b647ab9459d5238be202caedd74a50a172f7286d523afee6",
+      "internal/plugins/externals/ebpf/internal/offset/resolver.go": "aa00fff9ac626cc082c34072fc882bbe5d8a9f958d3f97c000aa86b55cf73d2f",
+      "internal/plugins/externals/ebpf/internal/offset/utils.go": "b978680c7fec4927bcc4b46c86bc70622fe235e27c4a6c0e539fe34229e381bd",
+      "internal/plugins/inputs/ebpf/input.go": "2f580728d3c867ef477cbed9b66e594eedeb65d4d78e2bef696e6b52072da15e",
+      "internal/plugins/inputs/ebpf/network_measurement.go": "53100d54af42fbd92a0dd927a4cdba3e6039e2331077078ea311eae44ed458f7"
+    }
+  },
+  "repairs": {
+    "btf": "Current kernel sysfs BTF directly supplies complete base, HTTP and conntrack offsets from the existing single parsed-layout cache. Missing optional L7 sequence offsets cannot force base offsets back into guessing.",
+    "no_btf_sequence": "Replaced RTT-relative directional scan with existing bounded, changed-value private-socket confirmation. The old layout assumption could never find write_seq=1572 below srtt_us=1672 on ARM6.8. Confirmed diagnostics are forwarded; only missing retransmit evidence runs afterward.",
+    "no_btf_segments": "Private TCP samples now receive a multi-segment greeting before echo exchanges. Stable but semantically equal Segs_in/Segs_out/Delivered references are skipped, preserving the current candidate and bounded search. Native comparison catches the old delivered=1684 and opposite-counter=1536 false matches; expected segs_in=1736."
+  },
+  "temporary_resources": {
+    "legacy_sequence_packet_ring_bytes": 67108864,
+    "reused_validation_packet_ring_bytes": 1048576,
+    "removed_map_capacities": {
+      "bpfmap_packet_tuple": 65536,
+      "bpfmap_offset_tcp_seq": 4096
+    },
+    "scope": "Transient no-BTF startup self-tests only; does not imply the same reduction in steady-state collector RSS."
+  },
+  "checks": {
+    "bpf_rebuild": [
+      {
+        "arch": "amd64",
+        "command": [
+          "make",
+          "-C",
+          "/home/vico/worktrees/dk-ebpf-l7-recovery/internal/plugins/externals/ebpf",
+          "GOARCH=amd64",
+          "ARCH=x86_64",
+          "DK_BPF_KERNEL_SRC_PATH=/usr/src/linux-headers-5.15.0-198-generic",
+          "DK_BPF_KERNEL_COMMON_SRC_PATH=/usr/src/linux-headers-5.15.0-198",
+          "offset_tcp_seq.o",
+          "offset_tcp_seq_legacy.o"
+        ],
+        "exit": 0
+      },
+      {
+        "arch": "386",
+        "command": [
+          "make",
+          "-C",
+          "/home/vico/worktrees/dk-ebpf-l7-recovery/internal/plugins/externals/ebpf",
+          "GOARCH=386",
+          "ARCH=x86_64",
+          "DK_BPF_KERNEL_SRC_PATH=/usr/src/linux-headers-5.15.0-198-generic",
+          "DK_BPF_KERNEL_COMMON_SRC_PATH=/usr/src/linux-headers-5.15.0-198",
+          "offset_tcp_seq.o",
+          "offset_tcp_seq_legacy.o"
+        ],
+        "exit": 0
+      },
+      {
+        "arch": "arm64",
+        "command": [
+          "make",
+          "-C",
+          "/home/vico/worktrees/dk-ebpf-l7-recovery/internal/plugins/externals/ebpf",
+          "GOARCH=arm64",
+          "ARCH=arm64",
+          "DK_BPF_KERNEL_SRC_PATH=/home/vico/labs/dk-ebpf-acceptance-20261013/arm64-headers/usr/src/linux-headers-5.15.0-198-generic",
+          "DK_BPF_KERNEL_COMMON_SRC_PATH=/usr/src/linux-headers-5.15.0-198",
+          "offset_tcp_seq.o",
+          "offset_tcp_seq_legacy.o"
+        ],
+        "exit": 0
+      }
+    ],
+    "race": {
+      "command": [
+        "/usr/local/go/bin/go",
+        "test",
+        "-race",
+        "-count=1",
+        "./internal/plugins/externals/ebpf/internal/offset",
+        "./internal/plugins/externals/ebpf/internal/c/genlayout",
+        "./internal/plugins/externals/ebpf/internal/cmd/run"
+      ],
+      "exit": 0
+    },
+    "lint": {
+      "command": [
+        "/home/vico/go/bin/golangci-lint",
+        "run",
+        "--allow-serial-runners",
+        "--timeout=5m",
+        "--new-from-rev=HEAD",
+        "./internal/plugins/externals/ebpf/internal/offset",
+        "./internal/plugins/externals/ebpf/internal/c/genlayout",
+        "./internal/plugins/externals/ebpf/internal/cmd/run",
+        "./internal/plugins/externals/ebpf/internal/bpfutil"
+      ],
+      "exit": 0
+    },
+    "before_regressions": "/home/vico/labs/dk-ebpf-startup-review-20261027/before-regressions.log",
+    "after_regressions": "/home/vico/labs/dk-ebpf-startup-review-20261027/after-regressions.log",
+    "baseline_overlay_note": "Saved previous resolver and diagnostics retain their old behavior, with callback seams/helper only to exercise the same new tests without privilege. Working production files were not reverted."
+  },
+  "runs": [
+    {
+      "name": "native-amd64-btf",
+      "kernel": "6.1.0-53-amd64",
+      "command": {
+        "command": [
+          "python3",
+          "/home/vico/worktrees/dk-ebpf-l7-recovery/internal/plugins/externals/ebpf/vm/i386-smoke.py",
+          "--arch",
+          "amd64",
+          "--kernel",
+          "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/amd64-61/vmlinuz",
+          "--busybox",
+          "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/386-61/base-root/bin/busybox",
+          "--binary",
+          "/home/vico/labs/dk-ebpf-startup-review-20261027/datakit-ebpf-amd64",
+          "--rootfs",
+          "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/amd64-61/base-root",
+          "--setup",
+          "/home/vico/labs/dk-ebpf-final-accounting-20261027/setup",
+          "--nat",
+          "--nat-followup",
+          "--nat-identity",
+          "--soak-nat",
+          "--soak-http",
+          "--soak-seconds",
+          "60",
+          "--soak-concurrency",
+          "32",
+          "--duration",
+          "220",
+          "--connections",
+          "100",
+          "--l7",
+          "--l7-delay",
+          "50",
+          "--require-diagnostic-offsets",
+          "--cpus",
+          "4",
+          "--memory",
+          "1536",
+          "--resource-sampling",
+          "15",
+          "--cpu-hotplug",
+          "--output",
+          "/home/vico/labs/dk-ebpf-startup-review-20261027/native-amd64-btf",
+          "--btf"
+        ],
+        "started": "2026-10-27T15:56:11.543457+00:00",
+        "binary_sha256": "03623a91eeabeb9b3bc22ef3e3ed90239dce7e42171f66b349dd63fcb5ec6f8f",
+        "exit": 0,
+        "ended": "2026-10-27T16:00:44.746267+00:00"
+      },
+      "bpf": {
+        "objects": 16,
+        "programs": 291
+      },
+      "soak": {
+        "seconds": 60,
+        "concurrency": 32,
+        "connections": 1824,
+        "bytes_per_direction": 11558656,
+        "dnat": true
+      },
+      "http": {
+        "requests": 90302,
+        "sides": 180604,
+        "bytes_each_direction": 11558656,
+        "client_nat_checked": true
+      },
+      "zero_copy": {
+        "fixed_body_sides": 6,
+        "observed_header_sides": 2,
+        "unobserved_header_exports": 0,
+        "tcp_bytes_checked": true,
+        "gap_counters_checked": true,
+        "go_http_requests_per_family": 100,
+        "rounds": 1
+      },
+      "tcp_lifecycle": {
+        "tcp_lifecycle_source": "native perf: sock:inet_sock_set_state, tcp:tcp_destroy_sock",
+        "tcp_lifecycle_lost": 0,
+        "tcp_lifecycle_read_errors": 0
+      },
+      "map_and_notification_failures": {
+        "diagnostic_admission": 0,
+        "flow_admission": 0,
+        "io_correlation": 0,
+        "notification": 35,
+        "socket_admission": 0,
+        "udp_tuple": 0
+      },
+      "artifacts": {
+        "/home/vico/labs/dk-ebpf-startup-review-20261027/native-amd64-btf/serial.log": "303118ddcd514b2ec08ff656a832cc7e7f6cf1ad23f2943a1e6211a663b464cc",
+        "/home/vico/labs/dk-ebpf-startup-review-20261027/native-amd64-btf/artifacts.log": "944b39abfd5ed80d756776cc25f5ab5080ebcc62f48540be34a55ffd28cf07ae",
+        "/home/vico/labs/dk-ebpf-startup-review-20261027/native-amd64-btf/result.json": "2ba085818c964d4385eeff977304b7ef41be99a19de492d110fc0e9578c4f3f4"
+      }
+    },
+    {
+      "name": "native-386-nobtf",
+      "kernel": "6.1.0-53-686",
+      "command": {
+        "command": [
+          "python3",
+          "/home/vico/worktrees/dk-ebpf-l7-recovery/internal/plugins/externals/ebpf/vm/i386-smoke.py",
+          "--arch",
+          "386",
+          "--kernel",
+          "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/386-61/vmlinuz",
+          "--busybox",
+          "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/386-61/base-root/bin/busybox",
+          "--binary",
+          "/home/vico/labs/dk-ebpf-startup-review-20261027/datakit-ebpf-386",
+          "--rootfs",
+          "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/386-61/base-root",
+          "--setup",
+          "/home/vico/labs/dk-ebpf-final-accounting-20261027/setup-386",
+          "--nat",
+          "--nat-followup",
+          "--nat-identity",
+          "--soak-nat",
+          "--soak-http",
+          "--soak-seconds",
+          "60",
+          "--soak-concurrency",
+          "32",
+          "--duration",
+          "220",
+          "--connections",
+          "100",
+          "--l7",
+          "--l7-delay",
+          "50",
+          "--require-diagnostic-offsets",
+          "--cpus",
+          "2",
+          "--memory",
+          "768",
+          "--resource-sampling",
+          "15",
+          "--cpu-hotplug",
+          "--output",
+          "/home/vico/labs/dk-ebpf-startup-review-20261027/native-386-nobtf"
+        ],
+        "started": "2026-10-27T15:56:11.991582+00:00",
+        "binary_sha256": "fa0fa0c2d10a9e2cb8d7815f460ff8ca13a7041a1cd14e241571ca0dbffcee4b",
+        "exit": 0,
+        "ended": "2026-10-27T16:00:46.011382+00:00"
+      },
+      "bpf": {
+        "objects": 16,
+        "programs": 291
+      },
+      "soak": {
+        "seconds": 60,
+        "concurrency": 32,
+        "connections": 1728,
+        "bytes_per_direction": 10987392,
+        "dnat": true
+      },
+      "http": {
+        "requests": 85839,
+        "sides": 171678,
+        "bytes_each_direction": 10987392,
+        "client_nat_checked": true
+      },
+      "zero_copy": {
+        "fixed_body_sides": 6,
+        "observed_header_sides": 2,
+        "unobserved_header_exports": 0,
+        "tcp_bytes_checked": true,
+        "gap_counters_checked": true,
+        "go_http_requests_per_family": 100,
+        "rounds": 1
+      },
+      "tcp_lifecycle": {
+        "tcp_lifecycle_source": "native perf: sock:inet_sock_set_state, tcp:tcp_destroy_sock",
+        "tcp_lifecycle_lost": 0,
+        "tcp_lifecycle_read_errors": 0
+      },
+      "map_and_notification_failures": {
+        "diagnostic_admission": 0,
+        "flow_admission": 0,
+        "io_correlation": 0,
+        "notification": 38,
+        "socket_admission": 0,
+        "udp_tuple": 0
+      },
+      "artifacts": {
+        "/home/vico/labs/dk-ebpf-startup-review-20261027/native-386-nobtf/serial.log": "504dfbed72b2dac2afd31c23962b438b8105695b902d454e56159285674de77b",
+        "/home/vico/labs/dk-ebpf-startup-review-20261027/native-386-nobtf/artifacts.log": "c68fe12730fa62ddb011d205cdc0c42136335398a3e9aed4931c4c3ae43c5912",
+        "/home/vico/labs/dk-ebpf-startup-review-20261027/native-386-nobtf/result.json": "8c2a1a38003a4d8df62415bd5721d9ac829c528d01ab156ab4a8443640b7cc79"
+      }
+    }
+  ],
+  "evidence_hashes": {
+    "/home/vico/labs/dk-ebpf-startup-review-20261027/final-race.log": "6feb7ea9b0fb58aece97cc1d3e3e37b561d8f8de809d00ef3a94b17bb0fb00a0",
+    "/home/vico/labs/dk-ebpf-startup-review-20261027/final-lint.log": "a76cc6b2b503dce720d345709b9276f0d463b9a664040d2c5c93082c7f2ec2ae",
+    "/home/vico/labs/dk-ebpf-startup-review-20261027/before-regressions.log": "9c17bb979aae44d8d82db270c1bd7dc0fb7349c0fc589399f6656e20793878b4",
+    "/home/vico/labs/dk-ebpf-startup-review-20261027/after-regressions.log": "d2bd407a03a71603ce740d4e4de4ed601e8614e45958462f3c14100dc5b50429",
+    "/home/vico/labs/dk-ebpf-startup-review-20261027/source-identity.json": "d5b4a950ec97f354107028bc0c6bb1a379ea603bdaa6cf1669bf737991502742"
+  },
+  "arm64": {
+    "kernel": "6.8.0-147-generic aarch64",
+    "binary_sha256": "6bf85cc80d1b3d170711ded0740ffd9a3714672e3d7761fe4d51d885b6679587",
+    "startup_baseline": {
+      "binary_sha256": "90ffe36575b2db712ab2c01d91765e4dd208046f148ed708179eb795685cc028",
+      "phase_timings": "/home/vico/labs/dk-ebpf-arm64-startup-20261027/evidence/startup-timing/phase-timings.json",
+      "findings": {
+        "old_no_btf_seq": "write_seq scan only goes above SRTT; actualwrite_seq1572<SRTT1672; scan fails after31.262s and HTTP unavailable",
+        "no_btf_false_segment_offset": {
+          "BTF_members": {
+            "write_seq": 1572,
+            "srtt_us": 1672,
+            "delivered": 1684,
+            "segs_in": 1736
+          },
+          "observed_base_segs_in_offset": 1684,
+          "actual_name_at_observed_offset": "delivered",
+          "raw_log": "/home/vico/labs/dk-ebpf-arm64-startup-20261027/evidence/startup-timing/no-btf-cold/collector.log"
+        },
+        "NAT": "nf_conn types present in vmlinux BTF; module and insert symbols absent; current old offset code unnecessarily reaches hook availability check after BTF; actual NAT success not covered onthismachine",
+        "timing_limits": "One short trial each; cold removes only collector offset cache, does not flush OS pagecache. User/systemCPU includes graceful shutdown. No-BTF HTTP readiness deadline30s; SIGTERMrequested then synchronous initialization continued untilseq failure and netflowreadyat34.926s."
+      }
+    },
+    "startup_final": {
+      "cases": [
+        {
+          "case": "btf-cold",
+          "binary_sha256": "6bf85cc80d1b3d170711ded0740ffd9a3714672e3d7761fe4d51d885b6679587",
+          "command": [
+            "/tmp/dk-ebpf-arm64-startup-20261027/datakit-ebpf-startup-final-2",
+            "run",
+            "--enabled",
+            "ebpf-net,ebpf-conntrack",
+            "--l7net-enabled",
+            "httpflow",
+            "--datakit-apiserver",
+            "127.0.0.1:19529",
+            "--log-level",
+            "debug",
+            "--log",
+            "/tmp/dk-ebpf-arm64-startup-20261027/startup-timing-final/btf-cold/collector.log",
+            "--pprof-host",
+            "127.0.0.1",
+            "--pprof-port",
+            "16060"
+          ],
+          "environment": {},
+          "offset_cache_existed_before_case": false,
+          "offset_cache_removed": true,
+          "ready": true,
+          "ready_elapsed_monotonic_s": 0.7464283640001668,
+          "timed_out": false,
+          "exit": 0,
+          "rss_at_ready": "VmRSS:\t  131836 kB",
+          "startup_plus_shutdown_user_cpu_s": 0.30860699999999996,
+          "startup_plus_shutdown_system_cpu_s": 0.5074719999999999,
+          "nf_conntrack_module": false,
+          "nf_nat_module": false,
+          "events": {
+            "start": "2026-10-27T23:55:35.643000+08:00",
+            "base_start": "2026-10-27T23:55:35.648000+08:00",
+            "base_end": "2026-10-27T23:55:35.765000+08:00",
+            "ct_direct": "2026-10-27T23:55:35.765000+08:00",
+            "netflow_ready": "2026-10-27T23:55:35.941000+08:00",
+            "http_offsets": "2026-10-27T23:55:35.949000+08:00",
+            "l7_load_begin": "2026-10-27T23:55:35.950000+08:00",
+            "http_ready": "2026-10-27T23:55:36.356000+08:00"
+          },
+          "phases_ms": {
+            "base_or_resolver_total_ms": 117.0,
+            "http_resolution_upper_bound_ms": 8.0,
+            "l7_load_attach_ms": 406.0,
+            "netflow_to_http_ready_ms": 415.0,
+            "start_to_netflow_ready_ms": 298.0,
+            "start_to_http_ready_ms": 713.0
+          },
+          "diagnostic_challenges": [],
+          "observed_segs_in": 1736
+        },
+        {
+          "case": "btf-warm-offset-cache",
+          "binary_sha256": "6bf85cc80d1b3d170711ded0740ffd9a3714672e3d7761fe4d51d885b6679587",
+          "command": [
+            "/tmp/dk-ebpf-arm64-startup-20261027/datakit-ebpf-startup-final-2",
+            "run",
+            "--enabled",
+            "ebpf-net,ebpf-conntrack",
+            "--l7net-enabled",
+            "httpflow",
+            "--datakit-apiserver",
+            "127.0.0.1:19529",
+            "--log-level",
+            "debug",
+            "--log",
+            "/tmp/dk-ebpf-arm64-startup-20261027/startup-timing-final/btf-warm-offset-cache/collector.log",
+            "--pprof-host",
+            "127.0.0.1",
+            "--pprof-port",
+            "16060"
+          ],
+          "environment": {},
+          "offset_cache_existed_before_case": true,
+          "offset_cache_removed": false,
+          "ready": true,
+          "ready_elapsed_monotonic_s": 0.7464663440041477,
+          "timed_out": false,
+          "exit": 0,
+          "rss_at_ready": "VmRSS:\t  133176 kB",
+          "startup_plus_shutdown_user_cpu_s": 0.309875,
+          "startup_plus_shutdown_system_cpu_s": 0.5116940000000001,
+          "nf_conntrack_module": false,
+          "nf_nat_module": false,
+          "events": {
+            "start": "2026-10-27T23:55:38.455000+08:00",
+            "base_start": "2026-10-27T23:55:38.460000+08:00",
+            "base_end": "2026-10-27T23:55:38.578000+08:00",
+            "ct_direct": "2026-10-27T23:55:38.579000+08:00",
+            "netflow_ready": "2026-10-27T23:55:38.751000+08:00",
+            "http_offsets": "2026-10-27T23:55:38.760000+08:00",
+            "l7_load_begin": "2026-10-27T23:55:38.761000+08:00",
+            "http_ready": "2026-10-27T23:55:39.164000+08:00"
+          },
+          "phases_ms": {
+            "base_or_resolver_total_ms": 118.0,
+            "http_resolution_upper_bound_ms": 9.0,
+            "l7_load_attach_ms": 403.0,
+            "netflow_to_http_ready_ms": 413.0,
+            "start_to_netflow_ready_ms": 296.0,
+            "start_to_http_ready_ms": 709.0
+          },
+          "diagnostic_challenges": [],
+          "observed_segs_in": 1736
+        },
+        {
+          "case": "no-btf-cold",
+          "binary_sha256": "6bf85cc80d1b3d170711ded0740ffd9a3714672e3d7761fe4d51d885b6679587",
+          "command": [
+            "/tmp/dk-ebpf-arm64-startup-20261027/datakit-ebpf-startup-final-2",
+            "run",
+            "--enabled",
+            "ebpf-net,ebpf-conntrack",
+            "--l7net-enabled",
+            "httpflow",
+            "--datakit-apiserver",
+            "127.0.0.1:19529",
+            "--log-level",
+            "debug",
+            "--log",
+            "/tmp/dk-ebpf-arm64-startup-20261027/startup-timing-final/no-btf-cold/collector.log",
+            "--pprof-host",
+            "127.0.0.1",
+            "--pprof-port",
+            "16060"
+          ],
+          "environment": {
+            "DK_EBPF_DISABLE_BTF_OFFSETS": "1"
+          },
+          "offset_cache_existed_before_case": true,
+          "offset_cache_removed": true,
+          "ready": true,
+          "ready_elapsed_monotonic_s": 4.2321840610020445,
+          "timed_out": false,
+          "exit": 0,
+          "rss_at_ready": "VmRSS:\t   98976 kB",
+          "startup_plus_shutdown_user_cpu_s": 0.191376,
+          "startup_plus_shutdown_system_cpu_s": 0.5567339999999998,
+          "nf_conntrack_module": false,
+          "nf_nat_module": false,
+          "events": {
+            "start": "2026-10-27T23:55:41.269000+08:00",
+            "base_start": "2026-10-27T23:55:41.276000+08:00",
+            "seq_begin": "2026-10-27T23:55:42.580000+08:00",
+            "full_diagnostic_done": "2026-10-27T23:55:43.699000+08:00",
+            "base_end": "2026-10-27T23:55:43.979000+08:00",
+            "counter_done": "2026-10-27T23:55:44.825000+08:00",
+            "ct_failed": "2026-10-27T23:55:44.890000+08:00",
+            "netflow_ready": "2026-10-27T23:55:44.950000+08:00",
+            "l7_load_begin": "2026-10-27T23:55:45.057000+08:00",
+            "http_ready": "2026-10-27T23:55:45.457000+08:00"
+          },
+          "phases_ms": {
+            "base_or_resolver_total_ms": 2703.0,
+            "base_guess_before_seq_ms": 1304.0,
+            "seq_challenge_ms": 1119.0,
+            "remaining_retransmit_challenge_ms": 846.0,
+            "l7_load_attach_ms": 400.0,
+            "netflow_to_http_ready_ms": 507.0,
+            "start_to_netflow_ready_ms": 3681.0,
+            "start_to_http_ready_ms": 4188.0
+          },
+          "diagnostic_challenges": [
+            {
+              "at": "2026-10-27T23:55:43.699000+08:00",
+              "fields": "[offset_copied_seq offset_sk_ack_backlog offset_sk_err offset_sk_max_ack_backlog offset_tcp_rcv_nxt offset_tcp_snd_nxt offset_tcp_snd_una offset_tcp_snd_wnd offset_write_seq]"
+            },
+            {
+              "at": "2026-10-27T23:55:44.825000+08:00",
+              "fields": "[offset_tcp_total_retrans]"
+            }
+          ],
+          "observed_segs_in": 1736
+        },
+        {
+          "case": "no-btf-old-wrong-cache",
+          "binary_sha256": "6bf85cc80d1b3d170711ded0740ffd9a3714672e3d7761fe4d51d885b6679587",
+          "command": [
+            "/tmp/dk-ebpf-arm64-startup-20261027/datakit-ebpf-startup-final-2",
+            "run",
+            "--enabled",
+            "ebpf-net,ebpf-conntrack",
+            "--l7net-enabled",
+            "httpflow",
+            "--datakit-apiserver",
+            "127.0.0.1:19529",
+            "--log-level",
+            "debug",
+            "--log",
+            "/tmp/dk-ebpf-arm64-startup-20261027/startup-timing-final/no-btf-old-wrong-cache/collector.log",
+            "--pprof-host",
+            "127.0.0.1",
+            "--pprof-port",
+            "16060"
+          ],
+          "environment": {
+            "DK_EBPF_DISABLE_BTF_OFFSETS": "1"
+          },
+          "offset_cache_existed_before_case": true,
+          "offset_cache_removed": false,
+          "ready": true,
+          "ready_elapsed_monotonic_s": 3.1640156010034843,
+          "timed_out": false,
+          "exit": 0,
+          "rss_at_ready": "VmRSS:\t   98904 kB",
+          "startup_plus_shutdown_user_cpu_s": 0.20265500000000003,
+          "startup_plus_shutdown_system_cpu_s": 0.5241340000000001,
+          "nf_conntrack_module": false,
+          "nf_nat_module": false,
+          "events": {
+            "start": "2026-10-27T23:55:47.669000+08:00",
+            "base_start": "2026-10-27T23:55:47.673000+08:00",
+            "seq_begin": "2026-10-27T23:55:47.915000+08:00",
+            "full_diagnostic_done": "2026-10-27T23:55:49.030000+08:00",
+            "base_end": "2026-10-27T23:55:49.323000+08:00",
+            "counter_done": "2026-10-27T23:55:50.169000+08:00",
+            "ct_failed": "2026-10-27T23:55:50.235000+08:00",
+            "netflow_ready": "2026-10-27T23:55:50.293000+08:00",
+            "l7_load_begin": "2026-10-27T23:55:50.393000+08:00",
+            "http_ready": "2026-10-27T23:55:50.805000+08:00"
+          },
+          "phases_ms": {
+            "base_or_resolver_total_ms": 1650.0,
+            "base_guess_before_seq_ms": 242.0,
+            "seq_challenge_ms": 1115.0,
+            "remaining_retransmit_challenge_ms": 846.0,
+            "l7_load_attach_ms": 412.0,
+            "netflow_to_http_ready_ms": 512.0,
+            "start_to_netflow_ready_ms": 2624.0,
+            "start_to_http_ready_ms": 3136.0
+          },
+          "diagnostic_challenges": [
+            {
+              "at": "2026-10-27T23:55:49.030000+08:00",
+              "fields": "[offset_copied_seq offset_sk_ack_backlog offset_sk_err offset_sk_max_ack_backlog offset_tcp_rcv_nxt offset_tcp_snd_nxt offset_tcp_snd_una offset_tcp_snd_wnd offset_write_seq]"
+            },
+            {
+              "at": "2026-10-27T23:55:50.169000+08:00",
+              "fields": "[offset_tcp_total_retrans]"
+            }
+          ],
+          "observed_segs_in": 1736
+        }
+      ],
+      "phase_evidence": "/home/vico/labs/dk-ebpf-arm64-startup-20261027/evidence/startup-timing-final/phase-timings-final.json",
+      "notes": [
+        "Cold removes only the collector offset cache; OS pagecache was not flushed.",
+        "Each case is one trial; user/systemCPU includes graceful shutdown.",
+        "No nf_conntrack/nf_nat module is loaded onthisARMhost. CurrentBTF CT offset direct path verified; actual NAT attach succeeds only in parent nativeVM validation.",
+        "NoBTF wrong-cache case injected preserved v5 cache. Final-source LoadOffset accepted all fingerprints and returned1684, startup corrected to1736."
+      ]
+    },
+    "cold_offset_accuracy": {
+      "test": "TestNativeARM64ColdKernelOffsetsMatchBTF",
+      "rounds": 10,
+      "all_offset_fields_per_round": 36,
+      "segs_in": 1736,
+      "segs_out": 1536,
+      "log": "/home/vico/labs/dk-ebpf-arm64-startup-20261027/evidence/offsets-startup-final-allfields.log",
+      "passed": true
+    },
+    "old_cache_acceptance_log": "/home/vico/labs/dk-ebpf-arm64-startup-20261027/evidence/old-offset-cache-accepted.log",
+    "http_tests": {
+      "http-startup-final-nobtf": {
+        "candidate_sha256": "6bf85cc80d1b3d170711ded0740ffd9a3714672e3d7761fe4d51d885b6679587",
+        "expected_http_requests": 200,
+        "ready": true,
+        "pid_namespace_isolated": false,
+        "command": [
+          "/tmp/dk-ebpf-arm64-startup-20261027/datakit-ebpf-startup-final-2",
+          "run",
+          "--enabled",
+          "ebpf-net",
+          "--l7net-enabled",
+          "httpflow",
+          "--datakit-apiserver",
+          "127.0.0.1:19529",
+          "--log-level",
+          "debug",
+          "--log",
+          "/tmp/dk-ebpf-arm64-startup-20261027/http-startup-final-nobtf/collector.log",
+          "--pprof-host",
+          "127.0.0.1",
+          "--pprof-port",
+          "16060"
+        ],
+        "smoke": "requests=200 success=200",
+        "traffic_elapsed": 4.358995339003741,
+        "rss_after_traffic": "VmRSS:\t  101216 kB",
+        "rss_before_stop": "VmRSS:\t  111224 kB",
+        "collector_exit": 0,
+        "elapsed": 72.33432708900364,
+        "httpflow": {
+          "client": 200,
+          "server": 200
+        },
+        "netflow": {
+          "server": {
+            "bytes_read": 21400,
+            "bytes_written": 20600,
+            "tcp_established": 1,
+            "tcp_closed": 1
+          },
+          "client": {
+            "bytes_read": 20600,
+            "bytes_written": 21400,
+            "tcp_established": 1,
+            "tcp_closed": 1
+          }
+        },
+        "passed": true,
+        "environment": {
+          "DK_EBPF_DISABLE_BTF_OFFSETS": "1"
+        }
+      },
+      "http-startup-final-btf-pidns": {
+        "candidate_sha256": "6bf85cc80d1b3d170711ded0740ffd9a3714672e3d7761fe4d51d885b6679587",
+        "expected_http_requests": 200,
+        "ready": true,
+        "pid_namespace_isolated": true,
+        "command": [
+          "unshare",
+          "--pid",
+          "--fork",
+          "--mount-proc",
+          "/tmp/dk-ebpf-arm64-startup-20261027/datakit-ebpf-startup-final-2",
+          "run",
+          "--enabled",
+          "ebpf-net",
+          "--l7net-enabled",
+          "httpflow",
+          "--datakit-apiserver",
+          "127.0.0.1:19529",
+          "--log-level",
+          "debug",
+          "--log",
+          "/tmp/dk-ebpf-arm64-startup-20261027/http-startup-final-btf-pidns/collector.log",
+          "--pprof-host",
+          "127.0.0.1",
+          "--pprof-port",
+          "16060"
+        ],
+        "smoke": "requests=200 success=200",
+        "traffic_elapsed": 0.8543691689992556,
+        "rss_after_traffic": "VmRSS:\t  112072 kB",
+        "rss_before_stop": "VmRSS:\t  111308 kB",
+        "collector_exit": 0,
+        "elapsed": 72.38027588000114,
+        "httpflow": {
+          "client": 200,
+          "server": 200
+        },
+        "netflow": {
+          "server": {
+            "bytes_read": 21400,
+            "bytes_written": 20600,
+            "tcp_established": 1,
+            "tcp_closed": 1
+          },
+          "client": {
+            "bytes_read": 20600,
+            "bytes_written": 21400,
+            "tcp_established": 1,
+            "tcp_closed": 1
+          }
+        },
+        "passed": true
+      }
+    },
+    "cleanup": {
+      "test_processes": [],
+      "remaining_kprobe_events": [],
+      "removed_created_files": [
+        "/usr/local/datakit/externals/datakit-ebpf.stderr",
+        "/usr/local/datakit/externals/datakit-ebpf.offset"
+      ]
+    },
+    "source_identity": "/home/vico/labs/dk-ebpf-arm64-startup-20261027/startup-final-source-identity.json",
+    "limitations": "Temporary native ARM6.8 machine has nf_conn BTF but no nf_conntrack/nf_nat module: conntrack direct-offset branch is verified here; actual NAT hook and byte accounting are verified by the separate native VM runs. User Apple VM6.18 and generic K8s/process metadata completeness are not established. Cold timing removes only the collector offset cache, not OS page cache; one timing trial per configuration.",
+    "evidence_hashes": {
+      "/home/vico/labs/dk-ebpf-arm64-startup-20261027/summary.json": "e6d99892f2ea44b5992f5506c66e28f7891791a5835bee3dcf0b66e8ec6414fd",
+      "/home/vico/labs/dk-ebpf-arm64-startup-20261027/startup-timing-baseline.json": "175225717c1a90b32a21bb3ead2861bc40d7f85dfc110b59f7d95bcbd1e9a8ce",
+      "/home/vico/labs/dk-ebpf-arm64-startup-20261027/startup-final-source-identity.json": "cf6aca28076ab1880fa3d20d81e9725234a2a1f8992a9dffab97d6121e503803",
+      "/home/vico/labs/dk-ebpf-arm64-startup-20261027/evidence/startup-timing-final/phase-timings-final.json": "865e24255c7c818f1be0ae1b11187702f6468b74119d610ed0707952675ad67f",
+      "/home/vico/labs/dk-ebpf-arm64-startup-20261027/evidence/old-offset-cache-accepted.log": "1a364ef35618f8b1bcab37894595521123c6f387c9bbb432208e2bb4e1c715a0",
+      "/home/vico/labs/dk-ebpf-arm64-startup-20261027/evidence-final.tar.gz": "d61f462c460ca2bb459a300c602e79473b77ec820b34ff56351bcc1d9d8abfc9"
+    }
+  },
+  "dual_host_extension": {
+    "date": "2026-10-28 Asia/Shanghai",
+    "state": "uncommitted worktree; no push, release or cluster changes",
+    "candidate_arm64_sha256": "0f629455eb7dd5d1e7ca55c75455f697a9119129bb6a62999cf1a149436c33ce",
+    "source_identity": {
+      "path": "/home/vico/labs/dk-ebpf-arm64-dual-20261028/source-identity-final.json",
+      "sha256": "06d796d164933b44904cae7210ef5b055d464d455e425d52fa7babaaf7b6a2f9",
+      "production_and_test_file_hashes": {
+        "internal/httpapi/api_write.go": "3308e683706cbceec20bff12a1c0ee8e1028b6c46ba7c6cb96f1a442f5c64fed",
+        "internal/httpapi/api_write_test.go": "dd8d65cde70f576e40ad138db6af3f9c026dd70597cae3ad8e4533eedb3f812e",
+        "internal/httpapi/err.go": "ac0362db8ef94a0f8accdd358b07eeb8746d16d3ea34844b42af20a36842d1c3",
+        "internal/plugins/externals/ebpf/internal/c/common/bpf_helpers.h": "59df0a0448b7ff13a0ed6f10459d575d28141980484345c4df175088404761de",
+        "internal/plugins/externals/ebpf/internal/c/conntrack/conntrack.c": "8d110ad42e9cbbcdc2949e39f968c62506ef574a42ba35508a9b1b787074a860",
+        "internal/plugins/externals/ebpf/internal/c/netflow/bpfmap.h": "fc0e449e4613317e6c8aa3f4b7afa92c4e5f9aaec15e483a746a14344555ca39",
+        "internal/plugins/externals/ebpf/internal/c/offset_guess/offset_conntrack.c": "89b9107dbd6f737bd933a4702756f469eefb5603db9020e2075d567625646628",
+        "internal/plugins/externals/ebpf/internal/c/offset_guess/offset_guess.c": "8e44207d1a24d7386dbe8d20cd3deda5d563985340fd8c1573186770b0a9645b",
+        "internal/plugins/externals/ebpf/internal/c/offset_guess/offset_tcp_seq.c": "b46f7682b17645ed92c54503cafe4eae7cba6af89fec56e2e54c355a85411dc0",
+        "internal/plugins/externals/ebpf/internal/cmd/run/run.go": "86ad55b970679119a954398b4894646fe54ff092d84c8b33b1ffb6050a7388ae",
+        "internal/plugins/externals/ebpf/internal/conntrack/conntrack.go": "8b5486dddee54c8911d99678c9b012efebce6ce591a0468b643efcc42d84d8b0",
+        "internal/plugins/externals/ebpf/internal/conntrack/conntrack_test.go": "2adcca1147b7d5dc11100238e0e2fdeec13a41bcb4d61c5484ce767b2abc7e63",
+        "internal/plugins/externals/ebpf/internal/dnsflow/dnsrecord.go": "1a1a2fe8e9342452835d7249c0b10ffbbd88f5452c97139bcb98569f0401166e",
+        "internal/plugins/externals/ebpf/internal/dnsflow/dnsrecord_test.go": "5475de150290e4536193942db1eb509dfc7bb7f4697c066fb47c9bc0aa810f29",
+        "internal/plugins/externals/ebpf/internal/dnsflow/reliability_test.go": "55fe9dce7d4ddcab4f5558152751a9dee3311ef3cd6d567dad29e272865c99b4",
+        "internal/plugins/externals/ebpf/internal/exporter/summarylog.go": "d79209514e10efe8c60c978062ca891754b611f4029e8c7b9bef9b87bf0cd679",
+        "internal/plugins/externals/ebpf/internal/exporter/summarylog_test.go": "68d4a0a3c7f3c742139ead65bcd61ee08f42d927b4da35be2d79594cbc2597cc",
+        "internal/plugins/externals/ebpf/internal/l7flow/event_recovery.go": "1b321c8b8c562b2d823940be0642d3050523d16cd785938a254a3a24fedafd34",
+        "internal/plugins/externals/ebpf/internal/l7flow/l7flow.go": "f6a960fa3f69a5b1d410f2f74a869e762c7afc4074f63dbfffc4ba674303ea4d",
+        "internal/plugins/externals/ebpf/internal/l7flow/protodec/agg.go": "a1d4861b9c4ef28290303d14f4c19f5d94b915d6ea1260ea7f1961711bd0112e",
+        "internal/plugins/externals/ebpf/internal/l7flow/protodec/http_stream.go": "1cc495849562fd1b306e6150d6297fffda3e00b6ca2417e2cef24cd57c169669",
+        "internal/plugins/externals/ebpf/internal/l7flow/protodec/http_stream_test.go": "4841818563c32b6c16b025d446e405c6efa72444625191f8247439e0133e19d6",
+        "internal/plugins/externals/ebpf/internal/l7flow/queue.go": "644801e8b7b7272181a1df2fabd5aafab75a92377c5d8a3ac0ec83aff1883ad3",
+        "internal/plugins/externals/ebpf/internal/l7flow/queue_deadline_test.go": "af6b9cffa66f6f962b5618e28a870bc62244fba80a1c846e19b5f9c758107a8d",
+        "internal/plugins/externals/ebpf/internal/netflow/agg.go": "5e7121f22fd73857ac6db0f90ec8f69e8ad6e827f53260e1d34587b80ac6996e",
+        "internal/plugins/externals/ebpf/internal/netflow/conn_stats.go": "8a39a58d026e390148b975817e6d477a567c6debfd1d19e0fb5e037ab28c274f",
+        "internal/plugins/externals/ebpf/internal/netflow/flow_collector.go": "313d69220534a45fb53e44a39bd6a18d6d7c9965188a2ef69e993796e86b4e53",
+        "internal/plugins/externals/ebpf/internal/netflow/flow_core.go": "fb2449c6b28ecf3ed1295b6aafbe05a50711e3dd34f215a1e3fad3e98a86ee82",
+        "internal/plugins/externals/ebpf/internal/netflow/listener_projection_test.go": "2c443fd9071f9d4e31f9966f75268cb73baccf165b3ab88c6ba383380b0b6693",
+        "internal/plugins/externals/ebpf/internal/netflow/nat_socket_binding_test.go": "3d97b45acca9cfebaeac95c93a2443eafad574c5d38b7a80ec6fdd8f1ce1d8da",
+        "internal/plugins/externals/ebpf/internal/netflow/network_evidence.go": "ca2d3b1562371c10e24ea8cf0c176c529c20b9af14921646defadb51c61b8515",
+        "internal/plugins/externals/ebpf/internal/netflow/network_evidence_test.go": "07bd529fe9cc257ed9b7662d6462c2bace1187e00f5d9d98975826b6283511a3",
+        "internal/plugins/externals/ebpf/internal/netflow/retransmit_linux_test.go": "3cd244f20bbcf43899637a742af0c6182519dd5dce3f291596314494d670d297",
+        "internal/plugins/externals/ebpf/internal/netflow/utils.go": "d13cdaafe7dd24d4fd3f721786dfca7c4710f858c882bd5b8db16caf4be4b7ef",
+        "internal/plugins/externals/ebpf/internal/networkdiag/log_policy.go": "5dcfa6e1be6d5733e8de4be224676c00b01342b6570478237019f8991d1fc3bf",
+        "internal/plugins/externals/ebpf/internal/networkdiag/monitor.go": "0de6a2309451ccec0f0bfb232df36d42864610ea686bc86ee488bcb18f345ff0",
+        "internal/plugins/externals/ebpf/internal/networkdiag/monitor_test.go": "3b8f18175ae4bab22bcc3a6f0f9ee5d070935d6ff2846abcd6c2db4ce0f1d66d",
+        "internal/plugins/externals/ebpf/internal/networkdiag/output.go": "ae4d381d250c7cf0b0a5349ee989eede9baba9c9097eee535f1d6993caddf18c",
+        "internal/plugins/externals/ebpf/internal/offset/network_diagnostics.go": "fed6fd2990044bb241e86f7289bf55c88f6c41c7d5bf4a9f1aa58856410a62c2",
+        "internal/plugins/externals/ebpf/internal/offset/network_diagnostics_test.go": "a11353eb755237551d36221bce33a550569577cb1f226803ddde28ff32413f72",
+        "internal/plugins/externals/ebpf/internal/offset/offset_linux.go": "080192981542e6a1268a46ed08ac749231da684e1d4eaff0a3f28c4a5dd21d7d",
+        "internal/plugins/externals/ebpf/internal/offset/offset_tcp_seq.go": "31864fad44f35902b647ab9459d5238be202caedd74a50a172f7286d523afee6",
+        "internal/plugins/externals/ebpf/internal/offset/resolver.go": "aa00fff9ac626cc082c34072fc882bbe5d8a9f958d3f97c000aa86b55cf73d2f",
+        "internal/plugins/externals/ebpf/internal/offset/resolver_test.go": "c1ab735e37abd3f696c78551572feae8ca797e7a5721d92e1de2eb7a82956bb6",
+        "internal/plugins/externals/ebpf/internal/offset/utils.go": "5dc498c2ce18d378dff3cf61ed890d67dd0da1d19d8d2a24bee10a0316bcbc46",
+        "internal/plugins/externals/ebpf/internal/offset/utils_test.go": "88bbbe4690f8e48841adf2ffee264c13b1364c8caed3d3b603722b7bc8c45664",
+        "internal/plugins/inputs/ebpf/input.go": "2f580728d3c867ef477cbed9b66e594eedeb65d4d78e2bef696e6b52072da15e",
+        "internal/plugins/inputs/ebpf/network_measurement.go": "53100d54af42fbd92a0dd927a4cdba3e6039e2331077078ea311eae44ed458f7",
+        "internal/httpapi/api_write_admission_test.go": "3758a2aba50e55f89304d5baec6ed6a4d0ffd873877994239f65afb25e4eac10",
+        "internal/plugins/externals/ebpf/internal/c/genlayout/arm64_abi_test.go": "95c7b85ea8626b2423334c45d83fbf8c19adbe8051338ae32d3d05bc5db8acbd",
+        "internal/plugins/externals/ebpf/internal/l7flow/protodec/agg_domain_direction_test.go": "6f673952fbce5cccfb51ad0b98ccd642c63c55e8930552ac0686a98c4bce4ed2",
+        "internal/plugins/externals/ebpf/internal/netflow/customer_accounting_test.go": "dea1aa0500366d67f045a8f84ce1771136b0b41aa802bec267d5b42582db0f3f",
+        "internal/plugins/externals/ebpf/internal/netflow/dns_binding_test.go": "a7ff8105eb50adecae7782676f93e198b759c16fd476eebc9e102d7f18574c80",
+        "internal/plugins/externals/ebpf/internal/netflow/domain_direction_test.go": "2ff3a53942fe780fd493c5a7825f6e5f9aff089927d8e4e332d1ab7d09dd6be9",
+        "internal/plugins/externals/ebpf/internal/netflow/map_capacity_linux_test.go": "8b1f9e9e6c7324c9ee2438c8a7a340a45961464fd656fba90cb2ec578f184275",
+        "internal/plugins/externals/ebpf/internal/netflow/response_loss_linux_test.go": "8f1e3d20d2701f31cf2455cda5a61c561a462f3fff1c901ed6d954a312dbc783",
+        "internal/plugins/externals/ebpf/internal/networkdiag/connection_test.go": "cc3cfc306892d6e61521060547bb9add3c258f7dfa7bf77ee4f8511ef507d11e",
+        "internal/plugins/externals/ebpf/internal/networkdiag/receiver_test.go": "0272778b2f61051e003f4ce67be062a5e57e93b014fa30520f6db68dd4fa67a4",
+        "internal/plugins/externals/ebpf/internal/offset/arm64_native_test.go": "e569c5623a13cf34133c72c669dcd723831851b92c0c592cff0bc2f8b26ecf5d",
+        "internal/plugins/externals/ebpf/internal/offset/tcp_reference_test.go": "ede552c42f1092f4367a3ab8fb44124a3a6ad774365dda0856805a40ab72e401",
+        "internal/plugins/inputs/ebpf/env_inheritance_test.go": "2492653d7887b66120815df7a240b962fc5b1dd2621897f38daaaf9bfb6dfcc2"
+      },
+      "BPF_object_hashes": {
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_arm64/apiflow.o": "2b790e62383dfaa9b41711582cc89853d1cf57bcba78c1816a5878c585c97550",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_arm64/apiflow_legacy.o": "8aaa79b2f0534e32e6cce91b7f0b475412d2b75a82c767efef95242235a8cb11",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_arm64/bash_history.o": "88e68a0651c0a63732160994ed7aad470aa4eb53855ecbc74b8839867af873c3",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_arm64/conntrack.o": "7e07f4b613161ae6f11ae0510dd5927a563d7ae56b52b06e875ff4466effaa8a",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_arm64/conntrack_legacy.o": "b240730f1ac29453f9851d2f453558903b31824d2ee48343b8f8868b8fb5aa14",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_arm64/host_peer_filter.o": "87cce57beadb62a5bb4a649141c7e19e2060b16c12c58722a6c90e03a3849e3c",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_arm64/netflow.o": "5b45e4e4f60e6065616175ae01a2a40ce3daec0dc40fe371c0209336f3a584e5",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_arm64/netflow_legacy.o": "fcd5e4b6ffd2fd44db7ed36d0f2008ac5f62c9b970f71e2be35854a61a0ca44b",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_arm64/offset_conntrack.o": "45322cbcb46343233601ea85d29823804a679c39c73d7001767aa06a2f282dba",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_arm64/offset_guess.o": "a20c1ac27b832379994496142ce4eb5f0516781262ff7cb076742b535de874c4",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_arm64/offset_guess_legacy.o": "2bda7bee0d57219be27a3302da240759b46499863c6d3f8aac272a124e13fd49",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_arm64/offset_httpflow.o": "f9b372fae8c52224f0a0143bae4038d5bf220a5ff921906c5620fc2fde2b753a",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_arm64/offset_httpflow_legacy.o": "4b16d37102a35437351035daae07b68ac035bef9b1b319eccd2f795be9dfdaab",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_arm64/offset_tcp_seq.o": "1305af6d81b71ce214c5e5f6d36c19adb31f94f5a6260af3ccd4e5b4453b3a15",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_arm64/offset_tcp_seq_legacy.o": "4e6f9d893eb52c2ddc3eebccd91debb4bb5ba685199ee4ed395062e7223ece8a",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_arm64/process_sched.o": "d7b6ccd9818b8e16ba774b55219ac28949e66be4be147d5d65d0a492ed05d15a",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_amd64/apiflow.o": "3f2fe6e4ba2b24b56e670ccaef48c30dcc46a582f26a7f6c6f6bc6c15f78f916",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_amd64/apiflow_legacy.o": "349c02d10f30f3ed5235b105d52129b5ba9a747ecaf01c1248b511753ded8c2e",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_amd64/bash_history.o": "6a3e81b5ff12a73a70229f0b63902177e5b5fff10449b54029fff0a3427118ad",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_amd64/conntrack.o": "2990fb25a73071b526733f2a130a025c4a3e6a04b5df6e818993c7967b3d6861",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_amd64/conntrack_legacy.o": "482b8d21303f16e3c97791897e8fb1f68166013d77916bf4b448a68e57e50b2b",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_amd64/host_peer_filter.o": "02643f16d020b1db5f9ed5099822affc02fc2f30a48d2bdc2d7181e7203904b4",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_amd64/netflow.o": "39384c6f9303e27d23790034ee48669cbd66344110ac3a7619133a840d23d093",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_amd64/netflow_legacy.o": "0f5ef5f7804c835ed8e92e147fb87f4230ec30dc8b400d2d2598fe27cf520daf",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_amd64/offset_conntrack.o": "f43528600efffd9ca669cd2c353bee9b3e91911e722d30ff0e25e8b5f33c3898",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_amd64/offset_guess.o": "be710c128f56cb1cad75a8e707262a084cb98a251355a71c9114337bafe5c921",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_amd64/offset_guess_legacy.o": "e2f9e0b2a965c60d455eda7fc2c2ce64bbaf4f52b6237d4d777d4df0c64dbf0f",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_amd64/offset_httpflow.o": "6604f88f12a7a1ee570d42edb6f66c28141575c97b900d4f06a98f4766afa324",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_amd64/offset_httpflow_legacy.o": "f5c19a971e84cddd1a83f17bc449737ac0cd8f1c44c0873be4048be9a2b90d36",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_amd64/offset_tcp_seq.o": "4513cc2491f46fca58e76e224165ebde8611e1de2c2531facc8d14fa28f44809",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_amd64/offset_tcp_seq_legacy.o": "ebbfa35974489a70e866d92d2262f9223d7451ad3d11c5e67afd8e637574584f",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_amd64/process_sched.o": "ae0e23cfe472c931c2969334a6c39d3cae054c7a8e4b35f095161667af1c5a05",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_386/apiflow.o": "83cd3488753a9928d4818d5d736a527c7302a083c2b347d0718f914dd56419d2",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_386/apiflow_legacy.o": "f0b269cd1a93f6a4e1f5e754fc3de044112444dda3c20224e88cedade44333b9",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_386/bash_history.o": "90f72c49026d8b94abc14afbf53c6e8a69a66e3349d823357241455596b9c740",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_386/conntrack.o": "dfdb0fd6a2c4c24b6a85f6004effe2135beafcbc2b710801a07278f36371581d",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_386/conntrack_legacy.o": "7dc784a68c107f56d650eedf5c2b0a68d0aa0d688ed61ca12539ec4c4e912f6c",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_386/host_peer_filter.o": "02643f16d020b1db5f9ed5099822affc02fc2f30a48d2bdc2d7181e7203904b4",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_386/netflow.o": "d745e5bd473497de1511e8b9e54fc2e0648ae4d60d4220a560f87a2db64fc532",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_386/netflow_legacy.o": "613bc2d5203bc11b2b737ab74cb433f8e6bf405e291c658430b9d10ee4554788",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_386/offset_conntrack.o": "fc0919823adff866f774e349f83881978c41c5c8a208b36d635cf8a331c83f54",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_386/offset_guess.o": "36a3da5e1a320a5139794b9664756c37bdb66ed1ab8d4d4fd9adc2cf8b88a538",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_386/offset_guess_legacy.o": "04197d5dcebb63a22df2e3d67deaadcb8930ecfe85dac4e5cf2c6b3333bc9f20",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_386/offset_httpflow.o": "bbe870c91b4c0fd8dcc25a2002679230699c8da1d866e943b65c50e38554c5c4",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_386/offset_httpflow_legacy.o": "93828273a5b01fa95769a8fe13328638ad5669b392c5318d09de8e186776322a",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_386/offset_tcp_seq.o": "9f3f20587e311e1c55fd77901ab37ef6ee7b84a050c8ff93d03722c0049e7ce9",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_386/offset_tcp_seq_legacy.o": "9cc162d10dc7f73f7e3eec9b4f08333d40b1e64f404a683bb8d33169de7a9878",
+        "internal/plugins/externals/ebpf/internal/c/elf/linux_386/process_sched.o": "198011b9fe97dd9344c270f72a95db01c1e51bbcd9739e4c16c256624915c50e"
+      }
+    },
+    "repairs": [
+      "Remove obsolete nested namespace limits; keep the existing2048-byte search budget. ARM7 net.ns.inum=280.",
+      "Observe IPv6 TCP ip6_xmit direct LOCAL_OUT using the existing socket generation and same-skb proof. No new map, offset or wait. Unknown sockets clear old tokens; proof does not transfer when skb changes.",
+      "Use the reader completing an incoming HTTP header for thread correlation, preserving first-byte time/TCP sequence. Fixes net/http background keepalive pre-read attribution."
+    ],
+    "host47": {
+      "host": "47.111.142.71",
+      "kernel": "6.8.0-147-generic aarch64",
+      "distribution": "Ubuntu24.04.5",
+      "cold_no_BTF_offset_rounds": 10,
+      "matched_fields_each_round": 36,
+      "offset_log": "/home/vico/labs/dk-ebpf-arm64-dual-20261028/host47-offset-final.log",
+      "runs": {
+        "private-nat-before": {
+          "binary_sha256": "9781d029e15a01d2d3a0597994427a306ebf31111d085632f5749839303f1d55",
+          "command": [
+            "/tmp/dk-ebpf-arm64-dual-20261028/datakit-ebpf-candidate",
+            "run",
+            "--enabled",
+            "ebpf-net,ebpf-conntrack",
+            "--datakit-apiserver",
+            "127.0.0.1:19529",
+            "--log-level",
+            "debug",
+            "--log",
+            "/tmp/dk-ebpf-arm64-dual-20261028/private-nat-before/collector.log",
+            "--pprof-host",
+            "127.0.0.1",
+            "--pprof-port",
+            "16060"
+          ],
+          "environment": {
+            "DKE_NETFLOW_UDP": "true",
+            "DK_EBPF_DISABLE_BTF_OFFSETS": "0"
+          },
+          "ready": true,
+          "ready_s": 0.45360720399185084,
+          "passed": false,
+          "collector_exit": 0,
+          "netns": "4026532808",
+          "L7_enabled": false,
+          "checked_groups": 12,
+          "all_groups_passed": false,
+          "wrong_namespace_points": 0,
+          "wrong_NAT_points": 1,
+          "fixture_results": [
+            {
+              "backend": "10.73.0.2",
+              "family": "IPv4",
+              "http_requests": 200,
+              "tcp_client_read": 960,
+              "tcp_client_written": 640,
+              "tcp_connections": 10,
+              "udp_bytes_each_direction": 3200,
+              "udp_datagrams": 100,
+              "vip": "10.73.0.1"
+            },
+            {
+              "backend": "fd73::2",
+              "family": "IPv6",
+              "http_requests": 200,
+              "tcp_client_read": 960,
+              "tcp_client_written": 640,
+              "tcp_connections": 10,
+              "udp_bytes_each_direction": 3200,
+              "udp_datagrams": 100,
+              "vip": "fd73::1"
+            }
+          ],
+          "raw_result_sha256": "456ca47d5319b0482be36321183cdb89424bd6d0c27446cb03f91dadcca5a21f"
+        },
+        "private-nat-final": {
+          "binary_sha256": "0f629455eb7dd5d1e7ca55c75455f697a9119129bb6a62999cf1a149436c33ce",
+          "command": [
+            "/tmp/dk-ebpf-arm64-dual-20261028/datakit-ebpf-final",
+            "run",
+            "--enabled",
+            "ebpf-net,ebpf-conntrack",
+            "--datakit-apiserver",
+            "127.0.0.1:19529",
+            "--log-level",
+            "debug",
+            "--log",
+            "/tmp/dk-ebpf-arm64-dual-20261028/private-nat-final/collector.log",
+            "--pprof-host",
+            "127.0.0.1",
+            "--pprof-port",
+            "16060"
+          ],
+          "environment": {
+            "DKE_NETFLOW_UDP": "true",
+            "DK_EBPF_DISABLE_BTF_OFFSETS": "0"
+          },
+          "ready": true,
+          "ready_s": 0.4544005920033669,
+          "passed": true,
+          "collector_exit": 0,
+          "netns": "4026532808",
+          "L7_enabled": false,
+          "checked_groups": 12,
+          "all_groups_passed": true,
+          "wrong_namespace_points": 0,
+          "wrong_NAT_points": 0,
+          "fixture_results": [
+            {
+              "backend": "10.73.0.2",
+              "family": "IPv4",
+              "http_requests": 200,
+              "tcp_client_read": 960,
+              "tcp_client_written": 640,
+              "tcp_connections": 10,
+              "udp_bytes_each_direction": 3200,
+              "udp_datagrams": 100,
+              "vip": "10.73.0.1"
+            },
+            {
+              "backend": "fd73::2",
+              "family": "IPv6",
+              "http_requests": 200,
+              "tcp_client_read": 960,
+              "tcp_client_written": 640,
+              "tcp_connections": 10,
+              "udp_bytes_each_direction": 3200,
+              "udp_datagrams": 100,
+              "vip": "fd73::1"
+            }
+          ],
+          "raw_result_sha256": "239c3de5a3c02223ce7b0796130b96d9c6b277d8dd4bf7c46f418ed678637dc1"
+        },
+        "private-nat-final-nobtf": {
+          "binary_sha256": "0f629455eb7dd5d1e7ca55c75455f697a9119129bb6a62999cf1a149436c33ce",
+          "command": [
+            "/tmp/dk-ebpf-arm64-dual-20261028/datakit-ebpf-final",
+            "run",
+            "--enabled",
+            "ebpf-net,ebpf-conntrack",
+            "--datakit-apiserver",
+            "127.0.0.1:19529",
+            "--log-level",
+            "debug",
+            "--log",
+            "/tmp/dk-ebpf-arm64-dual-20261028/private-nat-final-nobtf/collector.log",
+            "--pprof-host",
+            "127.0.0.1",
+            "--pprof-port",
+            "16060"
+          ],
+          "environment": {
+            "DKE_NETFLOW_UDP": "true",
+            "DK_EBPF_DISABLE_BTF_OFFSETS": "1"
+          },
+          "ready": true,
+          "ready_s": 3.9185685210104566,
+          "passed": true,
+          "collector_exit": 0,
+          "netns": "4026532808",
+          "L7_enabled": false,
+          "checked_groups": 12,
+          "all_groups_passed": true,
+          "wrong_namespace_points": 0,
+          "wrong_NAT_points": 0,
+          "fixture_results": [
+            {
+              "backend": "10.73.0.2",
+              "family": "IPv4",
+              "http_requests": 200,
+              "tcp_client_read": 960,
+              "tcp_client_written": 640,
+              "tcp_connections": 10,
+              "udp_bytes_each_direction": 3200,
+              "udp_datagrams": 100,
+              "vip": "10.73.0.1"
+            },
+            {
+              "backend": "fd73::2",
+              "family": "IPv6",
+              "http_requests": 200,
+              "tcp_client_read": 960,
+              "tcp_client_written": 640,
+              "tcp_connections": 10,
+              "udp_bytes_each_direction": 3200,
+              "udp_datagrams": 100,
+              "vip": "fd73::1"
+            }
+          ],
+          "raw_result_sha256": "41857b36091f3c7e5d584be4bf357f997ce837d3246d2c1e0fe3d0de753ad11b"
+        },
+        "http-final-nobtf": {
+          "candidate_sha256": "0f629455eb7dd5d1e7ca55c75455f697a9119129bb6a62999cf1a149436c33ce",
+          "command": [
+            "/tmp/dk-ebpf-arm64-dual-20261028/datakit-ebpf-final",
+            "run",
+            "--enabled",
+            "ebpf-net",
+            "--l7net-enabled",
+            "httpflow",
+            "--datakit-apiserver",
+            "127.0.0.1:19529",
+            "--log-level",
+            "debug",
+            "--log",
+            "/tmp/dk-ebpf-arm64-dual-20261028/http-final-nobtf/collector.log",
+            "--pprof-host",
+            "127.0.0.1",
+            "--pprof-port",
+            "16060"
+          ],
+          "ready": true,
+          "passed": true,
+          "collector_exit": 0,
+          "pid_namespace_isolated": false,
+          "httpflow": {
+            "client": 200,
+            "server": 200
+          },
+          "netflow": {
+            "server": {
+              "bytes_read": 21400,
+              "bytes_written": 20600,
+              "tcp_established": 1,
+              "tcp_closed": 1
+            },
+            "client": {
+              "bytes_read": 20600,
+              "bytes_written": 21400,
+              "tcp_established": 1,
+              "tcp_closed": 1
+            }
+          },
+          "rss_before_stop": "VmRSS:\t  101644 kB",
+          "raw_result_sha256": "c98b97dc3dabbd9cd2bcbc97f282859921cc0b4598d1459af495d1d64bfd5eb7"
+        },
+        "http-final-btf-pidns": {
+          "candidate_sha256": "0f629455eb7dd5d1e7ca55c75455f697a9119129bb6a62999cf1a149436c33ce",
+          "command": [
+            "unshare",
+            "--pid",
+            "--fork",
+            "--mount-proc",
+            "/tmp/dk-ebpf-arm64-dual-20261028/datakit-ebpf-final",
+            "run",
+            "--enabled",
+            "ebpf-net",
+            "--l7net-enabled",
+            "httpflow",
+            "--datakit-apiserver",
+            "127.0.0.1:19529",
+            "--log-level",
+            "debug",
+            "--log",
+            "/tmp/dk-ebpf-arm64-dual-20261028/http-final-btf-pidns/collector.log",
+            "--pprof-host",
+            "127.0.0.1",
+            "--pprof-port",
+            "16060"
+          ],
+          "ready": true,
+          "passed": true,
+          "collector_exit": 0,
+          "pid_namespace_isolated": true,
+          "httpflow": {
+            "client": 200,
+            "server": 200
+          },
+          "netflow": {
+            "server": {
+              "bytes_read": 21400,
+              "bytes_written": 20600,
+              "tcp_established": 1,
+              "tcp_closed": 1
+            },
+            "client": {
+              "bytes_read": 20600,
+              "bytes_written": 21400,
+              "tcp_established": 1,
+              "tcp_closed": 1
+            }
+          },
+          "rss_before_stop": "VmRSS:\t  119184 kB",
+          "raw_result_sha256": "5cba4cbd2ad8ee9a4d7b0754735be2b3785c20c1bcedf625c83c7402edfea5dc"
+        },
+        "tls-trace-sync": {
+          "binary_sha256": "6bf85cc80d1b3d170711ded0740ffd9a3714672e3d7761fe4d51d885b6679587",
+          "command": [
+            "/tmp/dk-ebpf-arm64-dual-20261028/datakit-ebpf",
+            "run",
+            "--enabled",
+            "ebpf-net,ebpf-trace",
+            "--l7net-enabled",
+            "httpflow,httpflow-tls",
+            "--trace-uprobe",
+            "--trace-name-list",
+            "arm-go-http,arm-openssl",
+            "--trace-protos",
+            "http",
+            "--trace-server",
+            "127.0.0.1:19529",
+            "--datakit-apiserver",
+            "127.0.0.1:19529",
+            "--interval",
+            "10s",
+            "--pidfile",
+            "/tmp/dk-ebpf-arm64-dual-20261028/tls-trace-sync/collector.pid",
+            "--log-level",
+            "debug",
+            "--log",
+            "/tmp/dk-ebpf-arm64-dual-20261028/tls-trace-sync/collector.log",
+            "--pprof-host",
+            "127.0.0.1",
+            "--pprof-port",
+            "16060"
+          ],
+          "ready": true,
+          "passed": false,
+          "collector_exit": 0,
+          "httpflow": {
+            "18281/client": 200,
+            "18280/client": 200,
+            "18281/server": 200,
+            "18280/server": 200
+          },
+          "trace": {
+            "/arm-front/exit": 200,
+            "/arm-front/entry": 200,
+            "/arm-back/entry": 200,
+            "/arm-back/exit": 200
+          },
+          "trace_nonzero_goid": 800,
+          "correlated_chain_ids": 199,
+          "openssl_httpflow": {
+            "18444/client": 1,
+            "18445/server": 1,
+            "18446/server": 1,
+            "18444/server": 1,
+            "18446/client": 1,
+            "18443/client": 1,
+            "18445/client": 1,
+            "18443/server": 1
+          },
+          "openssl_bytes": {
+            "18444/client": {
+              "client_sent": 4063,
+              "server_sent": 40
+            },
+            "18445/server": {
+              "client_sent": 4063,
+              "server_sent": 40
+            },
+            "18446/server": {
+              "client_sent": 4063,
+              "server_sent": 40
+            },
+            "18444/server": {
+              "client_sent": 4063,
+              "server_sent": 40
+            },
+            "18446/client": {
+              "client_sent": 4063,
+              "server_sent": 40
+            },
+            "18443/client": {
+              "client_sent": 4063,
+              "server_sent": 40
+            },
+            "18445/client": {
+              "client_sent": 4063,
+              "server_sent": 40
+            },
+            "18443/server": {
+              "client_sent": 4063,
+              "server_sent": 40
+            }
+          },
+          "go_tls_boundary": {
+            "observed_http_transactions": 0,
+            "observed_netflow_bytes": 13736,
+            "expected_plaintext_support": false
+          },
+          "rss_before_stop": "VmRSS:\t  114852 kB",
+          "raw_result_sha256": "fde9d4c2a34f74a08f7db1d6b10ce7a5c69d98453636ecb90cbfc896360f3f99"
+        },
+        "tls-trace-final-2": {
+          "binary_sha256": "0f629455eb7dd5d1e7ca55c75455f697a9119129bb6a62999cf1a149436c33ce",
+          "command": [
+            "/tmp/dk-ebpf-arm64-dual-20261028/datakit-ebpf-final",
+            "run",
+            "--enabled",
+            "ebpf-net,ebpf-trace",
+            "--l7net-enabled",
+            "httpflow,httpflow-tls",
+            "--trace-uprobe",
+            "--trace-name-list",
+            "arm-go-http,arm-openssl",
+            "--trace-protos",
+            "http",
+            "--trace-server",
+            "127.0.0.1:19529",
+            "--datakit-apiserver",
+            "127.0.0.1:19529",
+            "--interval",
+            "10s",
+            "--pidfile",
+            "/tmp/dk-ebpf-arm64-dual-20261028/tls-trace-final-2/collector.pid",
+            "--log-level",
+            "debug",
+            "--log",
+            "/tmp/dk-ebpf-arm64-dual-20261028/tls-trace-final-2/collector.log",
+            "--pprof-host",
+            "127.0.0.1",
+            "--pprof-port",
+            "16060"
+          ],
+          "ready": true,
+          "passed": true,
+          "collector_exit": 0,
+          "httpflow": {
+            "18281/client": 200,
+            "18280/server": 200,
+            "18280/client": 200,
+            "18281/server": 200
+          },
+          "trace": {
+            "/arm-front/entry": 200,
+            "/arm-front/exit": 200,
+            "/arm-back/entry": 200,
+            "/arm-back/exit": 200
+          },
+          "trace_nonzero_goid": 800,
+          "correlated_chain_ids": 200,
+          "openssl_httpflow": {
+            "18443/client": 1,
+            "18444/server": 1,
+            "18445/server": 1,
+            "18446/server": 1,
+            "18445/client": 1,
+            "18443/server": 1,
+            "18444/client": 1,
+            "18446/client": 1
+          },
+          "openssl_bytes": {
+            "18443/client": {
+              "client_sent": 4063,
+              "server_sent": 40
+            },
+            "18444/server": {
+              "client_sent": 4063,
+              "server_sent": 40
+            },
+            "18445/server": {
+              "client_sent": 4063,
+              "server_sent": 40
+            },
+            "18446/server": {
+              "client_sent": 4063,
+              "server_sent": 40
+            },
+            "18445/client": {
+              "client_sent": 4063,
+              "server_sent": 40
+            },
+            "18443/server": {
+              "client_sent": 4063,
+              "server_sent": 40
+            },
+            "18444/client": {
+              "client_sent": 4063,
+              "server_sent": 40
+            },
+            "18446/client": {
+              "client_sent": 4063,
+              "server_sent": 40
+            }
+          },
+          "go_tls_boundary": {
+            "observed_http_transactions": 0,
+            "observed_netflow_bytes": 13736,
+            "expected_plaintext_support": false
+          },
+          "rss_before_stop": "VmRSS:\t  117732 kB",
+          "raw_result_sha256": "28b15dfb19e4cb78a2a4c80c88990457373ad0821f10e76de4cf4af7bc9e1e2d"
+        }
+      },
+      "cleanup": {
+        "host": "47.111.142.71",
+        "active_own_test_processes": [],
+        "remaining_tracefs_kprobe_events": [],
+        "removed_created_global_files": [
+          "/usr/local/datakit/externals/datakit-ebpf.offset",
+          "/usr/local/datakit/externals/datakit-ebpf.stderr"
+        ],
+        "removed_own_tmp_directory": "/tmp/dk-ebpf-arm64-dual-20261028",
+        "TLS_private_key_removed": true,
+        "NAT_test_rules_were_private_namespace_only": true,
+        "modules_left_loaded": true
+      }
+    },
+    "host73": {
+      "host": "115.29.188.73",
+      "kernel": "7.0.0-38-generic aarch64",
+      "distribution": "Ubuntu26.04.1",
+      "cold_no_BTF_offset_rounds": 10,
+      "matched_fields_each_round": 36,
+      "namespace_fix": {
+        "root_cause": "Net.ns192 + ns_common.inum88 =280; obsolete200/256 bounds misclassified valid pointers. C reports actual read/null/alignment errors; Go retains2048total search budget.",
+        "cold_noBTF_rounds": 10,
+        "offset_fields_matched_to_current_BTF_per_round": 36,
+        "segs_in": 1824,
+        "segs_out": 1600,
+        "ct_net": 136,
+        "ct_ns_inum": 280,
+        "base_red": "/home/vico/labs/dk-ebpf-arm64-secondhost-20261028/evidence/offsets-kernel7-cold.log",
+        "base_green": "/home/vico/labs/dk-ebpf-arm64-secondhost-20261028/evidence/offsets-kernel7-cold-fixed.log",
+        "CT_red": "/home/vico/labs/dk-ebpf-arm64-secondhost-20261028/evidence/offsets-kernel7-ct-red.log",
+        "CT_green": "/home/vico/labs/dk-ebpf-arm64-secondhost-20261028/evidence/offsets-kernel7-ct-fixed.log"
+      },
+      "NAT_fix": {
+        "root_cause": "IPv6 TCP ip6_xmit calls LOCAL_OUT directly, bypassing__ip6_local_out. NATmanip hook had no trustworthy skb source token and withheldowner publication.",
+        "source_reference": "https://raw.githubusercontent.com/torvalds/linux/v7.0/net/ipv6/ip6_output.c",
+        "change": "Optional ip6_xmit kprobe reuses existing socket netns+birth and same-skb local-proof publisher. No new map, field offsets, cache capacity or wait. Untracked socket clears stale token; replaced skb gets no transferred proof.",
+        "baseline_missing_IPv6_short_connections": 9,
+        "baseline_connections": 10,
+        "diagnostic_before": "/home/vico/labs/dk-ebpf-arm64-secondhost-20261028/evidence/private-nat-step-btf-3/result.json",
+        "diagnostic_after": "/home/vico/labs/dk-ebpf-arm64-secondhost-20261028/evidence/private-nat-step-fixed/result.json",
+        "after_immediate_owner_presence": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
+          true
+        ]
+      },
+      "core_cases": [
+        {
+          "binary_sha256": "0f629455eb7dd5d1e7ca55c75455f697a9119129bb6a62999cf1a149436c33ce",
+          "command": [
+            "/tmp/dk-ebpf-arm64-secondhost-20261028/datakit-ebpf-nat-fixed",
+            "run",
+            "--enabled",
+            "ebpf-net,ebpf-conntrack",
+            "--datakit-apiserver",
+            "127.0.0.1:19529",
+            "--log-level",
+            "debug",
+            "--log",
+            "/tmp/dk-ebpf-arm64-secondhost-20261028/private-core-btf-fixed/collector.log",
+            "--pprof-host",
+            "127.0.0.1",
+            "--pprof-port",
+            "16060"
+          ],
+          "environment": {
+            "DKE_NETFLOW_UDP": "true",
+            "DK_EBPF_DISABLE_BTF_OFFSETS": "0"
+          },
+          "ready": true,
+          "ready_s": 0.4026478040004804,
+          "passed": true,
+          "collector_exit": 0,
+          "netns": "4026532870",
+          "L7_enabled": false,
+          "resolved_segs_in": 1824,
+          "checked_groups": 12,
+          "all_groups_passed": true,
+          "wrong_namespace_points": 0,
+          "wrong_NAT_points": 0,
+          "fixture_results": [
+            {
+              "backend": "10.73.0.2",
+              "family": "IPv4",
+              "http_requests": 200,
+              "tcp_client_read": 960,
+              "tcp_client_written": 640,
+              "tcp_connections": 10,
+              "udp_bytes_each_direction": 3200,
+              "udp_datagrams": 100,
+              "vip": "10.73.0.1"
+            },
+            {
+              "backend": "fd73::2",
+              "family": "IPv6",
+              "http_requests": 200,
+              "tcp_client_read": 960,
+              "tcp_client_written": 640,
+              "tcp_connections": 10,
+              "udp_bytes_each_direction": 3200,
+              "udp_datagrams": 100,
+              "vip": "fd73::1"
+            }
+          ],
+          "raw_case": "private-core-btf-fixed"
+        },
+        {
+          "binary_sha256": "0f629455eb7dd5d1e7ca55c75455f697a9119129bb6a62999cf1a149436c33ce",
+          "command": [
+            "/tmp/dk-ebpf-arm64-secondhost-20261028/datakit-ebpf-nat-fixed",
+            "run",
+            "--enabled",
+            "ebpf-net,ebpf-conntrack",
+            "--datakit-apiserver",
+            "127.0.0.1:19529",
+            "--log-level",
+            "debug",
+            "--log",
+            "/tmp/dk-ebpf-arm64-secondhost-20261028/private-core-nobtf-fixed/collector.log",
+            "--pprof-host",
+            "127.0.0.1",
+            "--pprof-port",
+            "16060"
+          ],
+          "environment": {
+            "DKE_NETFLOW_UDP": "true",
+            "DK_EBPF_DISABLE_BTF_OFFSETS": "1"
+          },
+          "ready": true,
+          "ready_s": 3.868213550999826,
+          "passed": true,
+          "collector_exit": 0,
+          "netns": "4026532870",
+          "L7_enabled": false,
+          "resolved_segs_in": 1824,
+          "checked_groups": 12,
+          "all_groups_passed": true,
+          "wrong_namespace_points": 0,
+          "wrong_NAT_points": 0,
+          "fixture_results": [
+            {
+              "backend": "10.73.0.2",
+              "family": "IPv4",
+              "http_requests": 200,
+              "tcp_client_read": 960,
+              "tcp_client_written": 640,
+              "tcp_connections": 10,
+              "udp_bytes_each_direction": 3200,
+              "udp_datagrams": 100,
+              "vip": "10.73.0.1"
+            },
+            {
+              "backend": "fd73::2",
+              "family": "IPv6",
+              "http_requests": 200,
+              "tcp_client_read": 960,
+              "tcp_client_written": 640,
+              "tcp_connections": 10,
+              "udp_bytes_each_direction": 3200,
+              "udp_datagrams": 100,
+              "vip": "fd73::1"
+            }
+          ],
+          "raw_case": "private-core-nobtf-fixed"
+        },
+        {
+          "binary_sha256": "0f629455eb7dd5d1e7ca55c75455f697a9119129bb6a62999cf1a149436c33ce",
+          "command": [
+            "/tmp/dk-ebpf-arm64-secondhost-20261028/datakit-ebpf-nat-fixed",
+            "run",
+            "--enabled",
+            "ebpf-net,ebpf-conntrack",
+            "--datakit-apiserver",
+            "127.0.0.1:19529",
+            "--log-level",
+            "debug",
+            "--log",
+            "/tmp/dk-ebpf-arm64-secondhost-20261028/private-core-btf-warm-wrong/collector.log",
+            "--pprof-host",
+            "127.0.0.1",
+            "--pprof-port",
+            "16060"
+          ],
+          "environment": {
+            "DKE_NETFLOW_UDP": "true",
+            "DK_EBPF_DISABLE_BTF_OFFSETS": "0"
+          },
+          "ready": true,
+          "ready_s": 0.503743038999346,
+          "passed": true,
+          "collector_exit": 0,
+          "netns": "4026532870",
+          "L7_enabled": false,
+          "resolved_segs_in": 1824,
+          "checked_groups": 12,
+          "all_groups_passed": true,
+          "wrong_namespace_points": 0,
+          "wrong_NAT_points": 0,
+          "fixture_results": [
+            {
+              "backend": "10.73.0.2",
+              "family": "IPv4",
+              "http_requests": 200,
+              "tcp_client_read": 960,
+              "tcp_client_written": 640,
+              "tcp_connections": 10,
+              "udp_bytes_each_direction": 3200,
+              "udp_datagrams": 100,
+              "vip": "10.73.0.1"
+            },
+            {
+              "backend": "fd73::2",
+              "family": "IPv6",
+              "http_requests": 200,
+              "tcp_client_read": 960,
+              "tcp_client_written": 640,
+              "tcp_connections": 10,
+              "udp_bytes_each_direction": 3200,
+              "udp_datagrams": 100,
+              "vip": "fd73::1"
+            }
+          ],
+          "raw_case": "private-core-btf-warm-wrong"
+        },
+        {
+          "binary_sha256": "0f629455eb7dd5d1e7ca55c75455f697a9119129bb6a62999cf1a149436c33ce",
+          "command": [
+            "/tmp/dk-ebpf-arm64-secondhost-20261028/datakit-ebpf-nat-fixed",
+            "run",
+            "--enabled",
+            "ebpf-net,ebpf-conntrack",
+            "--datakit-apiserver",
+            "127.0.0.1:19529",
+            "--log-level",
+            "debug",
+            "--log",
+            "/tmp/dk-ebpf-arm64-secondhost-20261028/private-core-nobtf-warm-wrong/collector.log",
+            "--pprof-host",
+            "127.0.0.1",
+            "--pprof-port",
+            "16060"
+          ],
+          "environment": {
+            "DKE_NETFLOW_UDP": "true",
+            "DK_EBPF_DISABLE_BTF_OFFSETS": "1"
+          },
+          "ready": true,
+          "ready_s": 2.8141337630004273,
+          "passed": true,
+          "collector_exit": 0,
+          "netns": "4026532870",
+          "L7_enabled": false,
+          "resolved_segs_in": 1824,
+          "checked_groups": 12,
+          "all_groups_passed": true,
+          "wrong_namespace_points": 0,
+          "wrong_NAT_points": 0,
+          "fixture_results": [
+            {
+              "backend": "10.73.0.2",
+              "family": "IPv4",
+              "http_requests": 200,
+              "tcp_client_read": 960,
+              "tcp_client_written": 640,
+              "tcp_connections": 10,
+              "udp_bytes_each_direction": 3200,
+              "udp_datagrams": 100,
+              "vip": "10.73.0.1"
+            },
+            {
+              "backend": "fd73::2",
+              "family": "IPv6",
+              "http_requests": 200,
+              "tcp_client_read": 960,
+              "tcp_client_written": 640,
+              "tcp_connections": 10,
+              "udp_bytes_each_direction": 3200,
+              "udp_datagrams": 100,
+              "vip": "fd73::1"
+            }
+          ],
+          "raw_case": "private-core-nobtf-warm-wrong"
+        }
+      ],
+      "cleanup": {
+        "time_utc": "2026-10-28T03:05:53Z",
+        "own_test_processes": [],
+        "kprobe_events_after_tests": [],
+        "removed_created_global_files": [
+          "/usr/local/datakit/externals/datakit-ebpf.stderr",
+          "/usr/local/datakit/externals/datakit-ebpf.offset"
+        ],
+        "private_namespaces_exited": true,
+        "host_rules_unchanged": true,
+        "modules_autoloaded_by_private_NAT_and_retained": {
+          "nf_conntrack": true,
+          "nf_nat": true,
+          "nf_tables": true
+        },
+        "authentication": "Child used interactive SSH password input only; no askpass helper, key, or password environment script was created. Root-owned ssh73-root.sock is intentionally left to parent.",
+        "remote_test_directory_removed": {
+          "time_utc": "2026-10-28T03:09:44Z",
+          "remote_dedicated_directory": "/tmp/dk-ebpf-arm64-secondhost-20261028",
+          "removed_after_local_evidence_archive": true,
+          "local_evidence_preserved": true,
+          "parent_ssh73_root_socket_preserved": true
+        }
+      },
+      "temporary_directory_cleanup": {
+        "host": "115.29.188.73",
+        "active_own_processes": [],
+        "removed_archived_test_directory": "/tmp/dk-ebpf-arm64-secondhost-20261028"
+      },
+      "full_summary_path": "/home/vico/labs/dk-ebpf-arm64-secondhost-20261028/summary-secondhost.json",
+      "full_summary_sha256": "925bc84bcb57f7b2b0597a281b95fa7885108dc07e4d34956df5d39b2ff00d98"
+    },
+    "kernel7_L7_boundary": {
+      "cases": {
+        "47.111.142.71": [
+          {
+            "CPU": 0,
+            "Expected": 256,
+            "Named": 256,
+            "Raw": 256
+          },
+          {
+            "CPU": 1,
+            "Expected": 256,
+            "Named": 256,
+            "Raw": 256
+          },
+          {
+            "CPU": 2,
+            "Expected": 256,
+            "Named": 256,
+            "Raw": 256
+          },
+          {
+            "CPU": 3,
+            "Expected": 256,
+            "Named": 256,
+            "Raw": 256
+          }
+        ],
+        "115.29.188.73": [
+          {
+            "CPU": 0,
+            "Expected": 256,
+            "Named": 256,
+            "Raw": 256
+          },
+          {
+            "CPU": 1,
+            "Expected": 256,
+            "Named": 0,
+            "Raw": 256
+          },
+          {
+            "CPU": 2,
+            "Expected": 256,
+            "Named": 0,
+            "Raw": 256
+          },
+          {
+            "CPU": 3,
+            "Expected": 256,
+            "Named": 0,
+            "Raw": 256
+          }
+        ]
+      },
+      "per_cpu_write_calls": 256,
+      "pid_and_fd_filtered": true,
+      "uses_dev_null_only": true,
+      "source": "syscall-cpu-coverage.go",
+      "kernel_issue_primary": "https://github.com/actions/runner-images/issues/15003",
+      "kernel_issue_ubuntu": "https://bugs.launchpad.net/ubuntu/+source/linux/+bug/2170225"
+    },
+    "trace_boundaries": [
+      "Go crypto/tls has no plaintext hooks. Ten successful encrypted requests yielded positive L4 bytes and zero HTTP plaintext records.",
+      "The synchronous same-goroutine frontend/backend fixture correlates200chains. Asynchronous net/http.Transport writer goroutines have no automatic causal propagation; the failed control is retained.",
+      "The exact Apple VM6.18 was not tested; the user accepted these two temporary ARM environments."
+    ],
+    "native_regression": {
+      "amd64": {
+        "kernel": "6.1.0-53-amd64",
+        "bpf": {
+          "objects": 16,
+          "programs": 293
+        },
+        "soak": {
+          "seconds": 60,
+          "concurrency": 32,
+          "connections": 1432,
+          "bytes_per_direction": 9028480,
+          "dnat": true
+        },
+        "http_soak": {
+          "requests": 70535,
+          "sides": 141070,
+          "bytes_each_direction": 9028480,
+          "client_nat_checked": true
+        },
+        "tcp_lifecycle": {
+          "tcp_lifecycle_source": "native perf: sock:inet_sock_set_state, tcp:tcp_destroy_sock",
+          "tcp_lifecycle_lost": 0,
+          "tcp_lifecycle_read_errors": 0
+        },
+        "l7": {
+          "openssl_modes": 4,
+          "tls_sides": 8,
+          "pipeline_sides": 8,
+          "request_bytes": 4063,
+          "response_bytes": 40
+        },
+        "l7_zero_copy": {
+          "fixed_body_sides": 6,
+          "observed_header_sides": 2,
+          "unobserved_header_exports": 0,
+          "tcp_bytes_checked": true,
+          "gap_counters_checked": true,
+          "go_http_requests_per_family": 100,
+          "rounds": 1
+        },
+        "concurrent_l7": {
+          "writers": 4,
+          "requests": 128,
+          "sides": 256
+        },
+        "dnat_identity": [
+          {
+            "index": 1,
+            "netns": 4026532181,
+            "tcp_backend": 18090,
+            "udp_backend": 18190,
+            "tcp_bytes_per_direction": 32,
+            "udp_bytes_per_direction": 16
+          },
+          {
+            "index": 0,
+            "netns": 4026532180,
+            "tcp_backend": 18089,
+            "udp_backend": 18189,
+            "tcp_bytes_per_direction": 32,
+            "udp_bytes_per_direction": 16
+          }
+        ],
+        "lifecycle_cpu_coverage_complete": true,
+        "failures": {
+          "diagnostic_admission": 0,
+          "flow_admission": 0,
+          "io_correlation": 0,
+          "notification": 0,
+          "socket_admission": 0,
+          "udp_tuple": 0
+        },
+        "command": {
+          "command": [
+            "python3",
+            "/home/vico/worktrees/dk-ebpf-l7-recovery/internal/plugins/externals/ebpf/vm/i386-smoke.py",
+            "--arch",
+            "amd64",
+            "--kernel",
+            "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/amd64-61/vmlinuz",
+            "--busybox",
+            "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/386-61/base-root/bin/busybox",
+            "--binary",
+            "/home/vico/labs/dk-ebpf-arm64-dual-20261028/datakit-ebpf-amd64",
+            "--rootfs",
+            "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/amd64-61/base-root",
+            "--setup",
+            "/home/vico/labs/dk-ebpf-final-accounting-20261027/setup",
+            "--nat",
+            "--nat-followup",
+            "--nat-identity",
+            "--soak-nat",
+            "--soak-http",
+            "--soak-seconds",
+            "60",
+            "--soak-concurrency",
+            "32",
+            "--duration",
+            "220",
+            "--connections",
+            "100",
+            "--l7",
+            "--l7-delay",
+            "50",
+            "--require-diagnostic-offsets",
+            "--cpus",
+            "4",
+            "--memory",
+            "1536",
+            "--resource-sampling",
+            "15",
+            "--cpu-hotplug",
+            "--output",
+            "/home/vico/labs/dk-ebpf-arm64-dual-20261028/native-amd64-btf",
+            "--btf"
+          ],
+          "started": "2026-10-28T02:59:30.837176+00:00",
+          "binary_sha256": "c5574f51a0cdc8cf140fdfd7663cae489d76efc0d6ba4a4f9166af5839902281",
+          "exit": 0,
+          "ended": "2026-10-28T03:03:49.643612+00:00"
+        },
+        "raw_result_sha256": "5e365e0f93b2ede093b40d30f3d687a9447cd69cfda2e9295982aa2909732f57"
+      },
+      "386": {
+        "kernel": "6.1.0-53-686",
+        "bpf": {
+          "objects": 16,
+          "programs": 293
+        },
+        "soak": {
+          "seconds": 60,
+          "concurrency": 32,
+          "connections": 1116,
+          "bytes_per_direction": 7009536,
+          "dnat": true
+        },
+        "http_soak": {
+          "requests": 54762,
+          "sides": 109524,
+          "bytes_each_direction": 7009536,
+          "client_nat_checked": true
+        },
+        "tcp_lifecycle": {
+          "tcp_lifecycle_source": "native perf: sock:inet_sock_set_state, tcp:tcp_destroy_sock",
+          "tcp_lifecycle_lost": 0,
+          "tcp_lifecycle_read_errors": 0
+        },
+        "l7": {
+          "openssl_modes": 4,
+          "tls_sides": 8,
+          "pipeline_sides": 12,
+          "request_bytes": 4063,
+          "response_bytes": 40
+        },
+        "l7_zero_copy": {
+          "fixed_body_sides": 6,
+          "observed_header_sides": 2,
+          "unobserved_header_exports": 0,
+          "tcp_bytes_checked": true,
+          "gap_counters_checked": true,
+          "go_http_requests_per_family": 100,
+          "rounds": 1
+        },
+        "concurrent_l7": {
+          "writers": 4,
+          "requests": 128,
+          "sides": 256
+        },
+        "dnat_identity": [
+          {
+            "index": 0,
+            "netns": 4026532199,
+            "tcp_backend": 18089,
+            "udp_backend": 18189,
+            "tcp_bytes_per_direction": 32,
+            "udp_bytes_per_direction": 16
+          },
+          {
+            "index": 1,
+            "netns": 4026532179,
+            "tcp_backend": 18090,
+            "udp_backend": 18190,
+            "tcp_bytes_per_direction": 32,
+            "udp_bytes_per_direction": 16
+          }
+        ],
+        "lifecycle_cpu_coverage_complete": true,
+        "failures": {
+          "diagnostic_admission": 0,
+          "flow_admission": 0,
+          "io_correlation": 0,
+          "notification": 7,
+          "socket_admission": 0,
+          "udp_tuple": 0
+        },
+        "command": {
+          "command": [
+            "python3",
+            "/home/vico/worktrees/dk-ebpf-l7-recovery/internal/plugins/externals/ebpf/vm/i386-smoke.py",
+            "--arch",
+            "386",
+            "--kernel",
+            "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/386-61/vmlinuz",
+            "--busybox",
+            "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/386-61/base-root/bin/busybox",
+            "--binary",
+            "/home/vico/labs/dk-ebpf-arm64-dual-20261028/datakit-ebpf-386",
+            "--rootfs",
+            "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/386-61/base-root",
+            "--setup",
+            "/home/vico/labs/dk-ebpf-final-accounting-20261027/setup-386",
+            "--nat",
+            "--nat-followup",
+            "--nat-identity",
+            "--soak-nat",
+            "--soak-http",
+            "--soak-seconds",
+            "60",
+            "--soak-concurrency",
+            "32",
+            "--duration",
+            "220",
+            "--connections",
+            "100",
+            "--l7",
+            "--l7-delay",
+            "50",
+            "--require-diagnostic-offsets",
+            "--cpus",
+            "2",
+            "--memory",
+            "768",
+            "--resource-sampling",
+            "15",
+            "--cpu-hotplug",
+            "--output",
+            "/home/vico/labs/dk-ebpf-arm64-dual-20261028/native-386-nobtf"
+          ],
+          "started": "2026-10-28T02:59:30.834040+00:00",
+          "binary_sha256": "1d8b6f2c748bef80c5ff39503f62551b087f75facd44f9a113df16b578071b0f",
+          "exit": 0,
+          "ended": "2026-10-28T03:04:11.176400+00:00"
+        },
+        "raw_result_sha256": "f68b4a5deed5b5e8de8a6521786c336853728fc7c2c67f28704fa2603935bd52"
+      }
+    },
+    "checks": {
+      "race_packages": [
+        "offset",
+        "l7flow/protodec",
+        "l7flow/comm",
+        "l7flow",
+        "conntrack",
+        "netflow"
+      ],
+      "additional_unit_packages": [
+        "c/genlayout",
+        "cmd/run"
+      ],
+      "lint_packages": [
+        "offset",
+        "conntrack",
+        "l7flow/protodec"
+      ],
+      "lint_issues": 0,
+      "diff_check": true
+    },
+    "evidence_archives": {
+      "/home/vico/labs/dk-ebpf-arm64-dual-20261028/evidence-root47-final.tar.gz": {
+        "bytes": 270179,
+        "sha256": "b994e4cc909ff10010f57c515e4051a8284a0abbce15bb5f6c271c9f8cfbd836"
+      },
+      "/home/vico/labs/dk-ebpf-arm64-secondhost-20261028/evidence-secondhost-final.tar.gz": {
+        "bytes": 188525,
+        "sha256": "64d9ae1a51a3edd00988ebdd367c14e5e31cff329c83d3f02f25f8d8b43034fd"
+      },
+      "/home/vico/labs/dk-ebpf-arm64-dual-20261028/native-regression-evidence.tar.gz": {
+        "bytes": 673941,
+        "sha256": "77779d5a7df3cc14ec20813f5af47afc4ee51a3caaf7ceb11e8635c11e6571e3"
+      }
+    },
+    "cleanup": {
+      "authentication": {
+        "47.111.142.71": {
+          "master_closed": true
+        },
+        "115.29.188.73": {
+          "master_closed": true
+        }
+      },
+      "native_VM_disposable_files": {
+        "removed_own_generated_paths": [
+          "/home/vico/labs/dk-ebpf-arm64-dual-20261028/native-amd64-btf/root",
+          "/home/vico/labs/dk-ebpf-arm64-dual-20261028/native-amd64-btf/initrd.gz",
+          "/home/vico/labs/dk-ebpf-arm64-dual-20261028/native-amd64-btf/vmlinuz",
+          "/home/vico/labs/dk-ebpf-arm64-dual-20261028/native-386-nobtf/root",
+          "/home/vico/labs/dk-ebpf-arm64-dual-20261028/native-386-nobtf/initrd.gz",
+          "/home/vico/labs/dk-ebpf-arm64-dual-20261028/native-386-nobtf/vmlinuz"
+        ],
+        "raw_evidence_preserved": "native-regression-evidence.tar.gz"
+      }
+    }
+  },
+  "follow_up_validation": {
+    "at": "2026-10-28T15:04:05.481252+08:00",
+    "state": "working-tree candidate before commit",
+    "changes_since_original_record": {
+      "internal/httpapi/api_write.go": {
+        "original_sha256": "3308e683706cbceec20bff12a1c0ee8e1028b6c46ba7c6cb96f1a442f5c64fed",
+        "current_sha256": "409043013fec5dd50a6e7f6c9392aa13dcf7c84f452628ee51dd23f8cda05beb"
+      },
+      "internal/httpapi/err.go": {
+        "original_sha256": "ac0362db8ef94a0f8accdd358b07eeb8746d16d3ea34844b42af20a36842d1c3",
+        "current_sha256": "7296bbd6d1e03fa1e9a42f242ca34557e768ce9befd00cd445ab97272e94d2d6"
+      },
+      "internal/plugins/externals/ebpf/internal/netflow/network_evidence.go": {
+        "original_sha256": "ca2d3b1562371c10e24ea8cf0c176c529c20b9af14921646defadb51c61b8515",
+        "current_sha256": "8ca9e6eb6f2903b8bea3d37cce8ef97097691ad538505f56f4ab7b659798ac9f"
+      },
+      "internal/plugins/externals/ebpf/internal/offset/offset_linux.go": {
+        "original_sha256": "080192981542e6a1268a46ed08ac749231da684e1d4eaff0a3f28c4a5dd21d7d",
+        "current_sha256": "dcd24e56f44faba3968b78c57318ae351cb4e9376fe1770ed51fa8875ba52f8f"
+      },
+      "internal/plugins/externals/ebpf/internal/offset/utils.go": {
+        "original_sha256": "b978680c7fec4927bcc4b46c86bc70622fe235e27c4a6c0e539fe34229e381bd",
+        "current_sha256": "5dc498c2ce18d378dff3cf61ed890d67dd0da1d19d8d2a24bee10a0316bcbc46"
+      }
+    },
+    "notes": [
+      "Original native startup results and original source hashes above are retained as historical evidence.",
+      "Offset source differences remove unused helpers; live BTF/private-socket resolver behavior is unchanged.",
+      "HTTP write errors now return 503 only for explicit rejection before Feed; ambiguous post-Feed errors retain the previous response to avoid replay of pipeline side effects.",
+      "Current candidate passed race tests for HTTP API, DNS, netflow, diagnostics, conntrack, offset, L7, process metadata, exporter, startup and input wrapper.",
+      "Closed-first connection issue now enriches Pod ownership at the first observation; targeted reproduction changed from fail to pass.",
+      "Header-only frame limits use a conditional switch, preserving behavior while satisfying enum exhaustiveness lint."
+    ],
+    "checks": {
+      "race_log": "/home/vico/labs/dk-ebpf-release-20261028/race-tests.log",
+      "race_exit": 0,
+      "race_packages": 15,
+      "pod_reproduction_before": "/home/vico/labs/dk-ebpf-final-review-20261028/pod-review.log",
+      "pod_reproduction_after": "/home/vico/labs/dk-ebpf-release-20261028/pod-regression-after.log",
+      "pod_reproduction_after_exit": 0,
+      "full_native_startup_rerun_for_follow_up": false,
+      "lint_exit": 0,
+      "lint_issues": 0,
+      "lint_log": "/home/vico/labs/dk-ebpf-release-20261028/lint-final.log",
+      "header_race_after_conditional_switch_exit": 0,
+      "header_race_log": "/home/vico/labs/dk-ebpf-release-20261028/header-tests-final.log"
+    },
+    "current_source_sha256": {
+      "internal/httpapi/api_write.go": "409043013fec5dd50a6e7f6c9392aa13dcf7c84f452628ee51dd23f8cda05beb",
+      "internal/httpapi/err.go": "7296bbd6d1e03fa1e9a42f242ca34557e768ce9befd00cd445ab97272e94d2d6",
+      "internal/plugins/externals/ebpf/internal/netflow/network_evidence.go": "8ca9e6eb6f2903b8bea3d37cce8ef97097691ad538505f56f4ab7b659798ac9f",
+      "internal/plugins/externals/ebpf/internal/offset/offset_linux.go": "dcd24e56f44faba3968b78c57318ae351cb4e9376fe1770ed51fa8875ba52f8f",
+      "internal/plugins/externals/ebpf/internal/offset/utils.go": "5dc498c2ce18d378dff3cf61ed890d67dd0da1d19d8d2a24bee10a0316bcbc46",
+      "internal/plugins/externals/ebpf/internal/l4log/l7_http2.go": "4169d9cb2d16ddc0f87487a6f56d9dd83a4d3989b3b1a3f394e981090c48bee7"
+    }
+  },
+  "counter_alias_follow_up": {
+    "validated_local_date": "2026-10-28",
+    "state": "current working-tree change before commit",
+    "failure": "Testing CI 321116 exposed a stable but ambiguous reference sample: blanket alias rejection also prevented an already-mismatching candidate from advancing.",
+    "root_fix": [
+      "Only matching candidates wait for reference disambiguation; stable mismatches continue the existing bounded search.",
+      "Bracket the delivered reference as well as RTT and segment counters.",
+      "Rotate private TCP challenge traffic by the existing outer round, independently of confirmation counts."
+    ],
+    "checks": {
+      "new_deterministic_regression_before": "four alias/mismatch cases failed before the production fix",
+      "focused_race_repeats": 100,
+      "offset_package_race_exit": 0,
+      "incremental_lint_exit": 0,
+      "native_no_btf": {
+        "exit": 0,
+        "elapsed_seconds": 3.8960711340187117,
+        "pass": true,
+        "lines": [
+          "    release_native_test.go:22: cold_no_btf round=0 fields=17 segs_in=1416 segs_out=1440",
+          "    release_native_test.go:22: cold_no_btf round=1 fields=17 segs_in=1416 segs_out=1440",
+          "    release_native_test.go:22: cold_no_btf round=2 fields=17 segs_in=1416 segs_out=1440",
+          "NATIVE_OFFSET_PASS"
+        ]
+      }
+    },
+    "source_sha256": {
+      "internal/plugins/externals/ebpf/internal/offset/offset_linux.go": "82a9368eae200f2e2ed52db5ea95fae4c5327f9a97c665e0ac0c38979dcf02c6",
+      "internal/plugins/externals/ebpf/internal/offset/tcp_reference_test.go": "4ad18b2fc6f75479e617403eba5c91dec4da6f67ac382e4488312fa62d8ec655"
+    },
+    "scope": "Three cold starts on isolated amd64 Linux 6.1, with BTF disabled for discovery and 17 inferred base offsets compared to BTF as an independent oracle. Does not replace final native ARM64/CNI/long-flow acceptance."
+  }
+}

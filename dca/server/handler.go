@@ -106,6 +106,14 @@ func (h *handler) send(res *ws.DCAResponse) {
 			Code:      500,
 		}
 	}
+	// Older DataKit versions use the numeric error code for Pipeline test
+	// validation failures. Keep this compatibility mapping local to that route.
+	if !res.Success && res.ErrorCode == "400" && h.c.Request != nil && h.c.Request.URL.Path == "/api/datakit/pipelines/test" {
+		res.ErrorCode = "params.pipeline.syntax_invalid"
+		if strings.HasPrefix(res.Message, "invalid sample:") {
+			res.ErrorCode = "params.pipeline.sample_invalid"
+		}
+	}
 	normalizeDCAResponse(res)
 
 	h.c.JSON(http.StatusOK, res)

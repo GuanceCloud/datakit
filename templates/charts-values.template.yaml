@@ -217,6 +217,15 @@ podAnnotations:
     ]
 
 
+## Node labels required for scheduling the DataKit workload. Values must be strings.
+## Empty by default: the DaemonSet covers all eligible nodes.
+nodeSelector: {}
+
+## Native Kubernetes affinity rules for the DataKit workload.
+## Use required node affinity to restrict nodes; preferred rules do not limit coverage.
+## When combined with nodeSelector, both hard constraints must be satisfied.
+affinity: {}
+
 ## @param tolerations - array - optional
 ## Allow the DataKit workload to schedule on tainted nodes (requires Kubernetes >= 1.6)
 #

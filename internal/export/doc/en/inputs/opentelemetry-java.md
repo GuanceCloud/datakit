@@ -3,7 +3,6 @@ title     : 'OpenTelemetry Java'
 summary   : 'Tracing Java applications with OpenTelemetry'
 tagsGroup: 'Observability Tools'
 tags:
-  - 'LANGUAGE'
   - 'TRACING'
 __int_icon: 'icon/opentelemetry'
 ---

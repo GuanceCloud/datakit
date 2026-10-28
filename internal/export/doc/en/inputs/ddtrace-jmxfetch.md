@@ -3,7 +3,6 @@ title     : 'DDTrace JMX'
 summary   : 'Collect JVM JMX metrics through the DDTrace Java Agent'
 tagsGroup: 'Observability Tools'
 tags:
-  - 'LANGUAGE'
   - 'METRICS'
 __int_icon: 'icon/ddtrace'
 ---

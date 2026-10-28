@@ -3,7 +3,6 @@ title     : 'DDTrace Python'
 summary   : 'Tracing Python applications with DDTrace'
 tagsGroup: 'Observability Tools'
 tags:
-  - 'LANGUAGE'
   - 'METRICS'
   - 'TRACING'
   - 'PROFILE'

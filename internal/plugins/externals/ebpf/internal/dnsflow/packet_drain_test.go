@@ -230,3 +230,12 @@ func TestNativeDNSCaptureCancelsContinuousInvalidTraffic(t *testing.T) {
 		t.Fatal("invalid packets unexpectedly became DNS records")
 	}
 }
+
+func TestPacketStatsWrapStillInvalidatesDNSLossEpoch(t *testing.T) {
+	if got := packetStatsDelta(2, 0xffffffff); got != 3 {
+		t.Fatalf("wrapped drop delta = %d, want 3", got)
+	}
+	if got := packetStatsDelta(2, 2); got != 0 {
+		t.Fatalf("unchanged drop delta = %d, want 0", got)
+	}
+}

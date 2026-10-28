@@ -3,7 +3,6 @@ title     : 'Profiling .Net'
 summary   : '.Net Profiling 集成'
 tagsGroup: '可观测工具'
 tags:
-  - '语言'
   - '性能分析'
 __int_icon: 'icon/profiling'
 ---

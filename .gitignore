@@ -139,3 +139,6 @@ iss-docs-*/
 
 # Local Pipeline performance experiments; published summary lives in docs/specs.
 /internal/pipeline/benchmarks/
+
+# Local Guance diagnostic reports.
+/owl-reports/

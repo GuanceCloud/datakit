@@ -54,6 +54,7 @@
 #define DK_LEGACY_CONST_offset_sk_max_ack_backlog (DK_LEGACY_CONST_MAGIC | 0x02CULL)
 #define DK_LEGACY_CONST_offset_ct_rx_skb (DK_LEGACY_CONST_MAGIC | 0x02DULL)
 #define DK_LEGACY_CONST_offset_ct_rx_name (DK_LEGACY_CONST_MAGIC | 0x02EULL)
+#define DK_LEGACY_CONST_offset_tcp_total_retrans (DK_LEGACY_CONST_MAGIC | 0x02FULL)
 
 #define LOAD_OFFSET(param, var)                                                                    \
     do                                                                                             \
@@ -82,6 +83,7 @@ const volatile __u64 offset_tcp_sk_srtt_us = 0;
 const volatile __u64 offset_tcp_sk_mdev_us = 0;
 const volatile __u64 offset_tcp_segs_in = 0;
 const volatile __u64 offset_tcp_segs_out = 0;
+const volatile __u64 offset_tcp_total_retrans = 0;
 const volatile __u64 offset_inet_cork_fl = 0;
 const volatile __u64 offset_flowi4_saddr = 0;
 const volatile __u64 offset_flowi4_daddr = 0;

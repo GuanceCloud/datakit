@@ -5,6 +5,7 @@ package l4log
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"testing"
 
 	"golang.org/x/net/http2"
@@ -15,8 +16,9 @@ func TestAuditTCPSequenceWrap(t *testing.T) {
 	sr := newStreamReassembler(8, 65536, true)
 	_ = sr.Push(0xfffffffa, 0, []byte("abcd"), 1)
 	got := sr.Push(0xfffffffe, 0, []byte("efgh"), 2)
-	if got.Retransmit || len(got.Deliveries) != 1 {
-		t.Fatalf("in-order segment across wrap: retransmit=%v deliveries=%d nextSeq=%d; expected delivery", got.Retransmit, len(got.Deliveries), sr.nextSeq)
+	gotDeliveries := slices.Collect(got.deliveries)
+	if got.Retransmit || len(gotDeliveries) != 1 {
+		t.Fatalf("in-order segment across wrap: retransmit=%v deliveries=%d nextSeq=%d; expected delivery", got.Retransmit, len(gotDeliveries), sr.nextSeq)
 	}
 }
 func TestAuditRTTAvoidsAmbiguousRetransmission(t *testing.T) {
@@ -46,7 +48,7 @@ func TestAuditIdleEvictionDoesNotInventClose(t *testing.T) {
 	pool := newConnMap()
 	pool.insert(key, val)
 	conns := &TCPConns{nsUID: "42"}
-	conns.feedNetworkLog(pool, false, false, true, []string{"10.0.0.1"})
+	conns.feedNetworkLog(pool, false, false, true, true, []string{"10.0.0.1"})
 	var closes int64
 	for _, v := range conns.agg.data {
 		closes += v.tcpClosed
@@ -69,11 +71,13 @@ func TestSequenceWrapReorderAndOverlap(t *testing.T) {
 	s.Push(0xfffffff8, 0, []byte("abcd"), 1)
 	s.Push(2, 0, []byte("kl"), 2)
 	got := s.Push(0xfffffffc, 0, []byte("efghij"), 3)
-	if s.nextSeq != 4 || len(got.Deliveries) != 2 {
+	gotDeliveries := slices.Collect(got.deliveries)
+	if s.nextSeq != 4 || len(gotDeliveries) != 2 {
 		t.Fatalf("wrap drain: %+v next=%d", got, s.nextSeq)
 	}
 	got = s.Push(2, 0, []byte("klmn"), 4)
-	if len(got.Deliveries) != 1 || string(got.Deliveries[0].Payload) != "mn" {
+	gotDeliveries = slices.Collect(got.deliveries)
+	if len(gotDeliveries) != 1 || string(gotDeliveries[0].Payload) != "mn" {
 		t.Fatalf("wrap overlap: %+v", got)
 	}
 }

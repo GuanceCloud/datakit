@@ -11,6 +11,7 @@ const mockGetPipelineDetail = jest.fn();
 const mockCreatePipeline = jest.fn();
 const mockDeletePipeline = jest.fn();
 const mockUpdatePipeline = jest.fn();
+let mockTranslate = (key: string) => key;
 
 jest.mock('react-router-dom', () => ({
   useBlocker: () => ({ state: 'unblocked' }),
@@ -18,7 +19,7 @@ jest.mock('react-router-dom', () => ({
 
 jest.mock('src/hooks/useIsAdmin', () => ({
   __esModule: true,
-  useIsAdmin: () => mockIsAdmin(),
+  useCanManageDatakit: () => mockIsAdmin(),
 }));
 
 jest.mock('src/helper/helper', () => ({
@@ -44,7 +45,7 @@ jest.mock('src/components/DCAEditor/DCAEditor', () => ({
 
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string) => key,
+    t: (key: string) => mockTranslate(key),
   }),
 }));
 
@@ -60,6 +61,7 @@ jest.mock('../DkInfo', () => {
 jest.mock('antd', () => {
   const React = require('react');
   return {
+    Checkbox: ({ children, checked, onChange }: any) => <label><input type="checkbox" checked={checked} onChange={onChange} />{children}</label>,
     Button: ({ children, onClick, disabled }: any) => <button disabled={disabled} onClick={onClick}>{children}</button>,
     Dropdown: ({ children, menu }: any) => (
       <div>
@@ -81,7 +83,7 @@ jest.mock('antd', () => {
       ],
       Item: ({ children, help }: any) => <div>{children}{help ? <span>{help}</span> : null}</div>,
     }),
-    Input: ({ value, onChange }: any) => <input value={value} onChange={onChange} />,
+    Input: ({ value, onChange, placeholder }: any) => <input value={value} onChange={onChange} placeholder={placeholder} />,
     Modal: Object.assign(({ open, onOk, onCancel, children }: any) => open ? (
       <div>
         {children}
@@ -127,6 +129,8 @@ function renderPipeline(datakit?: any) {
 
 describe('Pipeline', () => {
   beforeEach(() => {
+    mockTranslate = (key: string) => key;
+    mockIsAdmin.mockReturnValue(true);
     jest.clearAllMocks();
     mockGetPipelineList.mockResolvedValue([null, [
       { fileName: 'default.p', category: '', content: 'default-content', fileDir: '/usr/local/datakit/pipeline' },
@@ -146,6 +150,23 @@ describe('Pipeline', () => {
     mockValidateFields.mockResolvedValue({ fileName: 'new-file.p' });
   });
 
+  it.each([
+    ['zh-CN', '名称不能为空，且需要以 .p 结尾'],
+    ['en-US', 'The name cannot be empty and needs to end with .p'],
+  ])('shows a translated filename error using the real %s resources', async (language, expected) => {
+    const i18n = require('i18next').createInstance();
+    await i18n.init({ lng: language, resources: {
+      'zh-CN': { translation: require('../../../i18n/locales/zh-CN/translation.json') },
+      'en-US': { translation: require('../../../i18n/locales/en-US/translation.json') },
+    } });
+    mockTranslate = (key: string) => i18n.t(key);
+    renderPipeline();
+    fireEvent.click(screen.getByText(i18n.t('pipeline.new_pipeline')));
+    fireEvent.change(screen.getAllByRole('textbox').slice(-1)[0], { target: { value: 'invalid-name' } });
+    expect(screen.getByText(expected)).toBeInTheDocument();
+    expect(screen.queryByText('file_name_invalid_message')).not.toBeInTheDocument();
+  });
+
   it('loads pipeline files and shows selected file details', async () => {
     renderPipeline();
 
@@ -158,14 +179,14 @@ describe('Pipeline', () => {
       expect(mockGetPipelineDetail).toHaveBeenCalledWith(expect.objectContaining({ id: 'dk-1' }), 'default.p', '');
     });
     expect(await screen.findByText('selected pipeline content')).toBeInTheDocument();
-    expect(screen.getByText(/file_path： \/usr\/local\/datakit\/pipeline\/default.p/)).toBeInTheDocument();
+    expect(screen.getByText('/usr/local/datakit/pipeline/default.p')).toBeInTheDocument();
   });
 
   it('switches category and shows files from the selected category', async () => {
     renderPipeline();
 
     expect(await screen.findByText('default.p')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'metric' }));
+    fireEvent.click(screen.getByRole('button', { name: 'pipeline/metric/' }));
 
     expect(await screen.findByText('metric.p')).toBeInTheDocument();
   });

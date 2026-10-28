@@ -95,7 +95,7 @@ func TestDNSFlowTracerRunHandlesNilInputs(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		NewDNSFlowTracer().Run(ctx, nil, nil, nil)
+		NewDNSFlowTracer().Run(ctx, nil, nil, nil, time.Minute)
 	}()
 
 	select {
@@ -108,7 +108,7 @@ func TestDNSFlowTracerRunHandlesNilInputs(t *testing.T) {
 	go func() {
 		defer close(done)
 		var tracer *DNSFlowTracer
-		tracer.Run(ctx, nil, nil, nil)
+		tracer.Run(ctx, nil, nil, nil, time.Minute)
 	}()
 
 	select {
@@ -253,6 +253,7 @@ func TestDNSFlowAggLimitDropsNewKeysAndKeepsExisting(t *testing.T) {
 	second := first
 	second.TransactionID = 2
 	second.ClientPort = 53002
+	second.ClientIP[3]++
 
 	if err := agg.Append(first, DNSStats{RCODE: 0, RespTime: time.Millisecond, QueryDomain: "first.example"}); err != nil {
 		t.Fatalf("append first dns stat: %v", err)
@@ -349,5 +350,57 @@ func BenchmarkDNSFullPendingTable(b *testing.B) {
 	b.ResetTimer()
 	for n := 0; n < b.N; n++ {
 		tracer.updateDNSStats(packet, nil)
+	}
+}
+
+func TestDNSReportingUsesConfiguredInterval(t *testing.T) {
+	tracer := NewDNSFlowTracer()
+	ctx, cancel := context.WithCancel(context.Background())
+	readerDone, done := make(chan struct{}), make(chan struct{})
+	close(readerDone)
+	snapshots := make(chan FlowAgg, 2)
+	key := DNSQAKey{IsUDP: true, IsV4: true, ClientPort: 40000, ServerPort: 53,
+		ClientIP: [4]uint32{0, 0, 0, 0x0100000a}, ServerIP: [4]uint32{0, 0, 0, 0x0200000a},
+		Question: "interval.test", QuestionType: "A"}
+	now := time.Now()
+	for id := uint16(1); id <= 2; id++ {
+		key.Question = fmt.Sprintf("interval-%d.test", id)
+		key.TransactionID = id
+		key.ClientPort++
+		for _, info := range []*DNSPacketInfo{
+			{Key: key, TS: now, QueryDomain: key.Question, QueryType: key.QuestionType},
+			{Key: key, TS: now.Add(time.Millisecond), QR: true, QueryDomain: key.Question, QueryType: key.QuestionType},
+		} {
+			if !tracer.enqueueDNSPacket(ctx, info) {
+				t.Fatal("fixture packet dropped")
+			}
+		}
+	}
+	const interval = 100 * time.Millisecond
+	started := time.Now()
+	go func() {
+		defer close(done)
+		tracer.runPackets(ctx, readerDone, nil, interval, func(snapshot FlowAgg) { snapshots <- snapshot })
+	}()
+	defer func() { cancel(); <-done }()
+	select {
+	case snapshot := <-snapshots:
+		if time.Since(started) < interval || snapshot.Len() != 1 {
+			t.Fatal("incorrect reporting interval or split aggregate")
+		}
+		for _, value := range snapshot.data {
+			if value.count != 2 {
+				t.Fatal("window lost transactions", value.count)
+			}
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("reporting ignored configured interval")
+	}
+	cancel()
+	<-done
+	select {
+	case <-snapshots:
+		t.Fatal("shutdown replayed exported window")
+	default:
 	}
 }

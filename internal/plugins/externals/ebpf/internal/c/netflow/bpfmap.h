@@ -13,15 +13,9 @@
 
 /* Authoritative state must never silently evict a live connection. */
 HASH_MAP(bpfmap_flows, struct flow_key, struct flow_snapshot, 65536);
-/* This is a dependent payload, not another connection tracker. Its generation
- * and lifetime belong to bpfmap_flows; allocate memory only for admitted TCP. */
-struct bpf_map_def SEC("maps/bpfmap_flow_faults") bpfmap_flow_faults = {
-    .type = BPF_MAP_TYPE_HASH,
-    .key_size = sizeof(struct fault_key),
-    .value_size = sizeof(struct flow_faults),
-    .max_entries = 65536,
-    .map_flags = BPF_F_NO_PREALLOC,
-};
+/* This dependent payload shares the flow generation and lifetime. Preallocate
+ * storage: tracing probes must not enter the allocator on connection updates. */
+HASH_MAP(bpfmap_flow_faults, struct fault_key, struct flow_faults, 65536);
 HASH_MAP(bpfmap_sockets, __u64, struct socket_identity, 65536);
 struct io_call
 {
@@ -76,8 +70,8 @@ struct connect_call
     struct connection_info conn;
 };
 HASH_MAP(bpfmap_connect_call, __u64, struct connect_call, 4096);
-HASH_MAP(bpfmap_connect_failures, __u64, struct connect_failure, 8192);
-HASH_MAP(bpfmap_udp_errors, __u64, struct connect_failure, 4096);
+HASH_MAP(bpfmap_connect_failures, struct socket_error_key, struct connect_failure, 8192);
+HASH_MAP(bpfmap_udp_errors, struct socket_error_key, struct connect_failure, 4096);
 HASH_MAP(bpfmap_listener_stats, struct connection_info, struct listener_stats, 2048);
 enum
 {
@@ -106,6 +100,46 @@ static __always_inline void record_failure(__u32 reason)
     __u64 *n = bpf_map_lookup_elem(&bpfmap_netflow_update_fail, &reason);
     if (n)
         __sync_fetch_and_add(n, 1);
+}
+enum diagnostic_map
+{
+    DIAG_FLOW_FAULTS,
+    DIAG_CONNECT_FAILURES,
+    DIAG_UDP_ERRORS,
+    DIAG_LISTENERS,
+    DIAG_MAP_MAX
+};
+enum diagnostic_reason
+{
+    DIAG_CAPACITY,
+    DIAG_MEMORY,
+    DIAG_EXISTS,
+    DIAG_MISSING,
+    DIAG_OTHER,
+    DIAG_REASON_MAX
+};
+struct bpf_map_def SEC("maps/bpfmap_diagnostic_failures") bpfmap_diagnostic_failures = {
+    .type = BPF_MAP_TYPE_ARRAY,
+    .key_size = sizeof(__u32),
+    .value_size = sizeof(__u64),
+    .max_entries = DIAG_MAP_MAX * DIAG_REASON_MAX,
+};
+static __always_inline void diagnostic_failure(__u32 map, long error)
+{
+    __u32 reason = DIAG_OTHER;
+    if (error == -7) /* E2BIG: hash map capacity */
+        reason = DIAG_CAPACITY;
+    else if (error == -12) /* ENOMEM */
+        reason = DIAG_MEMORY;
+    else if (error == -17) /* EEXIST */
+        reason = DIAG_EXISTS;
+    else if (error == -2) /* ENOENT */
+        reason = DIAG_MISSING;
+    __u32 index = map * DIAG_REASON_MAX + reason;
+    __u64 *n = bpf_map_lookup_elem(&bpfmap_diagnostic_failures, &index);
+    if (n)
+        __sync_fetch_and_add(n, 1);
+    record_failure(FAIL_DIAGNOSTIC);
 }
 // Concurrent writers increment a count and generation around every mutable
 // snapshot. Userspace accepts two copies only when both are idle and unchanged.
@@ -163,7 +197,10 @@ static __always_inline struct socket_identity *socket_identity_seed(struct sock 
         initial->conn = *conn;
         initial->direction = direction;
         if (direction == CONN_DIRECTION_UNKNOWN && (conn->meta & CONN_L4_MASK) == CONN_L4_TCP)
+        {
             read_tcp_segment_counts(sk, &initial->packets_in_base, &initial->packets_out_base);
+            read_tcp_retransmits(sk, &initial->retransmits_base);
+        }
         bpf_map_update_elem(&bpfmap_sockets, &ptr, initial, BPF_NOEXIST);
         id = bpf_map_lookup_elem(&bpfmap_sockets, &ptr);
     }
@@ -234,10 +271,10 @@ static __always_inline struct flow_snapshot *flow_for(struct sock *sk, struct co
         if (!bpf_map_lookup_elem(&bpfmap_flow_faults, &fault_key))
         {
             __builtin_memset(&seed.faults, 0, sizeof(seed.faults));
-            if (bpf_map_update_elem(&bpfmap_flow_faults, &fault_key, &seed.faults, BPF_NOEXIST) <
-                    0 &&
-                !bpf_map_lookup_elem(&bpfmap_flow_faults, &fault_key))
-                record_failure(FAIL_DIAGNOSTIC);
+            long error =
+                bpf_map_update_elem(&bpfmap_flow_faults, &fault_key, &seed.faults, BPF_NOEXIST);
+            if (error < 0 && !bpf_map_lookup_elem(&bpfmap_flow_faults, &fault_key))
+                diagnostic_failure(DIAG_FLOW_FAULTS, error);
         }
     }
     if (!created)
@@ -363,6 +400,7 @@ static __always_inline void sample_faults(struct sock *sk, struct flow_snapshot 
         faults->flags |= 4;
     }
     int was_valid = faults->flags & 1;
+    __u32 previous_unacked = faults->unacked_bytes;
     faults->flags &= ~1U;
     faults->unacked_bytes = 0;
     faults->unsent_bytes = 0;
@@ -388,9 +426,6 @@ static __always_inline void sample_faults(struct sock *sk, struct flow_snapshot 
         bpf_probe_read(&rcv, 4, (__u8 *)sk + rcv_offset) ||
         bpf_probe_read(&wnd, 4, (__u8 *)sk + wnd_offset))
         return;
-    if (!was_valid || una != faults->snd_una)
-        faults->ack_progress_at = now;
-    faults->snd_una = una;
     __u32 write = 0, copied = 0;
     if (bpf_probe_read(&write, 4, (__u8 *)sk + load_offset_write_seq()) ||
         bpf_probe_read(&copied, 4, (__u8 *)sk + load_offset_copied_seq()))
@@ -400,6 +435,12 @@ static __always_inline void sample_faults(struct sock *sk, struct flow_snapshot 
     /* A racing or pre-establishment sequence snapshot is unavailable, not huge. */
     if (unacked > 0x7fffffffU || unsent > 0x7fffffffU || unread > 0x7fffffffU)
         return;
+    /* Idle time is not a blocked send. Start the no-progress reference when
+     * outstanding data is first observed, and reset it when the queue drains.
+     * This needs no additional socket state or periodic sampling. */
+    if (!was_valid || !previous_unacked || !unacked || una != faults->snd_una)
+        faults->ack_progress_at = now;
+    faults->snd_una = una;
     faults->unacked_bytes = unacked;
     faults->unsent_bytes = unsent;
     faults->unread_bytes = unread;
@@ -409,8 +450,9 @@ static __always_inline void sample_faults(struct sock *sk, struct flow_snapshot 
 static __always_inline void sample_tcp(struct sock *sk, struct flow_snapshot *flow)
 {
     sample_faults(sk, flow, 0);
+    __u32 state = read_tcp_state(sk);
     // A completed I/O is not handshake evidence under TCP Fast Open.
-    if (read_tcp_state(sk) == TCP_ESTABLISHED)
+    if (state == TCP_ESTABLISHED)
         flow->tcp.state_transitions |= 1 << TCP_ESTABLISHED;
     __u32 in = 0, out = 0;
     read_tcp_segment_counts(sk, &in, &out);
@@ -420,8 +462,18 @@ static __always_inline void sample_tcp(struct sock *sk, struct flow_snapshot *fl
     struct socket_identity *id = bpf_map_lookup_elem(&bpfmap_sockets, &ptr);
     /* A socket first seen through I/O can predate this attachment. Count
      * segments since its first instrumented entry, not its previous lifetime. */
-    flow->stats.recv_packets = (__u32)(in - (id ? id->packets_in_base : 0));
-    flow->stats.sent_packets = (__u32)(out - (id ? id->packets_out_base : 0));
+    __u32 in_base = id ? id->packets_in_base : 0;
+    __u32 out_base = id ? id->packets_out_base : 0;
+    /* tcp_disconnect clears counters after abortive close. Those terminal
+     * zeros are neither modulo wraps nor pre-attachment subtraction. */
+    if (state != TCP_CLOSE || in >= (__u32)(in_base + flow->stats.recv_packets))
+        flow->stats.recv_packets = (__u32)(in - in_base);
+    if (state != TCP_CLOSE || out >= (__u32)(out_base + flow->stats.sent_packets))
+        flow->stats.sent_packets = (__u32)(out - out_base);
+    __u32 retransmits = 0, retransmits_base = id ? id->retransmits_base : 0;
+    if (!read_tcp_retransmits(sk, &retransmits) &&
+        (state != TCP_CLOSE || retransmits >= (__u32)(retransmits_base + flow->tcp.retransmits)))
+        flow->tcp.retransmits = retransmits - retransmits_base;
     struct connection_tcp_stats rtt = {};
     read_tcp_rtt(sk, &rtt);
     if (rtt.rtt)

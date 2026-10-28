@@ -15,16 +15,16 @@ func TestHTTP2LogGetElemHonorsStreamLimit(t *testing.T) {
 	if first == nil {
 		t.Fatal("first stream was not created")
 	}
-	if second := h2log.GetElem(2); second != nil {
+	if second := h2log.GetElem(3); second != nil {
 		t.Fatal("second stream was created after stream limit was reached")
 	}
 
 	first.hFinished = true
-	second := h2log.GetElem(2)
+	second := h2log.GetElem(5)
 	if second == nil {
 		t.Fatal("second stream was not created after finished stream cleanup")
 	}
-	if len(h2log.elems) != 1 || h2log.elems[0].streamid != 2 {
+	if len(h2log.elems) != 1 || h2log.elems[0].streamid != 5 {
 		t.Fatalf("unexpected stream state: %+v", h2log.elems)
 	}
 }

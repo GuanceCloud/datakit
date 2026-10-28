@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"time"
 
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/netrole"
+
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/netflow"
 )
@@ -50,8 +52,8 @@ const (
 )
 
 type TCPMetrics struct {
-	BytesRead    int `json:"bytes_read"`
-	BytesWritten int `json:"bytes_written"`
+	BytesRead    int64 `json:"bytes_read"`
+	BytesWritten int64 `json:"bytes_written"`
 
 	RTT    int64 `json:"rtt"`     // us
 	RTTVar int64 `json:"rtt_var"` // us
@@ -97,10 +99,10 @@ type PktChunk struct {
 
 	macCount   int
 	macEntries [2]pktChunkMACEntry
-	extraMAC   map[string]string
+	extraMAC   map[string]uint32
 	MACMap     map[string]string `json:"mac_map"`
 	TCPColName []string          `json:"tcp_series_col_name"`
-	TCPSreries []PktTCPHdr       `json:"tcp_series"`
+	TCPSreries []packetTCPHeader `json:"tcp_series"`
 
 	RxBytes int `json:"rx_bytes"`
 	TxBytes int `json:"tx_bytes"`
@@ -121,7 +123,7 @@ type PktChunk struct {
 
 type pktChunkMACEntry struct {
 	mac string
-	id  string
+	id  uint32
 }
 
 func (chunk *PktChunk) appendJSON(buf []byte) []byte {
@@ -141,7 +143,7 @@ func (chunk *PktChunk) appendJSON(buf []byte) []byte {
 		if i > 0 {
 			buf = append(buf, ',')
 		}
-		buf = appendPktTCPHdrJSON(buf, item)
+		buf = item.appendJSON(buf)
 	}
 	buf = append(buf, `],"rx_bytes":`...)
 	buf = strconv.AppendInt(buf, int64(chunk.RxBytes), 10)
@@ -176,7 +178,7 @@ func (chunk *PktChunk) appendJSONMACMap(buf []byte) []byte {
 		}
 		buf = strconv.AppendQuote(buf, chunk.macEntries[i].mac)
 		buf = append(buf, ':')
-		buf = strconv.AppendQuote(buf, chunk.macEntries[i].id)
+		buf = appendPacketMACIndex(buf, chunk.macEntries[i].id)
 		wrote++
 	}
 	for mac, id := range chunk.extraMAC {
@@ -185,7 +187,7 @@ func (chunk *PktChunk) appendJSONMACMap(buf []byte) []byte {
 		}
 		buf = strconv.AppendQuote(buf, mac)
 		buf = append(buf, ':')
-		buf = strconv.AppendQuote(buf, id)
+		buf = appendPacketMACIndex(buf, id)
 		wrote++
 	}
 	buf = append(buf, '}')
@@ -193,6 +195,10 @@ func (chunk *PktChunk) appendJSONMACMap(buf []byte) []byte {
 }
 
 func (chunk *PktChunk) GetMacID(mac string) string {
+	return strconv.FormatUint(uint64(chunk.macIndex(mac)), 10)
+}
+
+func (chunk *PktChunk) macIndex(mac string) uint32 {
 	for i := 0; i < chunk.macCount; i++ {
 		if chunk.macEntries[i].mac == mac {
 			return chunk.macEntries[i].id
@@ -205,7 +211,7 @@ func (chunk *PktChunk) GetMacID(mac string) string {
 		}
 	}
 
-	id := strconv.Itoa(chunk.macCount + len(chunk.extraMAC) + 1)
+	id := uint32(chunk.macCount + len(chunk.extraMAC) + 1)
 	if chunk.macCount < len(chunk.macEntries) {
 		chunk.markMessageDirty()
 		chunk.macEntries[chunk.macCount] = pktChunkMACEntry{
@@ -217,7 +223,7 @@ func (chunk *PktChunk) GetMacID(mac string) string {
 	}
 
 	if chunk.extraMAC == nil {
-		chunk.extraMAC = make(map[string]string, 2)
+		chunk.extraMAC = make(map[string]uint32, 2)
 	}
 	chunk.markMessageDirty()
 	chunk.extraMAC[mac] = id
@@ -366,16 +372,17 @@ func (rtt *RTT) getRTT() int64 {
 }
 
 type TCPLog struct {
-	roleFact  bool
-	direction conndirection
-	reuseConn bool
-	rstPkt    bool
+	roleSource netrole.Source
+	direction  conndirection
+	reuseConn  bool
+	rstPkt     bool
 
 	rtt RTT
 
-	flowTracker *tcpFlowTracker
+	flowTracker *tcpByteTracker
 
-	tcpState tcpStatus
+	tcpState     tcpStatus
+	synDirection int8
 
 	// common info
 	//
@@ -398,19 +405,45 @@ type TCPLog struct {
 	chunk   []*PktChunk
 }
 
-func (tcpl *TCPLog) classifyPacket(txRx int8, cnt []byte, ln *PktTCPHdr) streamPushResult {
-	if tcpl.flowTracker == nil {
-		tcpl.flowTracker = newTCPSeqTracker(8, 64*1024)
+// Handshake identity survives byte-history eviction and is shared by active and
+// retained generations. A SYN-ACK also identifies a new connection when its SYN
+// was not captured.
+func (tcpl *TCPLog) matchesHandshake(dir int8, ln *PktTCPHdr) bool {
+	if tcpl.synfinTS[0] == 0 {
+		return false
 	}
+	if ln.Flags.HasFlag(TCPACK) {
+		return (tcpl.synDirection == 0 || dir != tcpl.synDirection) &&
+			tcpl.synSeq == ln.AckSeq-1 && (tcpl.synfinTS[1] == 0 || tcpl.synAckSeq == ln.Seq)
+	}
+	return (tcpl.synDirection == 0 || dir == tcpl.synDirection) && tcpl.synSeq == ln.Seq
+}
 
-	// Pure ACK packets don't contribute payload bytes to the stream reassembler.
+func (tcpl *TCPLog) startsNewGeneration(dir int8, ln *PktTCPHdr) bool {
+	if tcpl.matchesHandshake(dir, ln) {
+		return false
+	}
+	// Opposite initial SYNs during a handshake can be simultaneous open.
+	if !ln.Flags.HasFlag(TCPACK) && tcpl.synDirection != 0 && dir != tcpl.synDirection &&
+		(tcpl.tcpState == TCPSYNSend || tcpl.tcpState == TCPSYNRcvd) {
+		return false
+	}
+	return true
+}
+
+func (tcpl *TCPLog) classifyPacket(txRx int8, payloadSize int64, ln *PktTCPHdr) streamPushResult {
+	// Pure ACK packets do not contribute TCP payload bytes.
 	// We still keep TCP state transitions below, but they are not treated as
 	// retransmissions on the hot path here.
-	if len(cnt) == 0 && !ln.Flags.HasFlag(TCPSYN) && !ln.Flags.HasFlag(TCPFIN) && !ln.Flags.HasFlag(TCPRST) {
+	if payloadSize == 0 && !ln.Flags.HasFlag(TCPSYN) && !ln.Flags.HasFlag(TCPFIN) && !ln.Flags.HasFlag(TCPRST) {
 		return streamPushResult{}
 	}
 
-	return tcpl.flowTracker.Push(txRx, ln.Seq, ln.Flags, cnt, ln.TS)
+	if tcpl.flowTracker == nil {
+		tcpl.flowTracker = newTCPByteTracker(8)
+	}
+
+	return tcpl.flowTracker.Push(txRx, ln.Seq, ln.Flags, int(payloadSize))
 }
 
 func (tcpl *TCPLog) GetPktChunk(nxt bool, forceNew bool) *PktChunk {
@@ -430,11 +463,21 @@ func (tcpl *TCPLog) GetPktChunk(nxt bool, forceNew bool) *PktChunk {
 	if forceNew || (nxt && diff >= 0 &&
 		(!isFINChunk(c.chunkKind) || diff > 64)) {
 		tcpl.chunkID++
-		c = &PktChunk{
-			ChunkID:      tcpl.chunkID,
-			messageDirty: true,
+		limit := netlogMaxChunksPerConn()
+		if limit > 0 && len(tcpl.chunk) >= limit {
+			// The oldest live chunk would be evicted below. It has never been
+			// detached for encoding, so its bounded packet backing is reusable.
+			c = tcpl.chunk[0]
+			series := c.TCPSreries[:0]
+			clear(c.TCPSreries)
+			*c = PktChunk{ChunkID: tcpl.chunkID, messageDirty: true, TCPSreries: series}
+			copy(tcpl.chunk, tcpl.chunk[1:])
+			tcpl.chunk[len(tcpl.chunk)-1] = c
+			exporter.AddCacheEvictions("l4log", "tcp_chunks", "max_chunks_per_conn", 1)
+		} else {
+			c = &PktChunk{ChunkID: tcpl.chunkID, messageDirty: true}
+			tcpl.chunk = append(tcpl.chunk, c)
 		}
-		tcpl.chunk = append(tcpl.chunk, c)
 		tcpl.trimChunksByLimit()
 		tcpl.rtt.toNext()
 	}
@@ -450,8 +493,9 @@ func (tcpl *TCPLog) trimChunksByLimit() {
 
 	drop := len(tcpl.chunk) - limit
 	clearPktChunks(tcpl.chunk[:drop])
-	kept := append([]*PktChunk(nil), tcpl.chunk[drop:]...)
-	tcpl.chunk = kept
+	copy(tcpl.chunk, tcpl.chunk[drop:])
+	clear(tcpl.chunk[limit:])
+	tcpl.chunk = tcpl.chunk[:limit]
 	exporter.AddCacheEvictions("l4log", "tcp_chunks", "max_chunks_per_conn", drop)
 }
 
@@ -482,23 +526,24 @@ func calSeqOffset(seq, ack, seqPos, ackPos uint32, seqPosFlag, ackPosFlag bool, 
 }
 
 func (tcpl *TCPLog) Handle(txRx int8, cnt []byte, cntLen int64, ln *PktTCPHdr, k *PMeta, scale int) (pktState int8) {
-	trackerRes := tcpl.classifyPacket(txRx, cnt, ln)
+	trackerRes := tcpl.classifyPacket(txRx, cntLen, ln)
 	chunk := tcpl.GetPktChunk(true, trackerRes.Gap)
 	chunk.markMessageDirty()
 	if enableNetlog {
-		lnCpy := *ln
+		lnCpy := packetTCPHeader{TS: ln.TS, TCPPayloadSize: int64(ln.TCPPayloadSize),
+			Seq: ln.Seq, AckSeq: ln.AckSeq, Win: ln.Win, Flags: ln.Flags, TXRX: txRx}
 		switch txRx {
 		case directionRX:
-			lnCpy.DstMAC = chunk.GetMacID(lnCpy.DstMAC)
-			lnCpy.SrcMAC = chunk.GetMacID(lnCpy.SrcMAC)
+			lnCpy.DstMAC = chunk.macIndex(ln.DstMAC)
+			lnCpy.SrcMAC = chunk.macIndex(ln.SrcMAC)
 
 			lnCpy.Seq, lnCpy.AckSeq, chunk.RxSeqPos, chunk.TxSeqPos,
 				chunk.setFlag[1], chunk.setFlag[0] = calSeqOffset(
 				lnCpy.Seq, lnCpy.AckSeq, chunk.RxSeqPos, chunk.TxSeqPos,
 				chunk.setFlag[1], chunk.setFlag[0], lnCpy.Flags)
 		case directionTX:
-			lnCpy.SrcMAC = chunk.GetMacID(lnCpy.SrcMAC)
-			lnCpy.DstMAC = chunk.GetMacID(lnCpy.DstMAC)
+			lnCpy.SrcMAC = chunk.macIndex(ln.SrcMAC)
+			lnCpy.DstMAC = chunk.macIndex(ln.DstMAC)
 
 			lnCpy.Seq, lnCpy.AckSeq, chunk.TxSeqPos, chunk.RxSeqPos,
 				chunk.setFlag[0], chunk.setFlag[1] = calSeqOffset(
@@ -527,9 +572,9 @@ func (tcpl *TCPLog) Handle(txRx int8, cnt []byte, cntLen int64, ln *PktTCPHdr, k
 		}
 	}
 	if txRx == directionRX {
-		tcpl.metric.BytesRead += trackerRes.NewBytes
+		tcpl.metric.BytesRead += int64(trackerRes.NewBytes)
 	} else if txRx == directionTX {
-		tcpl.metric.BytesWritten += trackerRes.NewBytes
+		tcpl.metric.BytesWritten += int64(trackerRes.NewBytes)
 	}
 
 	switch txRx {
@@ -566,6 +611,9 @@ func (tcpl *TCPLog) Handle(txRx int8, cnt []byte, cntLen int64, ln *PktTCPHdr, k
 
 	if ln.Flags.HasFlag(TCPSYN) {
 		chunk.chunkKind |= chunkKindSYN
+		if tcpl.tcpState >= TCPEstablished && tcpl.matchesHandshake(txRx, ln) {
+			return pktState
+		}
 
 		if scale > 0 {
 			switch txRx {
@@ -580,7 +628,12 @@ func (tcpl *TCPLog) Handle(txRx int8, cnt []byte, cntLen int64, ln *PktTCPHdr, k
 			tcpl.synAckSeq = ln.Seq
 			tcpl.synfinTS[1] = ln.TS
 			if tcpl.synfinTS[0] == 0 {
+				tcpl.synSeq = ln.AckSeq - 1
 				tcpl.synfinTS[0] = ln.TS
+				tcpl.synDirection = directionTX
+				if txRx == directionTX {
+					tcpl.synDirection = directionRX
+				}
 			}
 
 			if txRx == directionTX && tcpl.tcpState == TCPSYNRcvd {
@@ -589,8 +642,15 @@ func (tcpl *TCPLog) Handle(txRx int8, cnt []byte, cntLen int64, ln *PktTCPHdr, k
 
 			tcpl.tcpState = TCPSYNRcvd
 		} else {
+			if tcpl.tcpState == TCPSYNRcvd && tcpl.synSeq == ln.Seq {
+				tcpl.synfinTS[0] = min(tcpl.synfinTS[0], ln.TS)
+				return pktState
+			}
 			tcpl.synSeq = ln.Seq
-			tcpl.synfinTS[0] = ln.TS
+			tcpl.synDirection = txRx
+			if tcpl.synfinTS[0] == 0 {
+				tcpl.synfinTS[0] = ln.TS
+			}
 			if txRx == directionTX && tcpl.tcpState == TCPSYNSend {
 				tcpl.RetransmitsSYN++
 			}
@@ -611,15 +671,6 @@ func (tcpl *TCPLog) Handle(txRx int8, cnt []byte, cntLen int64, ln *PktTCPHdr, k
 		}
 	}
 
-	if tcpl.tcpState == TCPSYNRcvd {
-		if ln.Flags.HasFlag(TCPACK) {
-			tcpl.synfinTS[1] = ln.TS
-			tcpl.tcpState = TCPEstablished
-			tcpl.metric.recEstab = true
-		}
-		return
-	}
-
 	if ln.Flags.HasFlag(TCPRST) { // maybe after 4whs
 		chunk.chunkKind |= chunkKindFINRST
 		tcpl.rstPkt = true
@@ -636,6 +687,15 @@ func (tcpl *TCPLog) Handle(txRx int8, cnt []byte, cntLen int64, ln *PktTCPHdr, k
 		}
 
 		tcpl.tcpState = TCPClose
+		return
+	}
+
+	if tcpl.tcpState == TCPSYNRcvd {
+		if ln.Flags.HasFlag(TCPACK) {
+			tcpl.synfinTS[1] = ln.TS
+			tcpl.tcpState = TCPEstablished
+			tcpl.metric.recEstab = true
+		}
 		return
 	}
 
@@ -686,4 +746,13 @@ func (tcpl *TCPLog) Handle(txRx int8, cnt []byte, cntLen int64, ln *PktTCPHdr, k
 
 func (tcpl *TCPLog) Closed() bool {
 	return tcpl.tcpState == TCPClose || tcpl.tcpState == TCPTimeWait
+}
+
+// Packet/protocol roles belong to this TCP generation. A weaker inference must
+// never replace handshake evidence; listener snapshots are not latched here.
+func (l *TCPLog) observeRole(direction conndirection, source netrole.Source) {
+	if direction == directionUnknown || source < l.roleSource {
+		return
+	}
+	l.direction, l.roleSource = direction, source
 }

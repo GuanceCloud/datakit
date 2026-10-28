@@ -3,7 +3,6 @@ title: 'Profiling .Net'
 summary: '.Net Profiling Integration'
 tagsGroup: 'Observability Tools'
 tags:
-  - 'LANGUAGE'
   - 'PROFILE'
 __int_icon: 'icon/profiling'
 ---

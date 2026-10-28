@@ -64,6 +64,26 @@ func TestHandlerResponsesAndCookies(t *testing.T) {
 	require.EqualValues(t, 500, resp.Code)
 }
 
+func TestHandlerClassifiesLegacyPipelineValidationErrors(t *testing.T) {
+	for _, tc := range []struct {
+		path, message, errorCode string
+		code                     int
+	}{
+		{"/api/datakit/pipelines/test", "pipeline parse error: unexpected EOF", "params.pipeline.syntax_invalid", 400},
+		{"/api/datakit/pipelines/test", "pipeline is not valid", "params.pipeline.syntax_invalid", 400},
+		{"/api/datakit/pipelines/test", "invalid sample: missing fields", "params.pipeline.sample_invalid", 400},
+		{"/api/datakit/log/tail", "open log file failed", "400", 500},
+	} {
+		ctx, rec := newGinTestContext(http.MethodPost, tc.path, nil)
+		newHandler(ctx).send(&ws.DCAResponse{Success: false, Code: 500, ErrorCode: "400", Message: tc.message})
+		response := decodeDCAResponse(t, rec.Body.String())
+		require.False(t, response.Success)
+		require.Equal(t, tc.code, response.Code)
+		require.Equal(t, tc.errorCode, response.ErrorCode)
+		require.Equal(t, tc.message, response.Message)
+	}
+}
+
 func TestHandlerDoRequestAndPipe(t *testing.T) {
 	oldConsoleAPIURL := consoleAPIURL
 	oldConsoleClient := consoleClient

@@ -8,21 +8,49 @@ func seqBefore(a, b uint32) bool { return int32(a-b) < 0 }
 func seqAfter(a, b uint32) bool  { return seqBefore(b, a) }
 
 type streamDelivery struct {
-	Seq     uint32
-	Flags   TCPFlag
-	TS      int64
-	Payload []byte
+	Payload   []byte
+	TS        int64
+	ChunkID   int64
+	Seq       uint32
+	PacketSeq uint32
+	Flags     TCPFlag
 }
 
 type streamPushResult struct {
 	NewBytes   int
-	Deliveries []streamDelivery
 	Buffered   bool
 	Retransmit bool
 	Gap        bool
+	Closed     bool
+	Missing    uint32
+
+	// Payloads are nonempty. Inline the usual single delivery; only a drained
+	// reorder backlog needs a slice.
+	firstDelivery  streamDelivery
+	moreDeliveries []streamDelivery
+}
+
+func (r *streamPushResult) addDelivery(d streamDelivery) {
+	if len(r.firstDelivery.Payload) == 0 {
+		r.firstDelivery = d
+		return
+	}
+	r.moreDeliveries = append(r.moreDeliveries, d)
+}
+
+func (r *streamPushResult) deliveries(yield func(streamDelivery) bool) {
+	if len(r.firstDelivery.Payload) == 0 || !yield(r.firstDelivery) {
+		return
+	}
+	for _, delivery := range r.moreDeliveries {
+		if !yield(delivery) {
+			return
+		}
+	}
 }
 
 type streamSegment struct {
+	chunkID int64
 	seq     uint32
 	dataSeq uint32
 	endSeq  uint32
@@ -58,13 +86,15 @@ func newStreamReassembler(maxBuffered int, maxWindow uint32, capturePayload bool
 }
 
 func (sr *streamReassembler) resetTo(seg streamSegment) streamPushResult {
+	missing := seg.seq - sr.nextSeq
 	sr.initialized = true
 	sr.nextSeq = seg.endSeq
 	sr.clearBuffered()
 
-	res := streamPushResult{Gap: true, NewBytes: len(seg.payload)}
+	res := streamPushResult{Gap: true, Closed: seg.flags.HasFlag(TCPFIN), Missing: missing, NewBytes: len(seg.payload)}
 	if sr.capturePayload && len(seg.payload) > 0 {
-		res.Deliveries = append(res.Deliveries, streamDelivery{
+		res.addDelivery(streamDelivery{
+			PacketSeq: seg.seq, ChunkID: seg.chunkID,
 			Seq:     seg.dataSeq,
 			Flags:   seg.flags,
 			TS:      seg.ts,
@@ -75,8 +105,11 @@ func (sr *streamReassembler) resetTo(seg streamSegment) streamPushResult {
 	return res
 }
 
-func (sr *streamReassembler) Push(seq uint32, flags TCPFlag, payload []byte, ts int64) streamPushResult {
+func (sr *streamReassembler) Push(seq uint32, flags TCPFlag, payload []byte, ts int64, chunkID ...int64) streamPushResult {
 	seg := newStreamSegment(seq, flags, payload, ts)
+	if len(chunkID) > 0 {
+		seg.chunkID = chunkID[0]
+	}
 	if seg.endSeq == seg.seq && len(seg.payload) == 0 {
 		return streamPushResult{}
 	}
@@ -85,9 +118,10 @@ func (sr *streamReassembler) Push(seq uint32, flags TCPFlag, payload []byte, ts 
 		sr.initialized = true
 		sr.nextSeq = seg.endSeq
 
-		res := streamPushResult{NewBytes: len(seg.payload)}
+		res := streamPushResult{NewBytes: len(seg.payload), Closed: seg.flags.HasFlag(TCPFIN)}
 		if sr.capturePayload && len(seg.payload) > 0 {
-			res.Deliveries = append(res.Deliveries, streamDelivery{
+			res.addDelivery(streamDelivery{
+				PacketSeq: seg.seq, ChunkID: seg.chunkID,
 				Seq:     seg.dataSeq,
 				Flags:   seg.flags,
 				TS:      seg.ts,
@@ -101,7 +135,9 @@ func (sr *streamReassembler) Push(seq uint32, flags TCPFlag, payload []byte, ts 
 		if seg.seq-sr.nextSeq > sr.maxReorderWindow || len(sr.buffered) >= sr.maxBufferedSegments {
 			return sr.resetTo(seg)
 		}
-		if inserted := sr.insertBuffered(bufferedStreamSegment(seq, flags, payload, ts, sr.capturePayload)); !inserted {
+		buffered := bufferedStreamSegment(seq, flags, payload, ts, sr.capturePayload)
+		buffered.chunkID = seg.chunkID
+		if inserted := sr.insertBuffered(buffered); !inserted {
 			return streamPushResult{Retransmit: true}
 		}
 		return streamPushResult{Buffered: true, NewBytes: 0}
@@ -130,7 +166,8 @@ func (sr *streamReassembler) consume(seg streamSegment) streamPushResult {
 	}
 	if sr.capturePayload && len(seg.payload) > 0 {
 		if tail, ok := trimPayloadToNextSeq(seg, sr.nextSeq); ok {
-			res.Deliveries = append(res.Deliveries, streamDelivery{
+			res.addDelivery(streamDelivery{
+				PacketSeq: seg.seq, ChunkID: seg.chunkID,
 				Seq:     sr.nextSeq,
 				Flags:   seg.flags,
 				TS:      seg.ts,
@@ -140,19 +177,19 @@ func (sr *streamReassembler) consume(seg streamSegment) streamPushResult {
 	}
 
 	sr.nextSeq = seg.endSeq
+	res.Closed = seg.flags.HasFlag(TCPFIN)
 	sr.drain(&res)
 	return res
 }
 
 func (sr *streamReassembler) drain(res *streamPushResult) {
-	for len(sr.buffered) > 0 {
-		seg := sr.buffered[0]
+	consumed := 0
+	for consumed < len(sr.buffered) {
+		seg := sr.buffered[consumed]
 		if seqAfter(seg.seq, sr.nextSeq) {
-			return
+			break
 		}
-
-		sr.buffered[0] = streamSegment{}
-		sr.buffered = sr.buffered[1:]
+		consumed++
 		if !seqAfter(seg.endSeq, sr.nextSeq) {
 			res.Retransmit = true
 			continue
@@ -167,7 +204,8 @@ func (sr *streamReassembler) drain(res *streamPushResult) {
 		}
 		if sr.capturePayload && len(seg.payload) > 0 {
 			if tail, ok := trimPayloadToNextSeq(seg, sr.nextSeq); ok {
-				res.Deliveries = append(res.Deliveries, streamDelivery{
+				res.addDelivery(streamDelivery{
+					PacketSeq: seg.seq, ChunkID: seg.chunkID,
 					Seq:     sr.nextSeq,
 					Flags:   seg.flags,
 					TS:      seg.ts,
@@ -177,13 +215,19 @@ func (sr *streamReassembler) drain(res *streamPushResult) {
 		}
 
 		sr.nextSeq = seg.endSeq
+		res.Closed = res.Closed || seg.flags.HasFlag(TCPFIN)
+	}
+	if consumed > 0 {
+		// Keep the allocation for later reorder bursts, without retaining payloads
+		// already delivered. Compact at most once per drain.
+		n := copy(sr.buffered, sr.buffered[consumed:])
+		clear(sr.buffered[n:])
+		sr.buffered = sr.buffered[:n]
 	}
 }
 
 func (sr *streamReassembler) clearBuffered() {
-	for i := range sr.buffered {
-		sr.buffered[i] = streamSegment{}
-	}
+	clear(sr.buffered)
 	sr.buffered = sr.buffered[:0]
 }
 

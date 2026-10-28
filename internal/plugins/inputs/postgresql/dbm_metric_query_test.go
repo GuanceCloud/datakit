@@ -544,9 +544,10 @@ func TestCollectSamplePlansSkipsTruncatedQuery(t *testing.T) {
 
 func TestCanExplainStatement(t *testing.T) {
 	tests := []struct {
-		name string
-		sql  string
-		want bool
+		name     string
+		sql      string
+		function string
+		want     bool
 	}{
 		{name: "select is supported", sql: "SELECT * FROM t", want: true},
 		{name: "with is supported", sql: "WITH cte AS (SELECT 1) SELECT * FROM cte", want: true},
@@ -555,11 +556,19 @@ func TestCanExplainStatement(t *testing.T) {
 		{name: "helper call is skipped", sql: "SELECT datakit.explain_statement('select 1')", want: false},
 		{name: "ddl is not supported", sql: "ALTER TABLE t ADD COLUMN c int", want: false},
 		{name: "empty string is not supported", sql: "", want: false},
+		{name: "custom helper is skipped", sql: "SELECT monitor.explain_sql(?)", function: "monitor.explain_sql"},
+		{name: "custom helper with spaces is skipped", sql: " SELECT monitor.explain_sql (?)", function: "monitor.explain_sql"},
+		{name: "other schema is supported", sql: "SELECT other.explain_sql(?)", function: "monitor.explain_sql", want: true},
+		{name: "default helper with custom config is supported", sql: "SELECT datakit.explain_statement(?)", function: "monitor.explain_sql", want: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, canExplainStatement(tt.sql))
+			function := tt.function
+			if function == "" {
+				function = defaultExplainFunction
+			}
+			assert.Equal(t, tt.want, canExplainStatement(tt.sql, function))
 		})
 	}
 }

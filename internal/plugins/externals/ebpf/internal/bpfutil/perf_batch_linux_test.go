@@ -10,6 +10,7 @@ package bpfutil
 import (
 	"encoding/binary"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -127,6 +128,111 @@ func TestMapEntryCounterNativeMatchesSDK(t *testing.T) {
 }
 
 func TestPerfStreamRestartNativePreservesMapsAndCallbacks(t *testing.T) {
+	for _, recovery := range []bool{false, true} {
+		name := "plain"
+		if recovery {
+			name = "recovery"
+		}
+		t.Run(name, func(t *testing.T) {
+			mp, err := ebpf.NewMap(&ebpf.MapSpec{Type: ebpf.PerfEventArray, KeySize: 4, ValueSize: 4})
+			if errors.Is(err, unix.EPERM) || errors.Is(err, unix.EACCES) {
+				t.Skip("isolated perf map requires BPF privilege")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := mp.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+			messages := make(chan []byte, 16)
+			stream := &PerfStream{spec: PerfReaderSpec{MapName: "events", BufferSize: 64 << 10, DataHandler: func(_ int, data []byte, _ *PerfStream, runtime *Runtime) {
+				if _, err := runtime.LookupMap("events"); err != nil {
+					t.Error(err)
+				}
+				messages <- append([]byte(nil), data...)
+			}}}
+			idle := make(chan struct{}, 1)
+			var finalCalls atomic.Uint64
+			if recovery {
+				stream.spec.PollInterval = 10 * time.Millisecond
+				stream.spec.DrainHandler = func(_ *PerfStream, _ *Runtime, final bool) (bool, error) {
+					if final {
+						finalCalls.Add(1)
+					} else {
+						select {
+						case idle <- struct{}{}:
+						default:
+						}
+					}
+					return false, nil
+				}
+			}
+			runtime := &Runtime{maps: map[string]*ebpf.Map{"events": mp}, perfReaders: []*PerfStream{stream}, collection: &ebpf.Collection{}, started: true}
+			t.Cleanup(func() {
+				if err := runtime.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+			if err := stream.start(runtime); err != nil {
+				t.Fatal(err)
+			}
+			producer := perfBatchProgram(t, mp, 1)
+			originalFD := mp.FD()
+			const restarts = 5
+			for round := 0; round <= restarts; round++ {
+				if round > 0 && recovery {
+					// Discard notifications left by the old reader, then require
+					// an idle poll from this generation before its next event.
+					for len(idle) > 0 {
+						<-idle
+					}
+					select {
+					case <-idle:
+					case <-time.After(2 * time.Second):
+						t.Fatal("restarted recovery reader stopped during idle")
+					}
+					if finalCalls.Load() != uint64(round) {
+						t.Fatal("restart finalized the new reader", finalCalls.Load(), round)
+					}
+				}
+				if _, _, err := producer.Test(make([]byte, 64)); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case data := <-messages:
+					if len(data) < 8 || binary.LittleEndian.Uint64(data) != 1 {
+						t.Fatal("corrupt event", data)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("restarted reader did not deliver")
+				}
+				if round < restarts {
+					if err := runtime.RestartPerfStream("events"); err != nil {
+						t.Fatal(err)
+					}
+					if mp.FD() != originalFD {
+						t.Fatal("restart replaced shared map")
+					}
+				}
+			}
+			if err := runtime.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if recovery && finalCalls.Load() != restarts+1 {
+				t.Fatal("each reader must drain exactly once", finalCalls.Load())
+			}
+			select {
+			case <-messages:
+				t.Fatal("reader restart replayed an event")
+			default:
+			}
+		})
+	}
+}
+
+func TestPerfStreamCloseDrainsAvailableRecordsBeforeRecovery(t *testing.T) {
 	mp, err := ebpf.NewMap(&ebpf.MapSpec{Type: ebpf.PerfEventArray, KeySize: 4, ValueSize: 4})
 	if errors.Is(err, unix.EPERM) || errors.Is(err, unix.EACCES) {
 		t.Skip("isolated perf map requires BPF privilege")
@@ -134,43 +240,47 @@ func TestPerfStreamRestartNativePreservesMapsAndCallbacks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer mp.Close()
-	messages := make(chan []byte, 16)
-	stream := &PerfStream{spec: PerfReaderSpec{MapName: "events", BufferSize: 64 << 10, DataHandler: func(_ int, data []byte, _ *PerfStream, runtime *Runtime) {
-		if _, err := runtime.LookupMap("events"); err != nil {
-			t.Error(err)
-		}
-		messages <- append([]byte(nil), data...)
-	}}}
-	runtime := &Runtime{maps: map[string]*ebpf.Map{"events": mp}, perfReaders: []*PerfStream{stream}, collection: &ebpf.Collection{}, started: true}
-	defer runtime.Close()
+	defer mp.Close() //nolint:errcheck
+	runtime := &Runtime{maps: map[string]*ebpf.Map{"events": mp}}
+	var delivered, finalCalls, finalCount atomic.Uint64
+	var failed atomic.Bool
+	stream := &PerfStream{spec: PerfReaderSpec{MapName: "events", BufferSize: 64 << 10, PollInterval: 10 * time.Millisecond,
+		DataHandler: func(_ int, data []byte, _ *PerfStream, _ *Runtime) {
+			if len(data) < 8 || binary.LittleEndian.Uint64(data) != 1 {
+				failed.Store(true)
+			}
+			delivered.Add(1)
+		},
+		LostHandler: func(_ int, _ uint64, _ *PerfStream, _ *Runtime) { failed.Store(true) },
+		DrainHandler: func(_ *PerfStream, _ *Runtime, final bool) (bool, error) {
+			if final {
+				finalCalls.Add(1)
+				finalCount.Store(delivered.Load())
+			}
+			return false, nil
+		},
+		ErrorHandler: func(_ error, _ *PerfStream, _ *Runtime) { failed.Store(true) },
+	}}
 	if err := stream.start(runtime); err != nil {
 		t.Fatal(err)
 	}
-	producer := perfBatchProgram(t, mp, 1)
-	originalFD := mp.FD()
-	for round := 0; round < 5; round++ {
-		if _, _, err := producer.Test(make([]byte, 64)); err != nil {
+	prog := perfBatchProgram(t, mp, 100)
+	for i := 0; i < 10; i++ {
+		if _, _, err := prog.Test(make([]byte, 64)); err != nil {
 			t.Fatal(err)
-		}
-		select {
-		case data := <-messages:
-			if len(data) < 8 || binary.LittleEndian.Uint64(data) != 1 {
-				t.Fatal("corrupt event", data)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatal("restarted reader did not deliver")
-		}
-		if err := runtime.RestartPerfStream("events"); err != nil {
-			t.Fatal(err)
-		}
-		if mp.FD() != originalFD {
-			t.Fatal("restart replaced shared map")
 		}
 	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- stream.close() }()
 	select {
-	case <-messages:
-		t.Fatal("reader restart replayed an event")
-	default:
+	case err := <-stopped:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("recovery stream close blocked")
+	}
+	if failed.Load() || delivered.Load() != 1000 || finalCalls.Load() != 1 || finalCount.Load() != 1000 {
+		t.Fatal("close lost records or recovered before perf drained", delivered.Load(), finalCalls.Load(), finalCount.Load())
 	}
 }

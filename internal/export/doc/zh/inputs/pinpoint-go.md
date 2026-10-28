@@ -4,7 +4,6 @@ summary   : 'PinPoint Golang 集成'
 __int_icon: 'icon/pinpoint'
 tagsGroup: '可观测工具'
 tags:
-  - '语言'
   - '链路追踪'
 ---
 

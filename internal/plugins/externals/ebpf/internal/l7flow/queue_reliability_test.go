@@ -265,7 +265,7 @@ func TestVerifiedTCPFirstMissingRangeIsGap(t *testing.T) {
 	if got := q.Queue(nil); len(got) != 0 {
 		t.Fatal("verified gap was declared before waiting for the missing range")
 	}
-	q.wireGapSince[0] = time.Now().Add(-wireGapWait - time.Second)
+	q.li[0].QueuedAt = time.Now().Add(-wireGapWait - time.Second)
 	got := q.Queue(nil)
 	if len(got) != 1 || !got[0].Gap {
 		t.Fatal("missing first receive range went undetected")
@@ -312,8 +312,8 @@ func TestBusyTCPStreamKeepsCrossCPUReorderWindow(t *testing.T) {
 
 func TestFirstRecordCannotReviveSocketBornBeforeUnknownLoss(t *testing.T) {
 	trace := &NetTrace{currentLossBoundary: func() uint64 { return 100 }}
-	old, _ := trace.getOrCreatePipe(1, CUniID{id: 1, ktime: 99}, &comm.NetwrkData{LossEpoch: 5, Fn: comm.FnSysWrite})
-	fresh, _ := trace.getOrCreatePipe(1, CUniID{id: 2, ktime: 101}, &comm.NetwrkData{LossEpoch: 5, Fn: comm.FnSysWrite})
+	old := trace.getOrCreatePipe(1, CUniID{id: 1, ktime: 99}, &comm.NetwrkData{LossEpoch: 5, Fn: comm.FnSysWrite})
+	fresh := trace.getOrCreatePipe(1, CUniID{id: 2, ktime: 101}, &comm.NetwrkData{LossEpoch: 5, Fn: comm.FnSysWrite})
 	if old == nil || fresh == nil || !old.desynchronized || fresh.desynchronized {
 		t.Fatal("loss boundary failed to distinguish old and new streams")
 	}
@@ -326,12 +326,12 @@ func TestKnownAsyncQueueLossOnlyQuarantinesItsSocket(t *testing.T) {
 	id := CUniID{id: 1, ktime: 1}
 	other := CUniID{id: 2, ktime: 2}
 	metadata := &comm.NetwrkData{Fn: comm.FnSysWrite}
-	affected, _ := trace.getOrCreatePipe(1, id, metadata)
-	healthy, _ := trace.getOrCreatePipe(1, other, metadata)
+	affected := trace.getOrCreatePipe(1, id, metadata)
+	healthy := trace.getOrCreatePipe(1, other, metadata)
 	watcher := &ConnWatcher{trace: trace, eventQueues: []chan connWatcherTask{make(chan connWatcherTask, 1)}}
 	watcher.eventQueues[0] <- connWatcherTask{}
 	watcher.handle(2, id, &comm.NetwrkData{Fn: comm.FnSysRead, Timeline: true})
-	if !affected.desynchronized || healthy.desynchronized || watcher.lossEpoch.Load() != 0 {
+	if !affected.admissionLost.Load() || healthy.admissionLost.Load() || healthy.desynchronized || watcher.lossEpoch.Load() != 0 {
 		t.Fatal("known async loss invalidated unrelated sockets")
 	}
 	affected.releaseQueuedData("test")
@@ -479,10 +479,9 @@ func TestVerifiedBurstDoesNotRetainFullReorderWindow(t *testing.T) {
 	}
 }
 
-func TestQueueMemoryTracksDrainTLSAndRecoveredPayload(t *testing.T) {
+func TestQueueMemoryTracksDrainTLSAndTruncatedPayload(t *testing.T) {
 	q := dataQueue{}
 	first := &comm.NetwrkData{Timeline: true, WireSeq: true, Fn: comm.FnSysWrite, TCPSeq: 100, WireBase: [2]uint32{200, 100}, FnCallSize: 4, Payload: make([]byte, 1, 8), SourceSeq: 1, TSTail: 1}
-	q.recoverPayload = func(d *comm.NetwrkData) bool { d.Payload = make([]byte, 4, 64); return true }
 	q.Queue(first)
 	if got := q.bufferedBytes(); got != ownedNetworkDataBytes+8 {
 		t.Fatalf("queue ownership=%d", got)
@@ -490,7 +489,7 @@ func TestQueueMemoryTracksDrainTLSAndRecoveredPayload(t *testing.T) {
 	q.gapSince = time.Now().Add(-time.Second)
 	drained := q.Queue(nil)
 	if len(drained) != 1 || q.bufferedBytes() != 0 {
-		t.Fatalf("recovered drain retained bytes: %d, records %d", q.bufferedBytes(), len(drained))
+		t.Fatalf("truncated drain retained bytes: %d, records %d", q.bufferedBytes(), len(drained))
 	}
 	for _, d := range drained {
 		putNetwrkData(d)
@@ -565,31 +564,6 @@ func TestTraceByteAdmissionPrecedesFieldsAndIncludesPreviousWindow(t *testing.T)
 		t.Fatal("trace byte reservation leaked")
 	}
 	watcher.ptsMu.Unlock()
-}
-
-func TestUnreadableUserPayloadUsesVerifiedPacketBytes(t *testing.T) {
-	protodec.Init()
-	trace := &NetTrace{enabledProto: map[protodec.L7Protocol]struct{}{protodec.ProtoHTTP: {}}, protoSet: protodec.SubProtoSet(protodec.ProtoHTTP)}
-	pipe := &FlowPipe{}
-	pipe.sort.finishing = true
-	request := []byte("GET /recovered HTTP/1.1\r\nHost: example\r\n\r\n")
-	response := []byte("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
-	pipe.sort.recoverPayload = func(d *comm.NetwrkData) bool {
-		d.Payload = append([]byte(nil), request...)
-		d.CaptureSize = len(request)
-		return true
-	}
-	// flags 8 reports a user-memory read failure, while flags 4 proves the byte range.
-	first := &comm.NetwrkData{Fn: comm.FnSysWrite, Timeline: true, WireSeq: true, Gap: eventPayloadGap(1 | 4 | 8), WireBase: [2]uint32{9000, 1000}, TCPSeq: 1000, FnCallSize: len(request), SourceSeq: 1, TS: 10, TSTail: 11}
-	trace.processPipe(11, pipe, first)
-	second := &comm.NetwrkData{Fn: comm.FnSysRead, Timeline: true, WireSeq: true, WireBase: [2]uint32{9000, 1000}, TCPSeq: 9000, FnCallSize: len(response), CaptureSize: len(response), Payload: response, SourceSeq: 2, TS: 20, TSTail: 21}
-	result, _ := trace.processPipe(21, pipe, second)
-	if result == nil || len(result.protoData) != 1 || result.protoData[0].PointFields().Get(comm.FieldHTTPRoute).GetS() != "/recovered" {
-		t.Fatal("read failure bypassed exact packet recovery")
-	}
-	if !eventPayloadGap(1|8) || !eventPayloadGap(1|4|8|2) {
-		t.Fatal("unpositioned or real event loss was accepted as recoverable")
-	}
 }
 
 // A read can return before the sendfile/write that produced its request. The
@@ -702,5 +676,53 @@ func BenchmarkProtocolDetectionLargeRecoveredHTTP(b *testing.B) {
 		if pipe.Decoder == nil {
 			b.Fatal("HTTP not detected")
 		}
+	}
+}
+
+func TestSourceSequenceHoleDoesNotInvalidateUnrelatedSockets(t *testing.T) {
+	tracer := &Tracer{}
+	tracer.observeSource(0, 1, 0)
+	epoch, current := tracer.observeSource(0, 3, 0)
+	if epoch != 0 || !current {
+		t.Fatal("known source hole invalidated all sockets")
+	}
+	// A real unknown kernel loss still retains its cross-CPU safety boundary.
+	epoch, current = tracer.observeSource(1, 1, 1)
+	if epoch != 1 || !current {
+		t.Fatal("unknown loss protection disabled")
+	}
+}
+
+func TestFlowPipeContinuesAfterKnownHTTPBodyGap(t *testing.T) {
+	protodec.Init()
+	pipe := &FlowPipe{}
+	pipe.sort.finishing = true
+	trace := &NetTrace{protoSet: protodec.SubProtoSet(protodec.ProtoHTTP), enabledProto: map[protodec.L7Protocol]struct{}{protodec.ProtoHTTP: {}}}
+	bases := [2]uint32{9000, 1000}
+	positions := bases
+	source := uint64(0)
+	results := []*protodec.ProtoData{}
+	send := func(fn comm.FnID, payload string, missing uint32) {
+		source++
+		dir := 0
+		if fn == comm.FnSysWrite {
+			dir = 1
+		}
+		positions[dir] += missing
+		d := &comm.NetwrkData{Fn: fn, Timeline: true, WireSeq: true, WireBase: bases, TCPSeq: positions[dir], Payload: []byte(payload), CaptureSize: len(payload), FnCallSize: len(payload), SourceSeq: source, TS: source * 10, TSTail: source*10 + 1}
+		positions[dir] += uint32(len(payload))
+		result, _ := trace.processPipe(int64(source), pipe, d)
+		for result != nil {
+			results = append(results, result.protoData...)
+			result = result.next
+		}
+	}
+	send(comm.FnSysWrite, "GET /affected HTTP/1.1\r\n\r\n", 0)
+	send(comm.FnSysRead, "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nab", 0)
+	send(comm.FnSysRead, "gh", 4)
+	send(comm.FnSysWrite, "GET /later HTTP/1.1\r\n\r\n", 0)
+	send(comm.FnSysRead, "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n", 0)
+	if pipe.desynchronized || len(results) != 1 || results[0].HTTP.Path != "/later" || results[0].HTTP.Status != 201 {
+		t.Fatal("flow wrapper failed to preserve HTTP body recovery", len(results), pipe.desynchronized)
 	}
 }

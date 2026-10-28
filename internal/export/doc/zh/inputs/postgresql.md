@@ -43,7 +43,7 @@ PostgreSQL 采集器可以从 PostgreSQL 实例中采集实例运行状态指标
 
 - 开启 `pg_stat_statements` 扩展（可选）
 
-    [PostgreSQL 对象](postgresql.md#object) 采集时，部分指标如 `qps/tps/avg_query_time` 等，需要开启 `pg_stat_statements` 扩展。具体步骤如下：
+    采集 DBM SQL 执行统计（`dbm_metric`），或 [PostgreSQL 对象](postgresql.md#object) 中的 `qps`、`avg_query_time` 时，需要开启此扩展。配置步骤如下：
 
     - **修改配置文件**
 
@@ -112,23 +112,28 @@ PostgreSQL 采集器可以从 PostgreSQL 实例中采集实例运行状态指标
 ```toml
 [[inputs.postgresql]]
 
-  ## Set dbm to true to collect database activity 
+  ## DBM 总开关；下方配置分别控制 SQL 执行统计、执行计划和会话活动采集
   dbm = true
 
-  ## Config dbm metric 
+  ## 从 pg_stat_statements 采集 SQL 执行统计：执行次数、耗时、处理行数等
   [inputs.postgresql.dbm_metric]
     enabled = true
     interval = "60s"
-  
-  ## Config dbm sample 
+
+  ## 获取采样 SQL 的执行计划，用于分析扫描、连接等执行步骤
   [inputs.postgresql.dbm_sample]
     enabled = true
+    ## 同一 SQL 在此时间内不重复获取执行计划
     explain_cache_ttl = "10m"
+    ## 同一 SQL 的相同执行计划在此时间内不重复上报
     plan_cache_ttl = "1h"
+    ## 自定义执行计划辅助函数，未配置时使用 datakit.explain_statement
+    # explain_function = "datakit.explain_statement"
 
-  ## Config dbm activity
+  ## 从 pg_stat_activity 采集会话活动快照：SQL、会话状态、等待事件、阻塞关系等
   [inputs.postgresql.dbm_activity]
     enabled = true
+    ## 会话采样间隔，执行计划采集也使用此周期
     interval = "10s"
 
 ...
@@ -207,33 +212,35 @@ track_activity_query_size = 4096 # Required for collection of larger queries.
 
 <!-- markdownlint-enable MD046 -->
 
-- 额外权限与执行计划 helper 函数
+#### 配置执行计划辅助函数 {#explain-function}
 
-    如果开启了 `dbm_sample.enabled = true`，则需要在每个需要采集执行计划的数据库中创建以下 helper 函数：
+开启 DBM 且 `dbm_sample.enabled = true` 时，需要在每个采集执行计划的数据库中创建辅助函数。默认使用 `datakit.explain_statement`，创建示例如下：
 
-    ```sql
-    CREATE OR REPLACE FUNCTION datakit.explain_statement(
-       l_query TEXT,
-       OUT explain JSON
-    )
-    RETURNS SETOF JSON AS
-    $$
-    DECLARE
-      curs REFCURSOR;
-      plan JSON;
-    BEGIN
-      SET TRANSACTION READ ONLY;
+```sql
+CREATE OR REPLACE FUNCTION datakit.explain_statement(
+   l_query TEXT,
+   OUT explain JSON
+)
+RETURNS SETOF JSON AS
+$$
+DECLARE
+  curs REFCURSOR;
+  plan JSON;
+BEGIN
+  SET TRANSACTION READ ONLY;
 
-      OPEN curs FOR EXECUTE pg_catalog.concat('EXPLAIN (FORMAT JSON) ', l_query);
-      FETCH curs INTO plan;
-      CLOSE curs;
-      RETURN QUERY SELECT plan;
-    END;
-    $$
-    LANGUAGE 'plpgsql'
-    RETURNS NULL ON NULL INPUT
-    SECURITY DEFINER;
-    ```
+  OPEN curs FOR EXECUTE pg_catalog.concat('EXPLAIN (FORMAT JSON) ', l_query);
+  FETCH curs INTO plan;
+  CLOSE curs;
+  RETURN QUERY SELECT plan;
+END;
+$$
+LANGUAGE 'plpgsql'
+RETURNS NULL ON NULL INPUT
+SECURITY DEFINER;
+```
+
+如果已有兼容的辅助函数，可通过 `dbm_sample.explain_function` 指定其名称（如 `monitor.explain_statement`），无需重复创建默认函数。
 
 ## 指标 {#metric}
 

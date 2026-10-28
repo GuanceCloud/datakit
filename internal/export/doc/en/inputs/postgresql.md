@@ -44,7 +44,7 @@ PostgreSQL collector can collect the running status index from PostgreSQL instan
 
 - Enable the `pg_stat_statements` Extension (Optional)
 
-    When collecting [PostgreSQL Object](postgresql.md#object), some key metrics such as `qps/tps/avg_query_time` rely on the `pg_stat_statements` extension. The specific steps to enable this extension are as follows:
+    This extension is required for DBM SQL execution statistics (`dbm_metric`) and the `qps` and `avg_query_time` fields in [PostgreSQL objects](postgresql.md#object). Configure it as follows:
 
     - **Modify the Configuration File**
 
@@ -112,23 +112,28 @@ To enable this feature, the following steps need to be performed.
 ```toml
 [[inputs.postgresql]]
 
-  ## Set dbm to true to collect database activity 
+  ## Master switch for the SQL statistics, execution plans, and session activity configured below
   dbm = true
 
-  ## Config dbm metric 
+  ## Collect SQL execution statistics from pg_stat_statements: calls, execution time, rows processed, etc.
   [inputs.postgresql.dbm_metric]
     enabled = true
     interval = "60s"
-  
-  ## Config dbm sample 
+
+  ## Collect execution plans for sampled SQL to inspect scan, join, and other plan operations
   [inputs.postgresql.dbm_sample]
     enabled = true
+    ## Do not fetch another execution plan for the same SQL within this window
     explain_cache_ttl = "10m"
+    ## Do not report the same execution plan for the same SQL again within this window
     plan_cache_ttl = "1h"
+    ## Custom explain-plan helper; defaults to datakit.explain_statement
+    # explain_function = "datakit.explain_statement"
 
-  ## Config dbm activity
+  ## Collect session activity snapshots from pg_stat_activity: SQL, session states, wait events, blocking, etc.
   [inputs.postgresql.dbm_activity]
     enabled = true
+    ## Session sampling interval, also used for execution plan collection
     interval = "10s"
 
 ...
@@ -207,33 +212,35 @@ track_activity_query_size = 4096 # Required for collection of larger queries.
 
 <!-- markdownlint-enable MD046 -->
 
-- Additional permissions and explain-plan helper
+#### Configure the Execution Plan Helper Function {#explain-function}
 
-    If `dbm_sample.enabled = true`, create the helper function in every database where execution plans need to be collected:
+When DBM is enabled and `dbm_sample.enabled = true`, a helper function is required in each database where execution plans are collected. The default is `datakit.explain_statement`, which can be created as follows:
 
-    ```sql
-    CREATE OR REPLACE FUNCTION datakit.explain_statement(
-       l_query TEXT,
-       OUT explain JSON
-    )
-    RETURNS SETOF JSON AS
-    $$
-    DECLARE
-      curs REFCURSOR;
-      plan JSON;
-    BEGIN
-      SET TRANSACTION READ ONLY;
+```sql
+CREATE OR REPLACE FUNCTION datakit.explain_statement(
+   l_query TEXT,
+   OUT explain JSON
+)
+RETURNS SETOF JSON AS
+$$
+DECLARE
+  curs REFCURSOR;
+  plan JSON;
+BEGIN
+  SET TRANSACTION READ ONLY;
 
-      OPEN curs FOR EXECUTE pg_catalog.concat('EXPLAIN (FORMAT JSON) ', l_query);
-      FETCH curs INTO plan;
-      CLOSE curs;
-      RETURN QUERY SELECT plan;
-    END;
-    $$
-    LANGUAGE 'plpgsql'
-    RETURNS NULL ON NULL INPUT
-    SECURITY DEFINER;
-    ```
+  OPEN curs FOR EXECUTE pg_catalog.concat('EXPLAIN (FORMAT JSON) ', l_query);
+  FETCH curs INTO plan;
+  CLOSE curs;
+  RETURN QUERY SELECT plan;
+END;
+$$
+LANGUAGE 'plpgsql'
+RETURNS NULL ON NULL INPUT
+SECURITY DEFINER;
+```
+
+If a compatible helper function already exists, set `dbm_sample.explain_function` to its name (for example, `monitor.explain_statement`). There is no need to create the default function as well.
 
 ## Metric {#metric}
 

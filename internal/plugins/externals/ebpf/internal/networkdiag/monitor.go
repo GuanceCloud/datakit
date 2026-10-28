@@ -30,6 +30,7 @@ const (
 	EventSource               = "ebpf_network_event"
 	MetricSource              = "ebpf_network"
 	InputName                 = "ebpf-network-diagnostics"
+	ConnectionIssue           = "tcp_connection_issue"
 	DefaultGroups             = 4096
 	DefaultLogBytesPerMinute  = 512 << 10
 	DefaultLogPointsPerMinute = 240
@@ -59,51 +60,61 @@ func DefaultConfig() Config {
 // Endpoint/process identifiers are fields in logs, not metric labels. Role must
 // come from a connect/accept observation; unknown remains an explicit group.
 type Entity struct {
-	Interface   string `json:"interface,omitempty"`
-	Scope       string `json:"scope"`
-	NetNS       string `json:"netns,omitempty"`
-	PID         uint32 `json:"pid,omitempty"`
-	Process     string `json:"process_name,omitempty"`
-	Service     string `json:"service,omitempty"`
-	Protocol    string `json:"protocol,omitempty"`
-	Role        string `json:"role,omitempty"`
-	RoleSource  string `json:"role_source,omitempty"`
-	LocalIP     string `json:"local_ip,omitempty"`
-	RemoteIP    string `json:"remote_ip,omitempty"`
-	ServicePort uint32 `json:"service_port,omitempty"`
+	K8sPodName      string `json:"k8s_pod_name,omitempty"`
+	K8sNamespace    string `json:"k8s_namespace,omitempty"`
+	K8sWorkloadName string `json:"k8s_workload_name,omitempty"`
+	ConnectionID    string `json:"connection_id,omitempty"`
+	Interface       string `json:"interface,omitempty"`
+	Scope           string `json:"scope"`
+	NetNS           string `json:"netns,omitempty"`
+	PID             uint32 `json:"pid,omitempty"`
+	Process         string `json:"process_name,omitempty"`
+	Service         string `json:"service,omitempty"`
+	Protocol        string `json:"protocol,omitempty"`
+	Role            string `json:"role,omitempty"`
+	RoleSource      string `json:"role_source,omitempty"`
+	LocalIP         string `json:"local_ip,omitempty"`
+	RemoteIP        string `json:"remote_ip,omitempty"`
+	ServicePort     uint32 `json:"service_port,omitempty"`
 }
 
 type Sample struct {
-	AcceptQueue          uint32 `json:"accept_queue,omitempty"`
-	AcceptQueueLimit     uint32 `json:"accept_queue_limit,omitempty"`
-	ID                   string `json:"connection_id,omitempty"`
-	AtNS                 int64  `json:"at_ns"`
-	Local                string `json:"local,omitempty"`
-	Remote               string `json:"remote,omitempty"`
-	NATDestination       string `json:"nat_destination,omitempty"`
-	Stage                string `json:"stage"`
-	State                string `json:"state,omitempty"`
-	Errno                int32  `json:"errno,omitempty"`
-	LastActor            uint32 `json:"last_actor_pid,omitempty"`
-	AgeMS                uint64 `json:"age_ms,omitempty"`
-	ConnectMS            uint64 `json:"connect_duration_ms,omitempty"`
-	SRTTUS               uint32 `json:"srtt_snapshot_us,omitempty"`
-	RTTVarUS             uint32 `json:"srtt_var_snapshot_us,omitempty"`
-	SampleAtNS           int64  `json:"snapshot_at_ns,omitempty"`
-	ACKProgressAtNS      int64  `json:"ack_progress_observed_at_ns,omitempty"`
-	UnackedBytes         uint32 `json:"unacked_bytes"`
-	UnsentBytes          uint32 `json:"unsent_bytes"`
-	UnreadBytes          uint32 `json:"unread_bytes"`
-	SendWindow           uint32 `json:"send_window_bytes"`
-	FaultValuesAvailable bool   `json:"fault_values_available"`
-	QueueValuesAvailable bool   `json:"queue_values_available"`
-	RTOFires             uint32 `json:"rto_timer_fires,omitempty"`
-	Probe0Calls          uint32 `json:"probe0_calls,omitempty"`
-	ReceivedResets       uint32 `json:"received_resets,omitempty"`
-	ActiveResetCalls     uint32 `json:"active_reset_calls,omitempty"`
-	LifecycleIncomplete  bool   `json:"lifecycle_incomplete"`
-	Final                bool   `json:"final"`
-	Detail               string `json:"detail,omitempty"`
+	Phase                      string `json:"phase,omitempty"`
+	Reason                     string `json:"reason,omitempty"`
+	AcceptQueue                uint32 `json:"accept_queue,omitempty"`
+	AcceptQueueLimit           uint32 `json:"accept_queue_limit,omitempty"`
+	ID                         string `json:"connection_id,omitempty"`
+	AtNS                       int64  `json:"at_ns"`
+	Local                      string `json:"local,omitempty"`
+	Remote                     string `json:"remote,omitempty"`
+	NATDestination             string `json:"nat_destination,omitempty"`
+	Stage                      string `json:"stage"`
+	State                      string `json:"state,omitempty"`
+	Errno                      int32  `json:"errno,omitempty"`
+	LastActor                  uint32 `json:"last_actor_pid,omitempty"`
+	AgeMS                      uint64 `json:"age_ms,omitempty"`
+	ConnectMS                  uint64 `json:"connect_duration_ms,omitempty"`
+	SRTTUS                     uint32 `json:"srtt_snapshot_us,omitempty"`
+	RTTVarUS                   uint32 `json:"srtt_var_snapshot_us,omitempty"`
+	SampleAtNS                 int64  `json:"snapshot_at_ns,omitempty"`
+	ACKProgressAtNS            int64  `json:"ack_progress_observed_at_ns,omitempty"`
+	UnackedBytes               uint32 `json:"unacked_bytes"`
+	UnsentBytes                uint32 `json:"unsent_bytes"`
+	UnreadBytes                uint32 `json:"unread_bytes"`
+	SendWindow                 uint32 `json:"send_window_bytes"`
+	FaultValuesAvailable       bool   `json:"fault_values_available"`
+	QueueValuesAvailable       bool   `json:"queue_values_available"`
+	RetransmitsSinceObserved   uint64 `json:"retransmits_since_observed,omitempty"`
+	RetransmitCounterAvailable bool   `json:"tcp_retransmit_counter_available"`
+	SocketErrno                int32  `json:"socket_errno,omitempty"`
+	SocketErrorAtNS            int64  `json:"socket_error_observed_at_ns,omitempty"`
+	RTOFires                   uint32 `json:"rto_timer_fires,omitempty"`
+	Probe0Calls                uint32 `json:"probe0_calls,omitempty"`
+	ReceivedResets             uint32 `json:"received_resets,omitempty"`
+	ActiveResetCalls           uint32 `json:"active_reset_calls,omitempty"`
+	LifecycleIncomplete        bool   `json:"lifecycle_incomplete"`
+	Final                      bool   `json:"final"`
+	Detail                     string `json:"detail,omitempty"`
 }
 
 type Observation struct {
@@ -119,6 +130,16 @@ type groupKey struct {
 	Entity Entity
 	Type   string
 }
+
+// Enrichment can arrive after an issue starts. Its identity remains the socket
+// generation, while the retained entity can acquire process/role metadata.
+func (key groupKey) lookupKey() groupKey {
+	if key.Type == ConnectionIssue {
+		key.Entity = Entity{ConnectionID: key.Entity.ConnectionID}
+	}
+	return key
+}
+
 type problemGroup struct {
 	Key                            groupKey
 	First, Last, LastReported      time.Time
@@ -223,6 +244,8 @@ func trim(s string, limit int) string {
 	return strings.Clone(strings.ToValidUTF8(s, "?"))
 }
 func normalizeEntity(e Entity) Entity {
+	e.K8sPodName, e.K8sNamespace, e.K8sWorkloadName = trim(e.K8sPodName, 256), trim(e.K8sNamespace, 64), trim(e.K8sWorkloadName, 256)
+	e.ConnectionID = trim(e.ConnectionID, 64)
 	e.Interface = trim(e.Interface, 16)
 	e.Scope = trim(e.Scope, 24)
 	e.NetNS = trim(e.NetNS, 32)
@@ -236,12 +259,13 @@ func normalizeEntity(e Entity) Entity {
 	return e
 }
 func sampleBytes(s Sample) int {
-	return int(unsafe.Sizeof(s)) + len(s.ID) + len(s.Local) + len(s.Remote) + len(s.NATDestination) + len(s.Stage) + len(s.State) + len(s.Detail)
+	return int(unsafe.Sizeof(s)) + len(s.ID) + len(s.Local) + len(s.Remote) + len(s.NATDestination) + len(s.Stage) + len(s.State) + len(s.Detail) + len(s.Phase) + len(s.Reason)
 }
 func entityBytes(e Entity) int {
-	return len(e.Interface) + len(e.Scope) + len(e.NetNS) + len(e.Process) + len(e.Service) + len(e.Protocol) + len(e.Role) + len(e.RoleSource) + len(e.LocalIP) + len(e.RemoteIP)
+	return len(e.ConnectionID) + len(e.Interface) + len(e.Scope) + len(e.NetNS) + len(e.Process) + len(e.Service) + len(e.Protocol) + len(e.Role) + len(e.RoleSource) + len(e.LocalIP) + len(e.RemoteIP) + len(e.K8sPodName) + len(e.K8sNamespace) + len(e.K8sWorkloadName)
 }
 func normalizeSample(s Sample) Sample {
+	s.Phase, s.Reason = trim(s.Phase, 16), trim(s.Reason, 32)
 	s.ID = trim(s.ID, 64)
 	s.Local = trim(s.Local, 96)
 	s.Remote = trim(s.Remote, 96)
@@ -254,7 +278,7 @@ func normalizeSample(s Sample) Sample {
 
 func validType(name string) bool {
 	switch name {
-	case "connect_refused", "connect_timeout", "connect_unreachable", "connect_resource", "connect_permission", "connect_failed", "connect_pending", "connect_slow", "connect_canceled", "connect_unknown",
+	case ConnectionIssue, "connect_refused", "connect_timeout", "connect_unreachable", "connect_resource", "connect_permission", "connect_failed", "connect_pending", "connect_slow", "connect_canceled", "connect_unknown",
 		"io_refused", "io_timeout", "io_unreachable", "io_resource", "io_permission", "io_message_size", "io_reset", "io_other",
 		"tcp_socket_error", "listener_queue_full", "tcp_retransmit", "tcp_rto", "tcp_zero_window_probe", "tcp_received_reset", "tcp_active_reset", "tcp_ack_stall", "tcp_receive_backlog", "tcp_srtt_elevated", "tcp_close_wait",
 		"listener_overflow", "listener_drop", "tcp_receive_drop", "tcp_memory_abort", "udp_receive_error", "udp_receive_buffer", "udp_send_buffer", "udp_no_port", "ip_discard", "interface_error", "icmp_unreachable", "icmp_time_exceeded", "icmp_packet_too_big",
@@ -277,6 +301,12 @@ func (m *Monitor) Observe(o Observation) {
 		now = time.Now()
 		o.Sample.AtNS = now.UnixNano()
 	}
+	if o.Type == ConnectionIssue {
+		if o.Entity.Scope != "connection" || o.Entity.Protocol != "tcp" || o.Sample.ID == "" {
+			return
+		}
+		o.Entity.ConnectionID = o.Sample.ID
+	}
 	o.Entity = normalizeEntity(o.Entity)
 	o.Sample = normalizeSample(o.Sample)
 	if o.Level != "warn" {
@@ -287,12 +317,14 @@ func (m *Monitor) Observe(o Observation) {
 	if m.stopping {
 		return
 	}
-	m.totals[o.Type] += o.Count
+	if o.Type != ConnectionIssue {
+		m.totals[o.Type] += o.Count
+	}
 	if o.Level != "warn" && countOnlyClue(o.Type) {
 		return
 	}
 	key := groupKey{o.Entity, o.Type}
-	el := m.groups[key]
+	el := m.groups[key.lookupKey()]
 	if el == nil {
 		bytes := int(unsafe.Sizeof(problemGroup{})) + entityBytes(o.Entity) + len(o.Type) + 128
 		if len(m.groups) >= m.config.MaxGroups || bytes > stateBudget-m.stateBytes {
@@ -301,11 +333,38 @@ func (m *Monitor) Observe(o Observation) {
 		}
 		g := &problemGroup{Key: key, First: now, Last: now, Level: o.Level, Bytes: bytes,
 			Recoverable: strings.HasPrefix(o.Type, "connect_") && o.Type != "connect_pending" && o.Type != "connect_slow" && o.Type != "connect_canceled" && o.Type != "connect_unknown"}
+		if o.Type == ConnectionIssue && o.Sample.Phase != "started" {
+			g.Partial = true
+		}
 		el = m.order.PushBack(g)
-		m.groups[key] = el
+		m.groups[key.lookupKey()] = el
 		m.stateBytes += bytes
 	}
 	g := el.Value.(*problemGroup)
+	if o.Type == ConnectionIssue {
+		// Keep first-observed ownership after exit or PID/IP reuse. Metadata
+		// enrichment cannot change the owner of an existing socket timeline.
+		if g.Key.Entity.K8sPodName != "" {
+			o.Entity.K8sPodName, o.Entity.K8sNamespace, o.Entity.K8sWorkloadName = g.Key.Entity.K8sPodName, g.Key.Entity.K8sNamespace, g.Key.Entity.K8sWorkloadName
+		}
+		if o.Entity.Process == "" {
+			o.Entity.Process = g.Key.Entity.Process
+		}
+		if o.Entity.Service == "" {
+			o.Entity.Service = g.Key.Entity.Service
+		}
+		if o.Entity.Role == "unknown" && g.Key.Entity.Role != "" && g.Key.Entity.Role != "unknown" {
+			o.Entity.Role, o.Entity.RoleSource = g.Key.Entity.Role, g.Key.Entity.RoleSource
+		}
+		delta := entityBytes(o.Entity) - entityBytes(g.Key.Entity)
+		if delta <= stateBudget-m.stateBytes {
+			g.Key.Entity = o.Entity
+			g.Bytes += delta
+			m.stateBytes += delta
+		} else {
+			g.Partial = true
+		}
+	}
 	g.Total += o.Count
 	g.Updates++
 	g.Last = now
@@ -318,6 +377,11 @@ func (m *Monitor) Observe(o Observation) {
 		g.LogReady = true
 	}
 	g.Partial = g.Partial || o.Partial || o.Sample.LifecycleIncomplete
+	if o.Type == ConnectionIssue {
+		if complete, known := m.health["connection_evidence_complete"]; known && complete == 0 {
+			g.Partial = true
+		}
+	}
 	size := sampleBytes(o.Sample)
 	if size > maxSampleBytes {
 		m.omittedSamples++
@@ -330,6 +394,12 @@ func (m *Monitor) Observe(o Observation) {
 		if g.Samples[i].ID != "" && g.Samples[i].ID == o.Sample.ID {
 			index = i
 			break
+		}
+	}
+	if o.Type == ConnectionIssue && g.SampleCount > 0 {
+		index = 1
+		if o.Sample.Phase == "closed" {
+			index = min(g.SampleCount, maxSamples-1)
 		}
 	}
 	if index >= maxSamples {
@@ -450,6 +520,9 @@ func (m *Monitor) Health(values map[string]int64, capabilities map[string]bool) 
 		for _, el := range m.groups {
 			g := el.Value.(*problemGroup)
 			g.GoodWindows = 0
+			if g.Key.Type == ConnectionIssue {
+				g.Partial = true
+			}
 			g.GoodAt = time.Time{}
 		}
 	}
@@ -495,6 +568,12 @@ func (m *Monitor) eventPoint(g *problemGroup, now time.Time, status string) (*po
 		Add("transport", g.Key.Entity.Protocol).Add("conn_side", g.Key.Entity.Role).
 		Add("local_ip", g.Key.Entity.LocalIP).Add("remote_ip", g.Key.Entity.RemoteIP).
 		Add("service_port", int64(g.Key.Entity.ServicePort)).Add("interface", g.Key.Entity.Interface)
+	if g.Key.Type == ConnectionIssue {
+		kvs = kvs.Add("connection_id", g.Key.Entity.ConnectionID)
+		if g.Key.Entity.K8sPodName != "" {
+			kvs = kvs.Add("k8s_pod_name", g.Key.Entity.K8sPodName).Add("k8s_namespace", g.Key.Entity.K8sNamespace).Add("k8s_workload_name", g.Key.Entity.K8sWorkloadName)
+		}
+	}
 	return point.NewPoint(EventSource, kvs, append(point.CommonLoggingOptions(), point.WithTime(now))...), nil
 }
 

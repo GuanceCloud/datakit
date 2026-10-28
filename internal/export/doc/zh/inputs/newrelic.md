@@ -3,7 +3,7 @@ title     : 'New Relic'
 summary   : '接收来自 New Relic Agent 的数据'
 tagsGroup: '可观测工具'
 tags:
-  - '监控平台'
+  - '监控工具'
   - '链路追踪'
 __int_icon      : ''
 dashboard :

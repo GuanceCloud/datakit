@@ -3,7 +3,6 @@ title     : 'OpenTelemetry Golang'
 summary   : 'Tracing Golang applications with OpenTelemetry'
 tagsGroup: 'Observability Tools'
 tags:
-  - 'LANGUAGE'
   - 'TRACING'
 __int_icon: 'icon/opentelemetry'
 ---

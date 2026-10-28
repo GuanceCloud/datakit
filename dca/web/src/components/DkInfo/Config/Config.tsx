@@ -1,5 +1,5 @@
-import { CSSProperties, MouseEvent, useContext, useEffect, useState } from 'react'
-import { CaretRightOutlined, CaretDownOutlined, ExclamationCircleOutlined, EditOutlined, QuestionCircleFilled } from '@ant-design/icons'
+import { MouseEvent, useContext, useEffect, useState } from 'react'
+import { CaretRightOutlined, CaretDownOutlined, ExclamationCircleOutlined, EditOutlined, QuestionCircleFilled, FileTextOutlined } from '@ant-design/icons'
 import { Button, Input, message, Modal, Space, Tooltip, Typography } from 'antd'
 import toml from 'toml'
 import path from 'path-browserify'
@@ -8,17 +8,14 @@ import { useBlocker } from "react-router-dom"
 import './Config.scss'
 import { DkInfoContext } from '../DkInfo'
 import { getDatakitConfig, saveDatakitConfig, deleteDatakitConfig } from '../../../api/api'
-import loadSuccessIcon from '../../../assets/load-success.png'
-import loadFailedIcon from '../../../assets/load-failed.png'
-import loadModifiedIcon from '../../../assets/load-modified.png'
 import ResizeBar from 'src/components/Common/ResizeBar/ResizeBar'
 import { alertError, isContainerMode } from 'src/helper/helper'
 import { IDatakitStat } from "src/store/type"
-import { useIsAdmin } from 'src/hooks/useIsAdmin'
-import DCAEditor, { DCAEditorConfiguration } from 'src/components/DCAEditor/DCAEditor'
-import { Editor } from 'codemirror'
+import { useCanManageDatakit } from 'src/hooks/useIsAdmin'
+import EditorWorkspace from 'src/components/DCAEditor/EditorWorkspace'
 import { useTranslation } from 'react-i18next'
 import config from "src/config"
+import SNMPProfiles from './SNMPProfiles'
 
 
 const { Text } = Typography
@@ -33,6 +30,7 @@ type ConfigInfo = {
   config?: string
   children?: ConfigInfo[]
   loaded?: number // 0: failed 1: success 2: modified
+  missing?: boolean
   configDir?: string
   catalog?: string
   isNew?: boolean
@@ -55,6 +53,7 @@ function getSeparator(os: string): string {
 
 export default function Config() {
   const { t } = useTranslation()
+  const [resourceQuery, setResourceQuery] = useState('')
   const [code, setCode] = useState<string>("")
   const [createConfigVisible, setCreateConfigVisible] = useState<boolean>(false)
   const [configSaveName, setConfigSaveName] = useState<string>("")
@@ -66,25 +65,27 @@ export default function Config() {
   const [configurableList, setConfigurableList] = useState<ConfigInfo[]>([])
   const [isEdit, setIsEdit] = useState<boolean>(false)
   const [isSample, setIsSample] = useState<boolean>(false)
-  const [colWidth, setColWidth] = useState<number>(180)
-  const [editorOptions, setEditorOptions] = useState<DCAEditorConfiguration>({ readOnly: true, mode: "toml", cursorBlinkRate: 0 })
-  const [editor, setEditor] = useState<Editor>()
+  const [colWidth, setColWidth] = useState<number>(232)
+  const [sourceTab, setSourceTab] = useState<'configured' | 'templates'>('configured')
+  const [savedPath, setSavedPath] = useState('')
+  const [showSNMPProfiles, setShowSNMPProfiles] = useState(false)
+  const [profileDirty, setProfileDirty] = useState(false)
 
-  const isAdmin = useIsAdmin()
+  const isAdmin = useCanManageDatakit()
   const dkInfoContext = useContext(DkInfoContext)
-  const { datakit, datakitStat } = dkInfoContext
+  const { datakit, datakitStat, setHasUnsavedChanges } = dkInfoContext
+  const selectedFileMissing = Boolean(configSelected && !configSelected.isNew && (configSelected.isMainConf ? datakitConfig?.missing
+    : enabledConfig.find(item => item.inputName === configSelected.inputName)?.children?.find(item => item.path === configSelected.path)?.missing))
 
   useEffect(() => {
-    setEditorOptions({ ...editorOptions, readOnly: !isEdit })
-    if (isEdit && editor) {
-      editor.focus()
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isEdit])
+    setHasUnsavedChanges?.(isEdit || profileDirty)
+    return () => setHasUnsavedChanges?.(false)
+  }, [isEdit, profileDirty, setHasUnsavedChanges])
+
 
   let blocker = useBlocker(
     ({ currentLocation, nextLocation }) => {
-      return currentLocation.pathname !== nextLocation.pathname && isEdit
+      return currentLocation.pathname !== nextLocation.pathname && (isEdit || profileDirty)
     }
   )
 
@@ -115,6 +116,8 @@ export default function Config() {
   // set selected config null when change datakit
   useEffect(() => {
     setConfigSelected(null)
+    setIsEdit(false)
+    setProfileDirty(false)
   }, [datakit])
 
   const checkToml = (value: string) => {
@@ -156,7 +159,7 @@ export default function Config() {
       cancelText: t("cancel"),
       centered: true,
       onOk: () => {
-        configSelected?.realConfig && setCode(configSelected?.realConfig)
+        setCode(configSelected?.realConfig ?? configSelected?.sampleConfig ?? '')
         setIsEdit(false)
       }
     })
@@ -204,10 +207,11 @@ export default function Config() {
       return
     }
 
-    doSaveConfig()
+    return doSaveConfig()
   }
 
   const doSaveConfig = async (isForce: boolean = false): Promise<boolean> => {
+    if (selectedFileMissing) { alertError(t('config.disk_file_missing_detail')); return false }
     if (!configSelected || !datakit) {
       return false
     }
@@ -242,12 +246,17 @@ export default function Config() {
     if (!err) {
       message.success(t("save_success"))
       setIsEdit(false)
+      setSavedPath(path)
+      setSourceTab('configured')
       setConfigSelected({
+        name: getConfigNameFromPath(path, datakitStat?.os_arch || ""),
+        realConfig: code,
+        isMainConf: configSelected.isMainConf,
         inputName: configSelected.inputName,
         path,
         sampleConfig: configSelected.sampleConfig,
         config: configSelected.sampleConfig,
-        isNew: configSelected.isNew,
+        isNew: false,
         dir: configSelected.dir,
       })
       if (datakitConfig?.path === path) {
@@ -299,7 +308,7 @@ export default function Config() {
         }
 
         if (selectedConfig) {
-          checkConfig(selectedConfig)
+          await checkConfig(selectedConfig, true)
         }
         setEnabledConfig([...enabledConfig])
         setCreateConfigVisible(false)
@@ -342,7 +351,7 @@ export default function Config() {
     }
   }, [configSaveName, configSelected, datakitStat])
 
-  const checkConfig = async (config: ConfigInfo) => {
+  const checkConfig = async (config: ConfigInfo, afterSave = false) => {
     if (!config.path) {
       alertError(t("config.confirm_file_not_exists"))
       return
@@ -357,6 +366,7 @@ export default function Config() {
       return
     }
     setIsEdit(false)
+    if (!afterSave) setSavedPath('')
     config.realConfig = content as string
     setConfigSelected(config)
     setNewConfigSelected(null)
@@ -364,7 +374,7 @@ export default function Config() {
   }
 
   const selectConfig = (config: ConfigInfo) => {
-    return async (event: MouseEvent<HTMLDivElement>) => {
+    return async (event: MouseEvent<HTMLElement>) => {
       event.stopPropagation()
       if (isEdit) {
         Modal.confirm({
@@ -460,6 +470,7 @@ export default function Config() {
             path: c.path,
             sampleConfig: info.sample_config,
             loaded: c.loaded,
+            missing: c.missing,
             dir: path.dirname(c.path),
             selected: configSelected?.name === inputName && c.path === configSelected.path
           }
@@ -485,105 +496,76 @@ export default function Config() {
         inputName: "",
         path: datakitConfig.config_paths[0].path,
         loaded: datakitConfig.config_paths[0].loaded,
+        missing: datakitConfig.config_paths[0].missing,
         sampleConfig: datakitConfig.sample_config,
         isMainConf: true
       })
     }
   }
 
-  const getLoadedStyle = (c: ConfigInfo): CSSProperties => {
-    let pic = ""
-    if (c.loaded === 0) {
-      pic = loadFailedIcon
-    } else if (c.loaded === 1) {
-      pic = loadSuccessIcon
-    } else if (c.loaded === 2) {
-      pic = loadModifiedIcon
-    }
+  const renderFile = (item: ConfigInfo) => {
+    const selected = configSelected?.path === item.path && configSelected?.inputName === item.inputName
+    return <button type="button" className={`config-file-button${selected ? ' selected' : ''}`} aria-pressed={selected}
+      onClick={selectConfig(item)} disabled={item.missing} title={item.missing ? `${item.path}\n${t('config.disk_file_missing_detail')}` : item.path}>
+      <FileTextOutlined aria-hidden /> <span className="config-file-name">{item.name}</span>
+      {item.missing ? <span className="config-file-missing">{t('config.disk_file_missing')}</span>
+        : <span aria-hidden className={`config-file-status status-${item.loaded}`} title={t(`editor_workspace.load_status_${item.loaded}`)} />}
+    </button>
+  }
 
-    return {
-      backgroundImage: `url(${pic})`,
-      backgroundPosition: "right",
-      backgroundRepeat: "no-repeat",
-      backgroundSize: "12px"
+  const openProfiles = () => {
+    const open = () => {
+      setCode(configSelected?.realConfig || '')
+      setIsEdit(false)
+      setShowSNMPProfiles(true)
     }
+    if (isEdit) {
+      Modal.confirm({ title: t('confirm'), content: t('edit_state_away'),
+        okText: t('confirm'), cancelText: t('cancel'), onOk: open })
+    } else { open() }
+  }
+
+  const matchesResource = (item: ConfigInfo) => [item.inputName, item.name, item.path, item.configDir].filter(Boolean).join(' ').toLowerCase().includes(resourceQuery.toLowerCase())
+  const filteredConfig = enabledConfig.map(item => ({ ...item, children: item.children?.filter(child => matchesResource(child) || matchesResource(item)) })).filter(item => matchesResource(item) || !!item.children?.length)
+  const filteredSamples = configurableList.filter(matchesResource)
+
+  if (showSNMPProfiles) {
+    return <SNMPProfiles key={datakit?.id} onBack={() => setShowSNMPProfiles(false)} onDirtyChange={setProfileDirty} />
   }
 
   return (
     <div className="collect-config">
-      <div className="config-menu" style={{ minWidth: colWidth }}>
-        <div className="enable-container">
-          <div className="title">
-            <Space size={4}>
-              <span className="fth-iconfont-configured"></span>
-              <span>{t("config.configured")}</span>
-            </Space>
+      <div className="config-menu" style={{ width: colWidth, flexBasis: colWidth }}>
+        <div className="config-directory-header"><strong>{t('editor_workspace.config_files')}</strong><span>{enabledConfig.length} {t('editor_workspace.collectors')}</span></div>
+        <Input allowClear aria-label={t('host_explorer.resource_search')} placeholder={t('host_explorer.resource_search')} value={resourceQuery} onChange={event => setResourceQuery(event.target.value)} />
+        <div className="config-source-tabs" role="tablist" aria-label={t('editor_workspace.sources')}>
+          <button type="button" role="tab" id="configured-files-tab" aria-controls="configured-files-panel" aria-selected={sourceTab === 'configured'} onClick={() => setSourceTab('configured')}>{t('config.configured')} <small>{enabledConfig.reduce((total, item) => total + (item.children?.length || 0), datakitConfig ? 1 : 0)}</small></button>
+          <button type="button" role="tab" id="template-files-tab" aria-controls="template-files-panel" aria-selected={sourceTab === 'templates'} onClick={() => setSourceTab('templates')}>{t('editor_workspace.official_sample')} <small>{configurableList.length}</small></button>
+        </div>
+        <div className="config-directory-scroll">
+          <div className="enable-container" role="tabpanel" id="configured-files-panel" aria-labelledby="configured-files-tab" hidden={sourceTab !== 'configured'}>
+            {datakitConfig && matchesResource(datakitConfig) && renderFile(datakitConfig)}
+            {filteredConfig.map(item => <div className="config-collector-group" key={item.inputName}>
+              <button type="button" className="config-group-toggle" aria-expanded={!!item.expand || !!resourceQuery}
+                onClick={toggle(enabledConfig.find(original => original.inputName === item.inputName) || item)}>
+                {item.expand || resourceQuery ? <CaretDownOutlined /> : <CaretRightOutlined />}
+                <span>{item.inputName}</span><small>{item.children?.length || 0}</small>
+              </button>
+              <div hidden={!item.expand && !resourceQuery}>{item.children?.map(child => <div key={child.path}>{renderFile(child)}</div>)}</div>
+            </div>)}
+            {resourceQuery && !filteredConfig.length && !(datakitConfig && matchesResource(datakitConfig)) && <p className="config-no-results">{t('editor_workspace.no_matches')}</p>}
           </div>
-          <div className="list">
-            {
-              datakitConfig &&
-              <div className="list-item" >
-                <div className="content">
-                  <div
-                    className={!configSelected?.inputName && configSelected?.path === datakitConfig?.path ? 'content-item selected' : "content-item"}
-                    onClick={selectConfig(datakitConfig)}
-                    style={getLoadedStyle(datakitConfig)}
-                  >
-                    <Text style={{ width: colWidth ? (colWidth - 50) + 'px' : "100px" }} ellipsis={true}>{`${datakitConfig?.name}`}</Text>
-                  </div>
-                </div>
-              </div>
-            }
-            {
-              enabledConfig.map((v, index) => {
-                return (
-                  <div className="list-item" key={index} onClick={toggle(v)}>
-                    <div className="title">
-                      <div className="icon">
-                        {v.expand ? <CaretDownOutlined /> : <CaretRightOutlined />}
-                      </div>
-                      <div className="name">{v.inputName}</div>
-                    </div>
-                    <div className={!v.expand ? "content hidden" : "content"}>
-                      {v.children?.map((child, index) => {
-                        return (
-                          <div
-                            className={configSelected?.inputName === v.inputName && configSelected?.path === child.path ? 'content-item selected' : "content-item"}
-                            key={index}
-                            onClick={selectConfig(child)}
-                            style={getLoadedStyle(child)}
-                          >
-                            <Text style={{ width: colWidth ? (colWidth - 50) + 'px' : "100px" }} ellipsis={true}>{`- ${child.name}`}</Text>
-                          </div>
-                        )
-                      })}
-                    </div>
-
-                  </div>
-                )
-              })
-            }
+          <div className="config-list-container" role="tabpanel" id="template-files-panel" aria-labelledby="template-files-tab" hidden={sourceTab !== 'templates'}>
+            <div className="config-template-hint">{t('editor_workspace.template_hint')}
+              <Tooltip title={t('config.sample_desc')}><QuestionCircleFilled /></Tooltip></div>
+            <ul className="config-template-list">{filteredSamples.map(item => <li key={item.inputName}>
+              <button type="button" className={newConfigSelected?.inputName === item.inputName ? 'active' : ''} onClick={() => addNewConfig(item)}>
+                <FileTextOutlined aria-hidden /><span>{item.inputName}</span></button>
+            </li>)}</ul>
+            {!filteredSamples.length && <p className="config-no-results">{t('editor_workspace.no_matches')}</p>}
           </div>
         </div>
-        <div className="config-list-container">
-          <div className="title">
-            <Space size={4}>
-              <span className="fth-iconfont-Sample"></span>
-              <span>Sample {t("list")}</span>
-              <Tooltip title={t("config.sample_desc")} style={{ maxWidth: '300px' }} placement="right">
-                <QuestionCircleFilled style={{ cursor: 'pointer', fontSize: '14px' }} />
-              </Tooltip>
-            </Space>
-          </div>
-          <ul className="list">
-            {
-              configurableList.map((v, index) => {
-                return (
-                  <div key={v.inputName} className={newConfigSelected?.inputName === v.inputName ? "item active" : "item"} onClick={() => addNewConfig(v)}>{v.inputName}</div>
-                )
-              })
-            }
-          </ul>
+        <div className="config-directory-footer"><Button block onClick={openProfiles}><FileTextOutlined aria-hidden />SNMP Profiles<span className="config-profile-arrow" aria-hidden>→</span></Button></div>
           <Modal
             title={t("save_as")}
             open={createConfigVisible}
@@ -606,81 +588,41 @@ export default function Config() {
               </div>
             </div>
           </Modal >
-
-        </div>
       </div>
       <ResizeBar
         oriWidth={colWidth}
         setWidth={setColWidth}
         className="config-resize"
-        minWidth={180}
+        label={t('editor_workspace.resize_directory')}
+        minWidth={200}
+        maxWidth={360}
       ></ResizeBar>
       <div className="config-detail">
         {configSelected ?
           <>
-            <div className="setting">
-              <div className="path">
-                {configSelected.isNew ? t("config.new_config_message") : `${t("file_path")}： ${configSelected?.path}`}
-              </div>
-              <div className="edit">
-                <Space>
-                  {
-                    isAdmin && !isContainerMode(datakit)
-                    &&
-                    (!isEdit ?
-                      <>
-                        <Button type="primary" size="small" className="button" onClick={editConfig}>
-                          <EditOutlined />
-                          {t("edit")}
-                        </Button>
-                      </>
-                      :
-                      <>
-                        <Button type="primary" size="small" className="button" onClick={saveConfig}>
-                          {configSelected.isNew ?
-                            <Tooltip title={t("config.save_as_message")} placement="bottom">
-                              <span>{t("save_as")}</span>
-                            </Tooltip>
-                            :
-                            <span>{t("save")}</span>
-                          }
-                        </Button>
-                        <Button size="small" className="button" onClick={cancelEdit}>
-                          {t("cancel")}
-                        </Button>
-                      </>)
-                  }
-                  <Button type="default" size="small" onClick={() => toggleIsSample()}>
-                    {isSample ? t("config.close_sample") : t("config.configure_sample")}
-                  </Button>
-                  <Button type="default" size="small" onClick={() => helpRedirect()}>
-                    {t("help")}
-                  </Button>
-                  {isAdmin && !isContainerMode(datakit) && !configSelected.isMainConf &&
-                    (!configSelected.isNew && <Button type="default" size="small" onClick={() => deleteConfig()}>
-                      <span className="fth-iconfont-trash size-14"></span>
-                    </Button>)
-                  }
-                </Space>
-
-              </div>
-            </div>
-            <div className="content">
-              <div className="content-body">
-                <div className={isSample ? "content-code sample" : "content-code"}>
-                  <DCAEditor value={code} setValue={setCode} editorOptions={editorOptions} editorDidMount={(editor) => { setEditor(editor) }} />
-                </div>
-                {
-                  isSample &&
-                  <div className="content-sample sample">
-                    <DCAEditor value={configSelected.sampleConfig} editorOptions={{ readOnly: true }} />
-                  </div>
-                }
-              </div>
-            </div>
+            <EditorWorkspace key={configSelected.path} name={configSelected.name || (configSelected.isNew ? configSelected.inputName + '.conf.sample' : configSelected.path?.split(/[/\\]/).pop() || 'datakit.conf')}
+              path={configSelected.path} category={configSelected.inputName || 'DataKit'} value={code} setValue={setCode}
+              readOnly={!isEdit || selectedFileMissing} dirty={isEdit && (!!configSelected.isNew || code !== (configSelected.realConfig ?? configSelected.sampleConfig))}
+              onSave={saveConfig} comparison={isSample ? configSelected.sampleConfig : undefined}
+              notice={selectedFileMissing ? t('config.disk_file_missing_detail') : configSelected.isNew ? t('config.new_config_message') : savedPath === configSelected.path ? t('editor_workspace.saved_restart') : undefined}
+              contextLabel={`${datakit?.host_name} / ${t('label.collector_config')} / ${configSelected.inputName || 'DataKit'}`}
+              toolbarActions={<>
+                {configSelected.inputName === 'snmp' && <button type="button" onClick={openProfiles}>SNMP Profiles</button>}
+                <button type="button" aria-pressed={isSample} onClick={toggleIsSample}>{t('editor_workspace.compare_sample')}</button>
+              </>}
+              moreActions={[
+                { key: 'help', label: t('help'), onClick: helpRedirect, disabled: !configSelected.inputName },
+                ...(isAdmin && !isContainerMode(datakit) && !configSelected.isMainConf && !configSelected.isNew ? [{ key: 'delete', label: t('delete'), onClick: deleteConfig, disabled: isEdit || selectedFileMissing, danger: true }] : []),
+              ]}
+              actions={(save, saving) => <Space>
+                {isAdmin && !isContainerMode(datakit) && (isEdit ? <>
+                  <Button disabled={saving} onClick={cancelEdit}>{t('cancel')}</Button>
+                  <Button type="primary" loading={saving} disabled={selectedFileMissing} onClick={save}>{configSelected.isNew ? t('save_as') : t('save')}</Button>
+                </> : <Button type="primary" disabled={selectedFileMissing} onClick={editConfig}><EditOutlined />{configSelected.isNew ? t('editor_workspace.create_config') : t('edit')}</Button>)}
+              </Space>} />
           </>
           :
-          <div></div>
+          <div className="dca-editor-empty"><FileTextOutlined /><strong>{t('editor_workspace.choose_config')}</strong><span>{t('editor_workspace.choose_config_hint')}</span></div>
         }
       </div>
     </div>

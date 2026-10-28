@@ -1,7 +1,7 @@
 import { useContext, useEffect, useState } from "react";
 import { CopyOutlined, DownOutlined, EditOutlined, ExclamationCircleOutlined, PlusCircleOutlined, QuestionCircleOutlined, SaveOutlined, SnippetsOutlined, ToolOutlined } from "@ant-design/icons";
 import { useBlocker } from "react-router-dom";
-import { Button, Dropdown, Form, Input, MenuProps, message, Modal, Space, Tooltip, Typography } from "antd";
+import { Button, Checkbox, Dropdown, Form, Input, MenuProps, message, Modal, Space, Tooltip, Typography } from "antd";
 
 import { DkInfoContext } from "../DkInfo";
 import { Item } from '../../Common/FileList/FileList'
@@ -9,9 +9,10 @@ import './Pipeline.scss'
 import { createPipeline, deletePipeline, getPipelineDetail, getPipelineList, PipelineInfo, updatePipeline } from "src/api/api";
 import PipelineTest from "./PipelineTest/PipelineTest";
 import { alertError, isContainerMode } from "src/helper/helper";
-import { useIsAdmin } from "src/hooks/useIsAdmin";
-import DCAEditor, { DCAEditorConfiguration } from "src/components/DCAEditor/DCAEditor";
+import { useCanManageDatakit } from "src/hooks/useIsAdmin";
+import EditorWorkspace from "src/components/DCAEditor/EditorWorkspace";
 import { useTranslation } from "react-i18next";
+import { pipelineCategoryLabel, pipelineDirectory, pipelineFilePath as getFilePath } from "./pipelineLocation";
 
 const { Text } = Typography
 
@@ -26,18 +27,6 @@ function isPipelineName(name?: string): boolean {
   return !!(fileName && fileName.endsWith(".p"))
 }
 
-function getFilePath(item?: PipelineInfo | null, os: string = 'linux'): string {
-  if (!item || !item.fileDir || !item.fileName) {
-    return ""
-  }
-  const sep: string = os === "windows" ? "\\" : "/";
-
-  if (item.category) {
-    return `${item.fileDir}${sep}${item.category}${sep}${item.fileName}`
-  }
-  return `${item.fileDir}${sep}${item.fileName}`
-}
-
 type ValidateStatus = Parameters<typeof Form.Item>[0]['validateStatus'];
 
 type selectedItem = {
@@ -49,6 +38,11 @@ type selectedItem = {
 
 export default function Pipeline() {
   const { t } = useTranslation()
+  const [resourceQuery, setResourceQuery] = useState('')
+  const [includeContent, setIncludeContent] = useState(false)
+  const [searchContents, setSearchContents] = useState<Record<string, string>>({})
+  const [contentLoading, setContentLoading] = useState(false)
+  const [contentError, setContentError] = useState(false)
   const [fileData, setFileData] = useState<Record<string, any>>({})
   const [fileCategory, setFileCategory] = useState<MenuProps['items']>()
   const [selected, setSelected] = useState<selectedItem | null>(null)
@@ -56,15 +50,15 @@ export default function Pipeline() {
   const [code, setCode] = useState<string>("")
   const [isModalVisible, setIsModalVisible] = useState(false);
   const [isTest, setIsTest] = useState(false);
-  const [editorOptions, setEditorOptions] = useState<DCAEditorConfiguration>({ readOnly: true })
 
-  const isAdmin = useIsAdmin()
+  const isAdmin = useCanManageDatakit()
 
   const [isCopy, setIsCopy] = useState(false)
   const [currentCategory, setCurrentCategory] = useState("default")
-  const [currentFiles, setCurrentFiles] = useState([])
+  const [currentFiles, setCurrentFiles] = useState<Item[]>([])
 
-  const { datakit } = useContext(DkInfoContext)
+  const { datakit, setHasUnsavedChanges } = useContext(DkInfoContext)
+  useEffect(() => { setHasUnsavedChanges?.(isEdit); return () => setHasUnsavedChanges?.(false) }, [isEdit, setHasUnsavedChanges])
 
   let blocker = useBlocker(
     ({ currentLocation, nextLocation }) => {
@@ -72,7 +66,7 @@ export default function Pipeline() {
     }
   )
 
-  const defaultMenu = <div>default <Tooltip placement="right" title={t("default_menu_message")}><QuestionCircleOutlined /></Tooltip></div>
+  const defaultMenu = <span>{t("pipeline.root_directory")} <Tooltip placement="right" title={t("pipeline.default_menu_message")}><QuestionCircleOutlined /></Tooltip></span>
 
   useEffect(() => {
     if (blocker.state === "blocked") {
@@ -93,11 +87,27 @@ export default function Pipeline() {
     }
   }, [blocker, t])
 
+
   useEffect(() => {
-    setEditorOptions((opt) => {
-      return { ...opt, readOnly: !isEdit }
-    })
-  }, [isEdit])
+    if (!includeContent || !datakit) return
+    let active = true
+    setContentLoading(true); setContentError(false)
+    const files = (fileData[currentCategory] || []) as Item[]
+    const loaded: Record<string, string> = {}
+    let cursor = 0
+    let failed = false
+    Promise.all(Array.from({ length: Math.min(4, files.length) }, async () => {
+      while (cursor < files.length && active) {
+        const file = files[cursor++]
+        try {
+          const [error, detail] = await getPipelineDetail(datakit, file.name, currentCategory === DEFAULT_CATEGORY ? '' : currentCategory)
+          if (error) failed = true
+          else loaded[file.name] = typeof detail === 'string' ? detail : detail?.content || ''
+        } catch { failed = true }
+      }
+    })).then(() => { if (active) { setSearchContents(loaded); setContentLoading(false); setContentError(failed) } })
+    return () => { active = false }
+  }, [includeContent, currentCategory, fileData, datakit])
 
   const [form] = Form.useForm()
   const [fileName, setFileName] = useState<{
@@ -119,14 +129,13 @@ export default function Pipeline() {
     }
     return {
       validateStatus: 'error',
-      errorMsg: t("file_name_invalid_message"),
+      errorMsg: t("pipeline.file_name_invalid_message"),
     };
   }
 
   const newPipeline = async (category: string) => {
     setCurrentCategory(category)
     setIsCopy(false)
-    setCode("")
     setIsModalVisible(true)
   }
 
@@ -274,7 +283,7 @@ export default function Pipeline() {
       let { fileName } = await form.validateFields()
       if (isPipelineName(fileName)) {
         const name = (fileName as string).endsWith(".p") ? fileName : (fileName + ".p")
-        const [err, data] = await createPipeline(datakit, { fileName: name, content: code, category: currentCategory })
+        const [err, data] = await createPipeline(datakit, { fileName: name, content: isCopy ? code : "", category: currentCategory === DEFAULT_CATEGORY ? "" : currentCategory })
         if (err) {
           return alertError(err)
         }
@@ -283,7 +292,7 @@ export default function Pipeline() {
         const newItem: selectedItem = {
           name,
           path: getFilePath(data, datakit.os),
-          content: code,
+          content: isCopy ? code : "",
           category: currentCategory === "" ? DEFAULT_CATEGORY : currentCategory
         }
         setSelected(newItem)
@@ -308,10 +317,10 @@ export default function Pipeline() {
   }
 
   const selectCategory: MenuProps["onClick"] = ({ key }) => {
-    if (fileCategory) {
-      let item = fileCategory[key]
-      setCurrentCategory(item.label)
-    }
+    if (key === currentCategory) return
+    const change = () => { setCurrentCategory(key); setSelected(null); setCode(''); setIsEdit(false); setIsTest(false) }
+    if (isEdit) Modal.confirm({ title: t('confirm'), content: t('edit_state_away'), okText: t('confirm'), cancelText: t('cancel'), onOk: change })
+    else change()
   }
 
   const initFileList = async () => {
@@ -321,7 +330,7 @@ export default function Pipeline() {
       return
     }
 
-    let fileData = {}
+    let fileData: Record<string, Item[]> = { [DEFAULT_CATEGORY]: [] }
 
     pipelineFileList?.forEach((pipeline) => {
       const name = pipeline.fileName
@@ -351,12 +360,11 @@ export default function Pipeline() {
     })
 
     const fileItems: MenuProps['items'] = []
-    let i = 0
     for (let k in fileData) {
       fileItems.push(
         {
-          key: `${i++}`,
-          label: k === DEFAULT_CATEGORY ? "default" : k,
+          key: k,
+          label: k === DEFAULT_CATEGORY ? t("pipeline.root_directory") : pipelineDirectory(k),
         }
       )
     }
@@ -373,19 +381,22 @@ export default function Pipeline() {
         <div className="file-list" style={{ borderRightWidth: 1 }}>
           <div className="content"
             style={{
-              width: 200,
+              width: 232,
               border: "none",
               overflowX: "hidden",
               transition: "width .5s",
             }}
           >
+            <Input allowClear style={{ margin: '12px', width: 'calc(100% - 24px)' }} placeholder={t('host_explorer.pipeline_search')} value={resourceQuery} onChange={event => setResourceQuery(event.target.value)} />
+            <Checkbox style={{ margin: '0 12px 12px' }} checked={includeContent} onChange={event => setIncludeContent(event.target.checked)}>{t('host_explorer.include_content')}</Checkbox>
+            <div className="pipeline-directory-label">{t("pipeline.script_directory")}</div>
             <Dropdown
               menu={{ items: fileCategory, onClick: selectCategory }}
             >
               <div className="title">
                 <Space>
                   <SnippetsOutlined />
-                  {currentCategory === DEFAULT_CATEGORY ? defaultMenu : currentCategory}
+                  {currentCategory === DEFAULT_CATEGORY ? defaultMenu : pipelineDirectory(currentCategory)}
                 </Space>
                 <DownOutlined />
               </div>
@@ -395,16 +406,18 @@ export default function Pipeline() {
                 <div className="wrap" onClick={() => newPipeline(currentCategory)}>
                   <Space>
                     <PlusCircleOutlined />
-                    {t("new_pipeline")}
+                    {t("pipeline.new_pipeline")}
                   </Space>
 
                 </div>
               </div>
             }
+            {contentLoading && <div style={{ padding: 12 }}>{t('host_explorer.loading_content')}</div>}
+            {contentError && <div role="alert" style={{ padding: 12 }}>{t('network_error')}</div>}
             <div className="files">
               {
                 currentFiles &&
-                currentFiles.map((v: any) => {
+                currentFiles.filter((v: any) => [currentCategory, v.name, v.path, includeContent ? searchContents[v.name] : ''].filter(Boolean).join(' ').toLowerCase().includes(resourceQuery.toLowerCase())).map((v: any) => {
                   return <div key={v.name} className={selected?.name === v.name ? "item selected" : "item"} onClick={() => selectFile(v)} >
                     <Text
                       style={{ width: 150 }}
@@ -421,12 +434,12 @@ export default function Pipeline() {
         <div className="file-detail">
           {selected ?
             <>
-              <div className="setting">
-                <div className="path">
-                  {`${t("file_path")}： ${selected?.path}`}
-                </div>
-                <div className="edit">
-                  <div className="setting-left">
+              <EditorWorkspace key={`${selected.category}/${selected.name}`} name={selected.name} path={selected.path} category={`${t("pipeline.data_category")}: ${pipelineCategoryLabel(selected.category, t)}`}
+                contextLabel={`${datakit.host_name} / Pipelines / ${pipelineDirectory(selected.category)}${selected.name}`}
+                language="pipeline" value={code} setValue={setCode} readOnly={!isEdit} dirty={isEdit && code !== selected.content}
+                onSave={save} sidePanel={isTest ? <PipelineTest datakit={datakit} fileName={selected.name} pipeline={code} category={selected.category} /> : undefined}
+                moreActions={isAdmin && !isContainerMode(datakit) ? [{ key: 'delete', label: t('delete'), disabled: isEdit, danger: true, onClick: deletePipelineFile }] : undefined}
+                actions={(saveFile, saving) => (
                     <Space>
                       {
                         isAdmin && !isContainerMode(datakit) &&
@@ -446,11 +459,11 @@ export default function Pipeline() {
                             </>
                             :
                             <>
-                              <Button size="small" type="primary" className="button" onClick={save}>
+                              <Button size="small" type="primary" className="button" loading={saving} onClick={saveFile}>
                                 <SaveOutlined />
                                 {t("save")}
                               </Button>
-                              <Button size="small" className="button" onClick={cancelEdit}>
+                              <Button size="small" className="button" disabled={saving} onClick={cancelEdit}>
                                 {t("cancel")}
                               </Button>
                             </>)
@@ -462,31 +475,11 @@ export default function Pipeline() {
                             <ToolOutlined />
                             <span >{isTest ? t("pipeline.close_test") : t("pipeline.test")}</span>
                           </Button>
-                          <Button type="default" disabled={isEdit} size="small" onClick={() => deletePipelineFile()}>
-                            <span className="fth-iconfont-trash size-14"></span>
-                          </Button>
+
                         </>
                       }
                     </Space>
-                  </div>
-                </div>
-              </div>
-              <div className="content">
-                <div className="content-body">
-                  <DCAEditor value={code} setValue={setCode} editorOptions={editorOptions} />
-                </div>
-                {
-                  isTest &&
-                  <div className="test">
-                    <PipelineTest
-                      datakit={datakit}
-                      fileName={selected?.name}
-                      pipeline={code}
-                      category={currentCategory}></PipelineTest>
-                  </div>
-                }
-
-              </div>
+                )} />
             </>
             :
             <div></div>

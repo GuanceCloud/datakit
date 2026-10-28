@@ -35,6 +35,18 @@ type aggValue struct {
 	count int
 }
 
+// Destination and server are different endpoints on an accepted connection.
+func flowDomains(key *netflow.BaseKey, direction string) (destination, server string) {
+	destination = netflow.LookupPeerDomain(key.DAddr, key.DPort, key.Transport, key.NetNS)
+	switch direction {
+	case netflow.DirectionOutgoing:
+		server = destination
+	case netflow.DirectionIncoming:
+		server = netflow.LookupPeerDomain(key.SAddr, key.SPort, key.Transport, key.NetNS)
+	}
+	return destination, server
+}
+
 func kv2point(key *aggKey, value *aggValue, pTime time.Time,
 	addTags map[string]string, k8sNetInfo *cli.K8sInfo,
 ) (*point.Point, error) {
@@ -64,9 +76,12 @@ func kv2point(key *aggKey, value *aggValue, pTime time.Time,
 		tags["dst_port"] = strconv.FormatInt(int64(key.DPort), 10)
 	}
 
-	if domain := netflow.LookupPeerDomain(key.DAddr, key.DPort, key.Transport, key.NetNS); domain != "" {
-		tags["dst_domain"] = domain
-		tags["server_domain"] = domain
+	destination, server := flowDomains(&key.BaseKey, key.direction)
+	if destination != "" {
+		tags["dst_domain"] = destination
+	}
+	if server != "" {
+		tags["server_domain"] = server
 	}
 
 	for k, v := range addTags {
@@ -128,7 +143,7 @@ func (agg *FlowAggTCP) Append(info *PMeta, stats *TCPMetrics, netns string,
 		return
 	}
 
-	if stats.BytesRead == 0 && stats.BytesWritten == 0 &&
+	if stats.BytesRead == 0 && stats.BytesWritten == 0 && stats.Retransmits == 0 &&
 		!stats.recEstab && !stats.recClose[1] {
 		return
 	}
@@ -155,12 +170,7 @@ func (agg *FlowAggTCP) Append(info *PMeta, stats *TCPMetrics, netns string,
 		family: fm,
 	}
 
-	switch dir { //nolint:exhaustive
-	case directionIncoming:
-		key.direction = netflow.DirectionIncoming
-	default:
-		key.direction = netflow.DirectionOutgoing
-	}
+	key.direction = dir.String()
 
 	key.direction, key.SPort, key.DPort = netflow.NormalizeDirectionAndPorts(key.direction, key.SPort, key.DPort)
 
@@ -181,8 +191,8 @@ func (agg *FlowAggTCP) Append(info *PMeta, stats *TCPMetrics, netns string,
 		agg.data[key] = value
 	}
 
-	value.bytesRead += int64(stats.BytesRead)
-	value.bytesWritten += int64(stats.BytesWritten)
+	value.bytesRead += stats.BytesRead
+	value.bytesWritten += stats.BytesWritten
 
 	value.rtt += stats.RTT
 	value.rttVar += stats.RTTVar

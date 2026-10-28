@@ -4,7 +4,7 @@ summary    : '美团点评的性能、容量和业务指标监控系统'
 __int_icon : 'icon/cat'
 tagsGroup: '可观测工具'
 tags:
-  - '监控平台'
+  - '监控工具'
   - '指标'
   - '链路追踪'
 dashboard :

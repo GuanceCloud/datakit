@@ -12,6 +12,39 @@ import (
 	"github.com/google/gopacket/layers"
 )
 
+func TestDNSPacketBurstUsesByteBudget(t *testing.T) {
+	tracer := NewDNSFlowTracer()
+	ctx := context.Background()
+	const transactions = 3000
+	for n := 0; n < transactions; n++ {
+		key := DNSQAKey{TransactionID: uint16(n), IsUDP: true,
+			Question: "burst.test", QuestionType: "A"}
+		ts := time.Now()
+		for _, info := range []*DNSPacketInfo{
+			{Key: key, TS: ts, QueryDomain: key.Question, QueryType: key.QuestionType},
+			{Key: key, TS: ts.Add(time.Millisecond), QR: true, QueryDomain: key.Question, QueryType: key.QuestionType},
+		} {
+			if !tracer.enqueueDNSPacket(ctx, info) {
+				t.Fatalf("burst rejected with byte budget available: queued=%d bytes=%d limit=%d",
+					len(tracer.pInfoCh), tracer.packetQueueBytes.Load(), dnsPacketQueueByteLimit)
+			}
+		}
+	}
+	t.Logf("queued=%d bytes=%d limit=%d", len(tracer.pInfoCh), tracer.packetQueueBytes.Load(), dnsPacketQueueByteLimit)
+	var agg FlowAgg
+	for len(tracer.pInfoCh) > 0 {
+		tracer.consumeDNSPacket(<-tracer.pInfoCh, &agg, nil)
+	}
+	total := 0
+	for _, value := range agg.data {
+		total += value.count
+	}
+	if total != transactions || tracer.lossEpoch.Load() != 0 || tracer.statsMap.Len() != 0 || tracer.packetQueueBytes.Load() != 0 {
+		t.Fatalf("burst lost transactions or ownership: total=%d loss=%d pending=%d bytes=%d",
+			total, tracer.lossEpoch.Load(), tracer.statsMap.Len(), tracer.packetQueueBytes.Load())
+	}
+}
+
 func TestDNSPacketQueueBytesAndLossBoundary(t *testing.T) {
 	tracer := NewDNSFlowTracer()
 	key := DNSQAKey{TransactionID: 42, Question: "original.test", QuestionType: "A"}

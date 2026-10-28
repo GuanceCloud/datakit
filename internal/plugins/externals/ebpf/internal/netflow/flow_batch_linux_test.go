@@ -201,3 +201,32 @@ func TestKernelFlowBatchDefersBusyWriters(t *testing.T) {
 	require.Equal(t, uint32(1), count)
 	require.Equal(t, uint64(1), deferred)
 }
+
+type retryingKernelFlowStore struct{ kernelFlowStore }
+
+func (s retryingKernelFlowStore) remove(flowKey) error {
+	return errors.New("delete temporarily unavailable")
+}
+
+func TestBusyFinalSnapshotRetainsWatermarkUntilDeleteCompletes(t *testing.T) {
+	store := kernelFlowFixture(t, 1)
+	key, _ := testFlow(1, 100, 20000, 80)
+	raw := kernelFlowSnapshot{Version: 1, Stats: ConnectionStatsC{sent_bytes: 1, timestamp: 200, direction: ConnDirectionOutgoing}, Lifecycle: 3}
+	require.NoError(t, store.mp.Update(unsafe.Pointer(&key), unsafe.Pointer(&raw), ebpf.UpdateAny))
+	core := newFlowCore(16)
+	tracer := NewNetFlowTracer(nil)
+	store.unavailable = func(key flowKey) error { return core.markUnavailableFlow(key, store.capacity()) }
+	retry := retryingKernelFlowStore{store}
+	require.NoError(t, tracer.recoverFromStore(core, retry))
+	raw.Writers = 1
+	require.NoError(t, store.mp.Update(unsafe.Pointer(&key), unsafe.Pointer(&raw), ebpf.UpdateAny))
+	require.NoError(t, tracer.recoverFromStore(core, retry))
+	require.Contains(t, core.state.Flows, key, "a busy snapshot is not proof that the final kernel record disappeared")
+	raw.Writers, raw.Version = 0, 2
+	raw.Stats.sent_bytes = 2
+	require.NoError(t, store.mp.Update(unsafe.Pointer(&key), unsafe.Pointer(&raw), ebpf.UpdateAny))
+	require.NoError(t, tracer.recoverFromStore(core, retry))
+	for _, frame := range core.state.Frames {
+		require.Equal(t, uint64(2), frame.Stats.Stats.SentBytes)
+	}
+}

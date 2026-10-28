@@ -57,9 +57,8 @@ type ifaceInfomation struct {
 	sharedHostPeer bool
 	routeIfIndex   int
 
-	lastTPacketStats tpacketStatsSnapshot
-	captureDone      chan struct{}
-	gatherDone       chan struct{}
+	captureDone chan struct{}
+	gatherDone  chan struct{}
 }
 
 type namespaceCaptureRuntime struct {
@@ -93,6 +92,31 @@ func (rt *namespaceCaptureRuntime) stopCapture(key [2]string) {
 		<-iface.gatherDone
 	}
 	delete(rt.ifaces, key)
+}
+
+func captureFinished(done <-chan struct{}) bool {
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
+}
+
+func (m *netlogMonitor) reapFinishedCaptures() {
+	sharedFailed := m.hostRuntime != nil && m.hostRuntime.sharedCapture != nil &&
+		captureFinished(m.hostRuntime.sharedCapture.done)
+	if sharedFailed {
+		m.hostRuntime.stopSharedCapture()
+	}
+	for _, rt := range m.captures {
+		for key, iface := range rt.ifaces {
+			if iface != nil && (captureFinished(iface.captureDone) || (iface.sharedHostPeer && sharedFailed)) {
+				// A new reader starts with fresh TCP/parser state after a capture gap.
+				rt.stopCapture(key)
+			}
+		}
+	}
 }
 
 func (rt *namespaceCaptureRuntime) cancelCaptures() {
@@ -160,39 +184,6 @@ func (rt *namespaceCaptureRuntime) fallbackCaptureCount() int {
 	return total
 }
 
-func (rt *namespaceCaptureRuntime) collectFallbackProtection(snapshot *fallbackProtectionSnapshot) {
-	if rt == nil || snapshot == nil {
-		return
-	}
-	for _, iface := range rt.ifaces {
-		if iface == nil || iface.sharedHostPeer || iface.h == nil {
-			continue
-		}
-		snapshot.active++
-		if _, s3, err := iface.h.SocketStats(); err == nil {
-			delta := tpacketStatsDelta(&iface.lastTPacketStats,
-				uint64(s3.Packets()), uint64(s3.Drops()), uint64(s3.QueueFreezes()))
-			snapshot.drops += delta.drops
-			snapshot.freezes += delta.freezes
-		}
-	}
-}
-
-func (rt *namespaceCaptureRuntime) stopFallbackCaptures() int {
-	if rt == nil {
-		return 0
-	}
-	stopped := 0
-	for key, iface := range rt.ifaces {
-		if iface == nil || iface.sharedHostPeer {
-			continue
-		}
-		rt.stopCapture(key)
-		stopped++
-	}
-	return stopped
-}
-
 func (rt *namespaceCaptureRuntime) hostPeerRoutes() map[int]*TCPConns {
 	if rt == nil {
 		return nil
@@ -205,13 +196,6 @@ func (rt *namespaceCaptureRuntime) hostPeerRoutes() map[int]*TCPConns {
 		routes[iface.routeIfIndex] = iface.conns
 	}
 	return routes
-}
-
-func (rt *namespaceCaptureRuntime) size() int {
-	if rt == nil {
-		return 0
-	}
-	return len(rt.ifaces)
 }
 
 func (m *netlogMonitor) captureRuntime(nsUID string) *namespaceCaptureRuntime {
@@ -276,22 +260,6 @@ func (m *netlogMonitor) namespaceFallbackCaptureCount(nsUID string) int {
 	return rt.fallbackCaptureCount()
 }
 
-func (m *netlogMonitor) collectNamespaceFallbackProtection(nsUID string, snapshot *fallbackProtectionSnapshot) {
-	rt := m.captureRuntime(nsUID)
-	if rt == nil || snapshot == nil {
-		return
-	}
-	rt.collectFallbackProtection(snapshot)
-}
-
-func (m *netlogMonitor) stopNamespaceFallbackCaptures(nsUID string) int {
-	rt := m.captureRuntime(nsUID)
-	if rt == nil {
-		return 0
-	}
-	return rt.stopFallbackCaptures()
-}
-
 func (m *netlogMonitor) namespaceHostPeerRoutes(nsUID string) map[int]*TCPConns {
 	rt := m.captureRuntime(nsUID)
 	if rt == nil {
@@ -340,20 +308,10 @@ func captureWorkPlanKeys(work *namespaceCaptureWork) [][2]string {
 }
 
 func (m *netlogMonitor) deferFallbackCapture(nsInf *netnsInformation, idx [2]string, now time.Time,
-	fallbackFuseActive bool, fallbackSlotsRemaining *int,
+	fallbackSlotsRemaining *int,
 ) bool {
 	if nsInf == nil {
 		return false
-	}
-
-	if fallbackFuseActive {
-		nsInf.bootstrapPending = true
-		if time.Since(nsInf.lastBootstrapDeferredAt) >= containerBootstrapDeferLogInterval {
-			log.Warnf("defer fallback packet capture ns=%s container_id=%s iface=%s reason=fuse cooldown_until=%s",
-				nsInf.nsUID, nsInf.contianerID, idx[0], m.fallbackFuseUntil.Format(time.RFC3339))
-			nsInf.lastBootstrapDeferredAt = now
-		}
-		return true
 	}
 
 	if fallbackSlotsRemaining != nil && *fallbackSlotsRemaining <= 0 {
@@ -374,7 +332,7 @@ func (m *netlogMonitor) deferFallbackCapture(nsInf *netnsInformation, idx [2]str
 }
 
 func (m *netlogMonitor) prepareNamespaceCaptureWork(work *namespaceCaptureWork, now time.Time,
-	fallbackFuseActive bool, fallbackSlotsRemaining *int,
+	fallbackSlotsRemaining *int,
 ) {
 	if work == nil || work.ns == nil {
 		return
@@ -387,7 +345,7 @@ func (m *netlogMonitor) prepareNamespaceCaptureWork(work *namespaceCaptureWork, 
 		}
 
 		if !m.namespaceHasCapture(work.ns.nsUID, idx) &&
-			m.deferFallbackCapture(work.ns, idx, now, fallbackFuseActive, fallbackSlotsRemaining) {
+			m.deferFallbackCapture(work.ns, idx, now, fallbackSlotsRemaining) {
 			delete(work.containerTPs, idx)
 			delete(work.hostTPs, idx)
 			work.fallbackDeferred = true
@@ -494,12 +452,8 @@ func (m *netlogMonitor) startNamespaceCapture(nsInf *netnsInformation, idx [2]st
 	}
 	go func() {
 		defer close(iface.gatherDone)
-		conns.Gather(context.Background(), nsInf.nicIPsCache)
+		conns.Gather(context.Background(), nsInf.nicIPsCache, m.aggInterval)
 	}()
-
-	if !nsInf.nns.portListenWatching() {
-		go nsInf.nns.tcpPortListenWatcher(ctx, m.portListen, nsInf.snapshotPIDs)
-	}
 }
 
 func (m *netlogMonitor) callContainerNetNS(nsInf *netnsInformation, fn func()) error {

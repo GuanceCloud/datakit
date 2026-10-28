@@ -202,6 +202,7 @@ func newRawsocket(filter []bpf.RawInstruction, opts ...any) (*afpacket.TPacket, 
 }
 
 type netlogCfg struct {
+	aggInterval     time.Duration
 	gTags           map[string]string
 	blacklist       string
 	ctrEndpoint     []string
@@ -211,6 +212,11 @@ type netlogCfg struct {
 }
 
 type CfgFn func(cfg *netlogCfg)
+
+// WithAggregationInterval applies the same reporting window as ebpf-net.
+func WithAggregationInterval(interval time.Duration) CfgFn {
+	return func(cfg *netlogCfg) { cfg.aggInterval = interval }
+}
 
 func WithGlobalTags(tags map[string]string) func(cfg *netlogCfg) {
 	return func(cfg *netlogCfg) {
@@ -286,6 +292,9 @@ func DefaultEndpoint(rootPath string) []string {
 }
 
 func NetLog(ctx context.Context, opts ...CfgFn) {
+	if !enableNetlog && !enabledNetMetric {
+		return
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -318,6 +327,7 @@ func NetLog(ctx context.Context, opts ...CfgFn) {
 		return
 	}
 
+	m.aggInterval = cfg.aggInterval
 	rCtx, cFn := context.WithCancel(ctx)
 	monitorDone := make(chan struct{})
 	go func() {

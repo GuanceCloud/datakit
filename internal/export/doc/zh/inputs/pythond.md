@@ -3,7 +3,6 @@ title     : 'Pythond'
 summary   : '通过 Python 扩展采集数据'
 tagsGroup: '可观测工具'
 tags:
-  - '语言'
   - '指标'
   - '日志'
   - '用户体验'

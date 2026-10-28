@@ -3,7 +3,6 @@ title     : 'DDTrace Ruby'
 summary   : 'Tracing Ruby applications with DDTrace'
 tagsGroup: 'Observability Tools'
 tags:
-  - 'LANGUAGE'
   - 'TRACING'
 __int_icon: 'icon/ddtrace'
 ---

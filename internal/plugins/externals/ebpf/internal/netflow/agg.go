@@ -56,6 +56,8 @@ type aggKey struct {
 }
 
 type aggValue struct {
+	dnsDomain    string
+	dnsBound     bool
 	extra        networkSummary
 	bytesRead    int64
 	bytesWritten int64
@@ -113,6 +115,7 @@ func kv2point(key *aggKey, value *aggValue, pTime time.Time,
 		"src_ip_type": key.sType,
 		"dst_ip_type": key.dType,
 
+		"pid":   strconv.Itoa(baseKey.PID),
 		"netns": baseKey.NetNS,
 	}
 
@@ -143,14 +146,10 @@ func kv2point(key *aggKey, value *aggValue, pTime time.Time,
 
 	if domain := LookupPeerDomain(baseKey.DAddr, baseKey.DPort, baseKey.Transport, baseKey.NetNS); domain != "" {
 		tags["dst_domain"] = domain
+	} else if value.dnsBound && key.direction != DirectionIncoming {
+		tags["dst_domain"] = value.dnsDomain
 	} else if dnsRecord != nil {
-		if scoped, ok := dnsRecord.(interface {
-			LookupScoped(string, string, string) string
-		}); ok {
-			tags["dst_domain"] = scoped.LookupScoped(baseKey.DAddr, baseKey.SAddr, baseKey.NetNS)
-		} else {
-			tags["dst_domain"] = dnsRecord.LookupAddr(baseKey.DAddr)
-		}
+		tags["dst_domain"] = lookupDNSDomain(baseKey.DAddr, baseKey.SAddr, baseKey.NetNS)
 	}
 
 	for k, v := range addTags {
@@ -190,6 +189,22 @@ func kv2point(key *aggKey, value *aggValue, pTime time.Time,
 	value.extra.fields(fields, baseKey.Transport == transportTCP)
 	tags = AddK8sTags2Map(k8sNetInfo, &baseKey, tags)
 
+	// The local endpoint is the server on an incoming socket. dst_domain still
+	// describes the raw remote endpoint; it cannot be copied as server evidence.
+	if key.direction == DirectionIncoming {
+		domain := LookupPeerDomain(baseKey.SAddr, baseKey.SPort, baseKey.Transport, baseKey.NetNS)
+		if domain == "" {
+			if value.dnsBound {
+				domain = value.dnsDomain
+			} else {
+				domain = lookupDNSDomain(baseKey.SAddr, baseKey.DAddr, baseKey.NetNS)
+			}
+		}
+		if domain != "" {
+			tags["server_domain"] = domain
+		}
+	}
+
 	tags, fields = AddClientServerInf(tags, fields)
 
 	kvs := point.NewTags(tags)
@@ -198,6 +213,43 @@ func kv2point(key *aggKey, value *aggValue, pTime time.Time,
 		point.CommonLoggingOptions(), point.WithTime(pTime))...)
 
 	return pt, nil
+}
+
+func lookupDNSDomain(ip, client, netns string) string {
+	if dnsRecord == nil {
+		return ""
+	}
+	if scoped, ok := dnsRecord.(interface {
+		LookupForConnection(string, string, string) string
+	}); ok {
+		return scoped.LookupForConnection(ip, client, netns)
+	}
+	if scoped, ok := dnsRecord.(interface {
+		LookupScoped(string, string, string) string
+	}); ok {
+		return scoped.LookupScoped(ip, client, netns)
+	}
+	return dnsRecord.LookupAddr(ip)
+}
+
+func lookupDNSDomainAt(ip, client, netns string, at time.Time) string {
+	if dnsRecord == nil || at.IsZero() {
+		return ""
+	}
+	if scoped, ok := dnsRecord.(interface {
+		LookupForConnectionAt(string, string, string, time.Time) string
+	}); ok {
+		return scoped.LookupForConnectionAt(ip, client, netns, at)
+	}
+	return lookupDNSDomain(ip, client, netns)
+}
+
+func socketDNSDomain(info ConnectionInfo, direction uint8, at time.Time) string {
+	server, client := info.Daddr, info.Saddr
+	if direction == ConnDirectionIncoming {
+		server, client = client, server
+	}
+	return lookupDNSDomainAt(U32BEToIP(server, !ConnAddrIsIPv4(info.Meta)).String(), U32BEToIP(client, !ConnAddrIsIPv4(info.Meta)).String(), strconv.FormatUint(uint64(info.Netns), 10), at)
 }
 
 type FlowAgg struct {
@@ -279,11 +331,6 @@ func (agg *FlowAgg) appendWithRTT(info ConnectionInfo, stats ConnFullStats, samp
 	key.processName = info.ProcessName
 	key.pid = int(info.Pid)
 
-	if stats.Stats.Direction != ConnDirectionIncoming && stats.Stats.Direction != ConnDirectionOutgoing && k8sNetInfo != nil && IsIncomingFromK8s(k8sNetInfo, key.pid, U32BEToIP(key.sAddr, key.isIPv6).String(),
-		key.sPort, key.transport) {
-		key.direction = DirectionIncoming
-	}
-
 	key.direction, key.sPort, key.dPort = NormalizeDirectionAndPorts(key.direction, key.sPort, key.dPort)
 
 	var value *aggValue
@@ -298,6 +345,12 @@ func (agg *FlowAgg) appendWithRTT(info ConnectionInfo, stats ConnFullStats, samp
 		agg.data[key] = value
 	}
 
+	if value.count == 1 {
+		value.dnsDomain, value.dnsBound = info.dnsDomain, info.dnsBound
+	} else if value.dnsDomain != info.dnsDomain || value.dnsBound != info.dnsBound {
+		value.dnsDomain, value.dnsBound = "", true
+	}
+
 	if stats.Extra != nil {
 		value.extra.add(*stats.Extra)
 	}
@@ -310,7 +363,7 @@ func (agg *FlowAgg) appendWithRTT(info ConnectionInfo, stats ConnFullStats, samp
 		value.rtt += int64(rtt)
 		value.rttSamples += samples
 		value.rttVar += int64(rttVar)
-		value.retransmits += int64(stats.TCPStats.Retransmits)
+		value.retransmits += stats.TCPStats.Retransmits
 		value.tcpClosed += stats.TotalClosed
 		value.tcpEstablished += stats.TotalEstablished
 		value.tcpConnects += int64(stats.TCPStats.ConnectAttempts)

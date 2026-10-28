@@ -11,10 +11,10 @@ export default function DatakitStatus({ datakit }: { datakit: IDatakit }) {
   const sessionLost = datakit.status === DCA_STATUS.RUNNING && datakit.alive === false
   let state = sessionLost ? "session_lost" : (datakit.status ? datakit.status : "unknown")
   let textColor = {
-    "running": "#6CBB87",
-    "upgrading": "#CACACA",
-    "offline": "#DE6357",
-    "restarting": "#CACACA",
+    "running": "#1aa86c",
+    "upgrading": "#2f61cc",
+    "offline": "#8b95a4",
+    "restarting": "#2f61cc",
     "stopped": "#bfbfbf",
     "session_lost": "#FA8C16",
   }[state]
@@ -32,8 +32,8 @@ export default function DatakitStatus({ datakit }: { datakit: IDatakit }) {
   return (
     <div className={styles.container}>
       <Tooltip overlayStyle={{ maxWidth: "400px" }} placement="right" title={(<>{statusText || t("status.unknown")}</>)}>
-        <div className={styles.status} style={{ background: textColor || "#DE6357" }}>
-          {state}
+        <div className={styles.status} style={{ color: textColor || "#DE6357" }}>
+          <span className={styles.dot} />{statusText || t("status.unknown")}
         </div>
       </Tooltip>
     </div>

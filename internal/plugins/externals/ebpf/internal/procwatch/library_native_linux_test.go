@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
@@ -87,6 +88,8 @@ func TestNativeLibraryAliasProbeLifetime(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tracker.Clean()
+	now := time.Unix(1000, 0)
+	tracker.now = func() time.Time { return now }
 	tracker.targetFn = resolveLibraryTarget
 	current := map[string]struct{}{one: {}, two: {}}
 	tracker.scanFn = func(*regexp.Regexp) map[string]struct{} { return current }
@@ -117,9 +120,12 @@ func TestNativeLibraryAliasProbeLifetime(t *testing.T) {
 	}
 	clear(current)
 	tracker.Scan()
-	run(2)
+	run(3) // The inode-scoped hook remains through a short restart gap.
+	now = now.Add(procwatchDetachGracePeriod)
+	tracker.Scan()
+	run(3)
 	if detaches != 1 || len(hooks) != 0 {
 		t.Fatal("last alias retained kernel attachment", detaches)
 	}
-	t.Logf("native alias dedup: attaches=%d detaches=%d exact probe calls=2", attaches, detaches)
+	t.Logf("native alias dedup: attaches=%d detaches=%d exact probe calls=3", attaches, detaches)
 }

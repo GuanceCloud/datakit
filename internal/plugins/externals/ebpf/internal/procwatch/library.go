@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	bpfutil "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
 )
@@ -45,8 +47,9 @@ type libraryKey struct {
 	rule     int
 }
 type libraryBinding struct {
-	target LibraryTarget
-	rule   int
+	target          LibraryTarget
+	rule            int
+	pendingDetachAt time.Time
 }
 type libraryRetry struct {
 	attempts uint8
@@ -250,21 +253,41 @@ func (t *LibraryTracker) Scan() bool {
 	if t.retries == nil {
 		t.retries = make(map[libraryKey]libraryRetry)
 	}
+	// Reserve room for the complete newly discovered set before deciding
+	// which idle bindings may keep their restart grace.
+	newTargets, liveRetries := 0, 0
+	for key := range current {
+		if _, bound := t.bindings[key]; bound {
+			continue
+		}
+		if _, retry := t.retries[key]; retry {
+			liveRetries++
+		} else {
+			newTargets++
+		}
+	}
 	changed := false
 	for key, binding := range t.bindings {
 		if _, exists := current[key]; exists {
+			if !binding.pendingDetachAt.IsZero() {
+				binding.pendingDetachAt = time.Time{}
+				t.bindings[key] = binding
+			}
 			continue
 		}
-		rule := t.rules[binding.rule]
-		if rule.Detach != nil {
-			if err := rule.Detach(binding.target); err != nil {
-				log.Error(err)
-				continue
-			}
+		// Keep inode-scoped hooks through short restart gaps, avoiding repeated
+		// ELF reads and kernel breakpoint registration. Idle hooks yield to
+		// new targets when the existing registry allowance is full.
+		if binding.pendingDetachAt.IsZero() {
+			binding.pendingDetachAt = now.Add(procwatchDetachGracePeriod)
+			t.bindings[key] = binding
 		}
-		delete(t.bindings, key)
-		exporter.RemoveLibraryProbeStatus(binding.target.UID)
-		changed = true
+		if now.Before(binding.pendingDetachAt) && len(t.bindings)+liveRetries+newTargets <= libraryInventoryLimit {
+			continue
+		}
+		if t.detachBinding(key, binding) {
+			changed = true
+		}
 	}
 	for key := range t.retries {
 		if _, exists := current[key]; !exists {
@@ -287,7 +310,24 @@ func (t *LibraryTracker) Scan() bool {
 			continue
 		}
 		changed = true
-		if err := t.rules[key.rule].Attach(target); err != nil {
+		err := t.rules[key.rule].Attach(target)
+		if err != nil && (errors.Is(err, unix.EMFILE) || errors.Is(err, unix.ENFILE) || errors.Is(err, unix.ENOMEM) || errors.Is(err, unix.ENOSPC)) {
+			// Grace is reuse, not ownership by a live process. Yield those
+			// hooks immediately if kernel/FD resources are needed for a target.
+			reclaimed := false
+			for idleKey, binding := range t.bindings {
+				if _, live := current[idleKey]; live {
+					continue
+				}
+				if t.detachBinding(idleKey, binding) {
+					reclaimed = true
+				}
+			}
+			if reclaimed {
+				err = t.rules[key.rule].Attach(target)
+			}
+		}
+		if err != nil {
 			if retry.attempts < 8 {
 				retry.attempts++
 			}
@@ -302,6 +342,18 @@ func (t *LibraryTracker) Scan() bool {
 		exporter.RecordLibraryProbeStatus(target.UID, target.Path, "ok", "")
 	}
 	return changed
+}
+
+func (t *LibraryTracker) detachBinding(key libraryKey, binding libraryBinding) bool {
+	if detach := t.rules[binding.rule].Detach; detach != nil {
+		if err := detach(binding.target); err != nil {
+			log.Error(err)
+			return false
+		}
+	}
+	delete(t.bindings, key)
+	exporter.RemoveLibraryProbeStatus(binding.target.UID)
+	return true
 }
 
 func (t *LibraryTracker) Clean() {
@@ -480,16 +532,31 @@ func attachLibraryProgramsWithUID(runtime *bpfutil.Runtime, path, stablePath, ui
 	if runtime == nil {
 		return fmt.Errorf("library runtime is nil")
 	}
+	if addresses != nil {
+		for _, program := range programs {
+			_, symbol, _ := strings.Cut(program, "__")
+			if addresses[symbol] == 0 {
+				return fmt.Errorf("unresolved TLS symbol %s", symbol)
+			}
+		}
+	}
+	// One library can have many entry/return hooks. Pin and validate its ELF
+	// once for the whole group instead of reopening it for every hook.
+	if len(programs) == 0 {
+		return nil
+	}
+	executable, err := bpfutil.OpenUprobeExecutable(stablePath)
+	if err != nil {
+		return err
+	}
+	defer executable.Close() //nolint:errcheck
 	var attached []bpfutil.HookID
 	for _, program := range programs {
 		id := bpfutil.HookID{UID: uid, Program: program}
 		_, existed := runtime.LookupHook(id)
 		_, symbol, _ := strings.Cut(program, "__")
 		offset := addresses[symbol]
-		if addresses != nil && offset == 0 {
-			return fmt.Errorf("unresolved TLS symbol %s", symbol)
-		}
-		if err := runtime.AttachHook(bpfutil.HookSpec{ID: id, BinaryPath: stablePath, UprobeOffset: offset}); err != nil {
+		if err := runtime.AttachUprobeHook(bpfutil.HookSpec{ID: id, BinaryPath: stablePath, UprobeOffset: offset}, executable); err != nil {
 			failures := []error{fmt.Errorf("attach %s to %s: %w", program, path, err)}
 			for _, added := range attached {
 				if detachErr := runtime.DetachHookSpec(added); detachErr != nil {

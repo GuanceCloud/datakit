@@ -7,6 +7,8 @@ export type IColumn = {
   isVisible: boolean;
 }
 interface ColumnState {
+  tags: IColumn;
+  collectors: IColumn;
   host_name: IColumn;
   ip: IColumn;
   os_arch: IColumn;
@@ -20,6 +22,8 @@ interface ColumnState {
 }
 
 const initialState: ColumnState = {
+  tags: { key: "host_explorer.tags", title: "host_explorer.tags", isVisible: true },
+  collectors: { key: "host_explorer.fields.collectors", title: "host_explorer.fields.collectors", isVisible: true },
   host_name: {
     key: "host_name",
     title: "host_name",
@@ -33,7 +37,7 @@ const initialState: ColumnState = {
   os_arch: {
     key: "os_arch",
     title: "os_arch",
-    isVisible: true,
+    isVisible: false,
   },
   status_text: {
     key: "status_text",
@@ -43,7 +47,7 @@ const initialState: ColumnState = {
   uptime: {
     key: "uptime",
     title: "uptime",
-    isVisible: true,
+    isVisible: false,
   },
   environment: {
     key: "environment",
@@ -53,12 +57,12 @@ const initialState: ColumnState = {
   last_update: {
     key: "last_update",
     title: "last_update",
-    isVisible: true,
+    isVisible: false,
   },
   is_container_running: {
     key: "is_container_running",
     title: "is_container_running",
-    isVisible: true,
+    isVisible: false,
   },
   datakit_version: {
     key: "datakit_version",
@@ -73,26 +77,37 @@ const initialState: ColumnState = {
 }
 
 const storageColumnsKey = "datakit_columns";
+const storageSchemaKey = "datakit_columns_schema";
 
-export const useAdditionalColumnOptions = () => {
-  let columnsString = localStorage.getItem(storageColumnsKey);
-  let columns = initialState
-
+const loadColumns = (): ColumnState => {
+  const columnsString = localStorage.getItem(storageColumnsKey);
   if (columnsString) {
     try {
-      columns = JSON.parse(columnsString);
+      const columns = { ...initialState, ...JSON.parse(columnsString) };
+      // Older defaults hid the version column. Restore it once while retaining
+      // all other choices, then respect subsequent visibility changes.
+      if (localStorage.getItem(storageSchemaKey) !== '2') {
+        columns.datakit_version = { ...initialState.datakit_version, isVisible: true };
+        localStorage.setItem(storageColumnsKey, JSON.stringify(columns));
+        localStorage.setItem(storageSchemaKey, '2');
+      }
+      return columns;
     } catch {
       localStorage.removeItem(storageColumnsKey)
     }
   }
-  const [newColumns, setNewColumns] = useState<ColumnState>(columns);
-  const [translatedColumns, setTranslatedColumns] = useState<ColumnState>(columns);
+  return initialState;
+}
+
+export const useAdditionalColumnOptions = () => {
+  const [newColumns, setNewColumns] = useState<ColumnState>(loadColumns);
+  const [translatedColumns, setTranslatedColumns] = useState<ColumnState>(newColumns);
   const handleColumnToggle = (key: string) => {
-    let columns = { ...newColumns };
-    columns[key].isVisible = !columns[key].isVisible;
+    const columns = { ...newColumns, [key]: { ...newColumns[key], isVisible: !newColumns[key].isVisible } };
     setNewColumns(columns);
 
     localStorage.setItem(storageColumnsKey, JSON.stringify(columns));
+    localStorage.setItem(storageSchemaKey, '2');
   }
   const { t } = useTranslation();
   useEffect(() => {

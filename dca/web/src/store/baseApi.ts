@@ -8,8 +8,8 @@ import {
   FetchBaseQueryMeta,
 } from '@reduxjs/toolkit/query/react';
 import { alertError } from 'src/helper/helper';
-import { CONSOLE_AUTH_TOKEN_FAILED, DCA_AUTH_FAILED, ResonseError } from './type';
-import { clearStore } from '.';
+import { ResonseError } from './type';
+import { notifySessionExpired } from 'src/api/session';
 
 import i18n from '../i18n';
 
@@ -74,6 +74,10 @@ const fetchWithIntercept: BaseQueryFn<
   > = await baseQuery(args, api, extraOptions);
 
   const { data, error } = result;
+  const responseError = isResponseError(data) ? data : error && 'data' in error && isResponseError(error.data) ? error.data : undefined
+  if (notifySessionExpired(responseError, error && typeof error.status === 'number' ? error.status : undefined)) {
+    return { error: { status: 401, data: responseError } }
+  }
   if (error) {
     if (isFetchAbortError(error)) {
       return Promise.reject(error);
@@ -96,22 +100,6 @@ const fetchWithIntercept: BaseQueryFn<
   if (!data) {
     alertError("Unexpected server error")
     return Promise.reject(new Error("empty response data"));
-  }
-
-  if (data?.code === 401) {
-    if (data?.errorCode === CONSOLE_AUTH_TOKEN_FAILED) {
-      // clear all cache items, or rtk query will be in pending status
-      if (window.location.pathname !== "/login") {
-        clearStore().then(() => {
-          window.location.href = '/login'
-        })
-      }
-    }
-
-    if (data?.errorCode === DCA_AUTH_FAILED) {
-      alertError(getMsg(data))
-      return Promise.reject(data?.message)
-    }
   }
 
   if (data?.code !== 200) {

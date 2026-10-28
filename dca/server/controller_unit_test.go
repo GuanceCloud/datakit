@@ -128,7 +128,7 @@ func TestGetWhereSQL(t *testing.T) {
 
 	whereSQL, values, err := getWhereSQL("workspace-1", "", "alpha")
 	require.NoError(t, err)
-	require.Contains(t, whereSQL, "host_name like")
+	require.Contains(t, whereSQL, "host_name LIKE")
 	require.Len(t, values, 4)
 
 	filter := filterParam{
@@ -142,8 +142,8 @@ func TestGetWhereSQL(t *testing.T) {
 	require.NoError(t, err)
 	whereSQL, values, err = getWhereSQL("workspace-1", string(filterBytes), "")
 	require.NoError(t, err)
-	require.Contains(t, whereSQL, "version IN")
-	require.Contains(t, whereSQL, "conn_id in")
+	require.Contains(t, whereSQL, "CAST(version AS TEXT) IN")
+	require.Contains(t, whereSQL, "json_each")
 	require.NotEmpty(t, values)
 
 	_, _, err = getWhereSQL("workspace-1", "{bad-json", "")
@@ -167,7 +167,7 @@ func TestGetWhereSQL(t *testing.T) {
 	require.NoError(t, err)
 	whereSQL, values, err = getWhereSQL("workspace-1", string(filterBytes), "")
 	require.NoError(t, err)
-	require.Contains(t, whereSQL, "version REGEXP")
+	require.Contains(t, whereSQL, "CAST(version AS TEXT) REGEXP")
 	require.NotEmpty(t, values)
 
 	filter.Relation = "or"
@@ -176,7 +176,7 @@ func TestGetWhereSQL(t *testing.T) {
 	require.NoError(t, err)
 	whereSQL, values, err = getWhereSQL("workspace-1", string(filterBytes), "")
 	require.NoError(t, err)
-	require.Contains(t, whereSQL, "conn_id in")
+	require.Contains(t, whereSQL, "json_each")
 	require.NotEmpty(t, values)
 
 	filter.Relation = "and"
@@ -185,7 +185,7 @@ func TestGetWhereSQL(t *testing.T) {
 	require.NoError(t, err)
 	whereSQL, values, err = getWhereSQL("workspace-1", string(filterBytes), "")
 	require.NoError(t, err)
-	require.Contains(t, whereSQL, "conn_id in")
+	require.Contains(t, whereSQL, "json_each")
 	require.NotEmpty(t, values)
 
 	for _, field := range []string{"env') OR 1=1 --", "env name", "$.env"} {
@@ -202,8 +202,10 @@ func TestGetWhereSQL(t *testing.T) {
 	require.NoError(t, err)
 	whereSQL, values, err = getWhereSQL("workspace-1", string(filterBytes), "")
 	require.NoError(t, err)
-	require.Empty(t, whereSQL)
-	require.Nil(t, values)
+	require.NotEmpty(t, whereSQL)
+	missing := []ws.DataKit{}
+	require.NoError(t, db.Select("SELECT * FROM datakit "+whereSQL, &missing, values...))
+	require.Empty(t, missing)
 
 	filter.Items = []filterItem{{Field: "version", Operator: "in", Value: nil}}
 	filterBytes, err = json.Marshal(filter)
@@ -225,7 +227,7 @@ func TestDatakitOperationHandlerInvalidAndEmpty(t *testing.T) {
 	ctx.Params = gin.Params{{Key: "type", Value: "reload"}}
 	addWorkspaceCookie(ctx)
 	datakitOperationHandler(ctx)
-	require.True(t, decodeDCAResponse(t, rec.Body.String()).Success)
+	require.False(t, decodeDCAResponse(t, rec.Body.String()).Success)
 }
 
 func TestDatakitOperationHandlerCallsAllowedClients(t *testing.T) {
@@ -251,7 +253,7 @@ func TestDatakitOperationHandlerCallsAllowedClients(t *testing.T) {
 	Manager.Clients[blocked.ConnID] = newTestClientForRequest()
 	Manager.Clients[blocked.ConnID].DataKit = blocked
 
-	ctx, rec := newGinTestContext(http.MethodPost, "/api/datakit/operation/reload?ids=all", nil)
+	ctx, rec := newGinTestContext(http.MethodPost, "/api/datakit/operation/reload?ids=1,2", nil)
 	ctx.Params = gin.Params{{Key: "type", Value: "reload"}}
 	addWorkspaceCookie(ctx)
 	datakitOperationHandler(ctx)
@@ -259,7 +261,7 @@ func TestDatakitOperationHandlerCallsAllowedClients(t *testing.T) {
 	require.Equal(t, 1, called)
 
 	delete(Manager.Clients, allowed.ConnID)
-	ctx, rec = newGinTestContext(http.MethodPost, "/api/datakit/operation/reload?ids=all", nil)
+	ctx, rec = newGinTestContext(http.MethodPost, "/api/datakit/operation/reload?ids=1,2", nil)
 	ctx.Params = gin.Params{{Key: "type", Value: "reload"}}
 	addWorkspaceCookie(ctx)
 	datakitOperationHandler(ctx)
@@ -494,6 +496,17 @@ func TestLogDownloadRedactorFlushesPartialLine(t *testing.T) {
 	require.Contains(t, string(out), "OSS_ACCESS_KEY_SECRET=******")
 	require.NotContains(t, string(out), "OSS_ACCESS_KEY_ID=key")
 	require.NotContains(t, string(out), "OSS_ACCESS_KEY_SECRET=secret")
+}
+
+func TestLogDownloadRedactorCheckTokenPath(t *testing.T) {
+	for _, ending := range []string{"\n", ""} {
+		redactor := &logDownloadRedactor{}
+		require.Empty(t, redactor.RedactChunk([]byte(`GET /v1/check/token/dummy-path-`)))
+		out := redactor.RedactChunk([]byte("secret HTTP/1.1" + ending))
+		out = append(out, redactor.Flush()...)
+		require.Contains(t, string(out), "/v1/check/token/****** HTTP/1.1")
+		require.NotContains(t, string(out), "dummy-path-secret")
+	}
 }
 
 func TestLogDownloadRedactorKeepsEmittedLinesBeforeBufferedTail(t *testing.T) {

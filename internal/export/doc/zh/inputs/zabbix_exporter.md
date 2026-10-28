@@ -3,7 +3,7 @@ title     : 'Zabbix 数据接入'
 summary   : 'Zabbix realTime data 数据接入'
 tagsGroup: '可观测工具'
 tags:
-  - '监控平台'
+  - '监控工具'
   - '指标'
 __int_icon      : 'icon/zabbix'
 dashboard :

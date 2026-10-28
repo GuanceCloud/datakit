@@ -17,7 +17,7 @@ func TestBuildTCPLogSetsRetransmitFields(t *testing.T) {
 		ChunkID:       1,
 		RetransmitsTx: 3,
 		RetransmitsRx: 5,
-		TCPSreries: []PktTCPHdr{
+		TCPSreries: []packetTCPHeader{
 			{TS: 10},
 		},
 	}
@@ -30,7 +30,7 @@ func TestBuildTCPLogSetsRetransmitFields(t *testing.T) {
 
 	kvs, _, ok, err := buildTCPLog(chunk, time.Now().UnixNano(), point.NewTags(map[string]string{
 		"src_ip": "10.0.0.1",
-	}), value)
+	}), snapshotTCPLog(&value.tcpInfo))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -48,7 +48,7 @@ func TestBuildTCPLogSetsRetransmitFields(t *testing.T) {
 func TestBuildTCPLogPreservesMACMapInMessage(t *testing.T) {
 	chunk := &PktChunk{
 		ChunkID: 1,
-		TCPSreries: []PktTCPHdr{
+		TCPSreries: []packetTCPHeader{
 			{TS: 10},
 		},
 	}
@@ -66,7 +66,7 @@ func TestBuildTCPLogPreservesMACMapInMessage(t *testing.T) {
 	}
 	kvs, _, ok, err := buildTCPLog(chunk, time.Now().UnixNano(), point.NewTags(map[string]string{
 		"src_ip": "10.0.0.1",
-	}), value)
+	}), snapshotTCPLog(&value.tcpInfo))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -117,7 +117,7 @@ func TestFeedNetworkLogDirtyOnly(t *testing.T) {
 	pool.markDirty(keyDirty)
 
 	conns := &TCPConns{nsUID: "42"}
-	conns.feedNetworkLog(pool, false, false, false, []string{"10.0.0.1", "10.0.0.3"})
+	conns.feedNetworkLog(pool, false, false, false, true, []string{"10.0.0.1", "10.0.0.3"})
 
 	if got := valDirty.tcpInfo.metric.BytesWritten; got != 0 {
 		t.Fatalf("dirty flow bytes_written = %d, want 0", got)
@@ -211,7 +211,7 @@ func TestBuildCommKVsAddsDstDomainDynamically(t *testing.T) {
 		},
 	}
 	conns := &TCPConns{
-		nsUID:        "42",
+		nsUID:        t.Name() + time.Now().Format(time.RFC3339Nano),
 		ifaceNameMAC: [2]string{"eth0", "aa:bb:cc:dd:ee:ff"},
 		tags:         map[string]string{"service": "demo"},
 	}
@@ -221,7 +221,7 @@ func TestBuildCommKVsAddsDstDomainDynamically(t *testing.T) {
 		t.Fatalf("unexpected initial dst_domain %+v", got)
 	}
 
-	netflow.RecordPeerDomain("10.0.0.9", 443, "tcp", "42", "edge.example.com")
+	netflow.RecordPeerDomain("10.0.0.9", 443, "tcp", conns.nsUID, "edge.example.com")
 
 	kvs2 := buildCommKVs(key, val, conns)
 	if got := kvs2.Get("dst_domain"); got == nil || got.GetS() != "edge.example.com" {
@@ -294,7 +294,7 @@ func TestTCPLogMessageJSONDoesNotRetainCache(t *testing.T) {
 	chunk := &PktChunk{
 		ChunkID:       1,
 		messageDirty:  true,
-		TCPSreries:    []PktTCPHdr{{TS: 10}},
+		TCPSreries:    []packetTCPHeader{{TS: 10}},
 		RetransmitsTx: 1,
 	}
 
@@ -370,15 +370,16 @@ func TestHTTPMetricsIndependentOfLogs(t *testing.T) {
 	defer func() { enableNetlog = old }()
 	for _, logs := range []bool{false, true} {
 		enableNetlog = logs
-		key, value, conns, _, elem, _ := benchmarkConnContext()
+		key, value, conns, elem, _ := benchmarkConnContext()
 		h2 := &HTTP2LogElem{Method: "GET", Path: "/h2", StatusCode: 200, Direction: DOutging}
 		elem.hState, elem.hFinished = 1, true
 		h2.hState, h2.hFinished = 1, true
-		value.httpInfo.elems = []*HTTPLogElem{elem}
-		value.http2Info.elems = []*HTTP2LogElem{h2}
-		pts, err := conns.netlogConv2Point(key, value, nil, true, []string{"10.0.0.1"})
-		if err != nil || conns.aggHTTP.Len() == 0 {
-			t.Fatalf("logs=%v: HTTP aggregation missing: %v", logs, err)
+		value.httpInfo = &HTTPLog{elems: []*HTTPLogElem{elem}}
+		value.http2Info = &HTTP2Log{elems: []*HTTP2LogElem{h2}}
+		snapshot := conns.detachNetworkLog(key, value, true, time.Now().UnixNano(), []string{"10.0.0.1"})
+		pts := snapshot.points(nil, conns.nsUID)
+		if conns.aggHTTP.Len() == 0 {
+			t.Fatalf("logs=%v: HTTP aggregation missing", logs)
 		}
 		if !logs && len(pts) != 0 {
 			t.Fatal("disabled logs produced points")

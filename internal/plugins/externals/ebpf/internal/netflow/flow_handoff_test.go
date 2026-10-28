@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
 
@@ -298,4 +299,180 @@ func TestConnFilterKeepsExtraOnlyTCPFields(t *testing.T) {
 	enableUDP = true
 	defer func() { enableUDP = oldUDP }()
 	require.False(t, ConnNotNeedToFilter(&info, &ConnFullStats{Extra: &extra}), "UDP fields absent from output must not create empty points")
+}
+
+func TestCompletedConnectionsReleaseAdmissionOnFullTableTurnover(t *testing.T) {
+	core := newFlowCore(8)
+	tracer := NewNetFlowTracer(nil)
+	store := &fakeFlowStore{rows: map[flowKey]flowSnapshot{}}
+	for cycle := 0; cycle < 3; cycle++ {
+		for i := 0; i < 8; i++ {
+			key, _ := testFlow(uint64(cycle*8+i+1), uint64(cycle*8+i+1), uint16(40000+i), 80)
+			store.rows[key] = flowSnapshot{Stats: ConnectionStatsC{sent_bytes: 10, direction: ConnDirectionOutgoing}, Lifecycle: 3}
+		}
+		require.NoError(t, tracer.recoverFromStore(core, store), "cycle %d", cycle)
+		require.Empty(t, store.rows)
+		require.Len(t, core.state.Flows, 8)
+	}
+	var bytes uint64
+	var closed int64
+	for _, frame := range core.state.Frames {
+		bytes += frame.Stats.Stats.SentBytes
+		closed += frame.Stats.TotalClosed
+	}
+	require.Equal(t, uint64(240), bytes)
+	require.Equal(t, int64(24), closed)
+}
+
+func TestFullTableTurnoverDoesNotCommitFailedScan(t *testing.T) {
+	core := newFlowCore(2)
+	tracer := NewNetFlowTracer(nil)
+	first, _ := testFlow(1, 1, 40000, 80)
+	second, _ := testFlow(2, 2, 40001, 80)
+	store := &fakeFlowStore{rows: map[flowKey]flowSnapshot{
+		first:  {Stats: ConnectionStatsC{sent_bytes: 10, direction: ConnDirectionOutgoing}, Lifecycle: 3},
+		second: {Stats: ConnectionStatsC{sent_bytes: 20, direction: ConnDirectionOutgoing}, Lifecycle: 3},
+	}}
+	require.NoError(t, tracer.recoverFromStore(core, store))
+	before := core.state.clone()
+	next, _ := testFlow(3, 3, 40002, 80)
+	store.rows[next] = flowSnapshot{Stats: ConnectionStatsC{sent_bytes: 50, direction: ConnDirectionOutgoing}}
+	store.scanErr = errors.New("incomplete scan")
+	require.Error(t, tracer.recoverFromStore(core, store))
+	require.Equal(t, before.Flows, core.state.Flows)
+	require.Equal(t, before.Frames, core.state.Frames)
+	require.Equal(t, before.Finals, core.state.Finals)
+	store.scanErr = nil
+	require.NoError(t, tracer.recoverFromStore(core, store))
+	require.Len(t, core.state.Flows, 1)
+	require.Contains(t, core.state.Flows, next)
+	require.Empty(t, core.state.Finals)
+	for _, frame := range core.state.Frames {
+		require.Equal(t, uint64(80), frame.Stats.Stats.SentBytes)
+		require.Equal(t, int64(2), frame.Stats.TotalClosed)
+	}
+}
+
+func TestActiveOmissionCannotReleaseConnectionAdmission(t *testing.T) {
+	core := newFlowCore(1)
+	tracer := NewNetFlowTracer(nil)
+	first, _ := testFlow(1, 1, 40000, 80)
+	next, _ := testFlow(2, 2, 40001, 80)
+	store := &fakeFlowStore{rows: map[flowKey]flowSnapshot{
+		first: {Stats: ConnectionStatsC{sent_bytes: 10, direction: ConnDirectionOutgoing}},
+	}}
+	require.NoError(t, tracer.recoverFromStore(core, store))
+	delete(store.rows, first)
+	store.rows[next] = flowSnapshot{Stats: ConnectionStatsC{sent_bytes: 50, direction: ConnDirectionOutgoing}}
+	require.Error(t, tracer.recoverFromStore(core, store))
+	require.Len(t, core.state.Flows, 1)
+	require.Contains(t, core.state.Flows, first)
+	require.NotContains(t, core.state.Flows, next)
+	require.Empty(t, core.state.Finals)
+}
+
+func TestFinalCandidateIsUniqueAcrossDeleteRetries(t *testing.T) {
+	core := newFlowCore(2)
+	tracer := NewNetFlowTracer(nil)
+	key, _ := testFlow(1, 1, 40000, 80)
+	store := &fakeFlowStore{rows: map[flowKey]flowSnapshot{
+		key: {Stats: ConnectionStatsC{sent_bytes: 10, direction: ConnDirectionOutgoing}, Lifecycle: 3},
+	}, deleteErr: errors.New("busy")}
+	for i := 0; i < 8; i++ {
+		require.NoError(t, tracer.recoverFromStore(core, store))
+		require.Equal(t, []flowKey{key}, core.state.Finals)
+	}
+	store.deleteErr = nil
+	require.NoError(t, tracer.recoverFromStore(core, store))
+	require.NoError(t, tracer.recoverFromStore(core, store))
+	require.Empty(t, core.state.Finals)
+	require.Empty(t, core.state.Flows)
+	for _, frame := range core.state.Frames {
+		require.Equal(t, uint64(10), frame.Stats.Stats.SentBytes)
+		require.Equal(t, int64(1), frame.Stats.TotalClosed)
+	}
+}
+
+// Compare the scan fast path against unconditional per-record accounting.
+// Each slot reuses the same socket address and tuple across many generations.
+func TestRecoveryMatchesUnconditionalAccountingUnderChurn(t *testing.T) {
+	core, reference := newFlowCore(256), newFlowCore(256)
+	tracer := NewNetFlowTracer(nil)
+	store := &fakeFlowStore{rows: map[flowKey]flowSnapshot{}}
+	slots := make([]flowKey, 64)
+	starts := make([]int, len(slots))
+	for cycle := 0; cycle < 40; cycle++ {
+		for slot := range slots {
+			key := slots[slot]
+			if _, present := store.rows[key]; !present {
+				key, _ = testFlow(uint64(slot+1), uint64(cycle*64+slot+1), uint16(40000+slot), 80)
+				if slot%4 == 0 {
+					key.Conn.meta = ConnL4UDP
+					key.Epoch = monotonicNS() / uint64(time.Minute)
+				}
+				slots[slot], starts[slot] = key, cycle
+			}
+			raw := store.rows[key]
+			age := cycle - starts[slot]
+			raw.Stats.sent_bytes += uint64(slot + 1)
+			raw.Stats.recv_bytes += uint64(slot + 2)
+			raw.Stats.sent_packets = uint64(uint32(uint64(0xfffffffc) + uint64(age)))
+			raw.Stats.recv_packets++
+			raw.Stats.timestamp++
+			raw.Stats.direction = ConnDirectionOutgoing
+			raw.TCP.rtt = uint32(100 + cycle)
+			if slot%3 == 0 && age > 0 {
+				raw.Stats.flags = natSocketProofFlag
+				raw.Stats.nat_daddr, raw.Stats.nat_dport = [4]uint32{0, 0, 0, 0x0300170a}, 8080
+			}
+			if age >= 2+slot%9 {
+				raw.Lifecycle = 3
+			}
+			store.rows[key] = raw
+		}
+		// This reference has no unchanged-record or finalized-candidate shortcuts.
+		seen := make(map[flowKey]bool)
+		for key, raw := range store.rows {
+			seen[key] = true
+			require.NoError(t, reference.observe(&reference.state, key, raw, tracer.flowInfo(key, raw), raw.Lifecycle&2 != 0))
+		}
+		for key, ledger := range reference.state.Flows {
+			if !seen[key] && ledger.Final {
+				foldFinalContribution(&reference.state, ledger)
+				delete(reference.state.Flows, key)
+			}
+		}
+		require.NoError(t, tracer.recoverFromStore(core, store), "cycle %d", cycle)
+		require.Len(t, core.state.Flows, len(reference.state.Flows))
+		for key, expected := range reference.state.Flows {
+			actual := core.state.Flows[key]
+			require.Equal(t, expected.Last, actual.Last)
+			require.Equal(t, expected.Info, actual.Info)
+			require.Equal(t, expected.Final, actual.Final)
+		}
+		refreshFrameMaxima(&core.state)
+		refreshFrameMaxima(&reference.state)
+		actualFrames, expectedFrames := make(map[frameKey]flowFrame), make(map[frameKey]flowFrame)
+		normalize := func(frame flowFrame) flowFrame {
+			frame.ID = 0
+			// These internal scratch fields keep the last visited row; exported latency
+			// comes from the commutative RTT sums and accounting does not use their order.
+			frame.Stats.Stats.Timestamp, frame.Stats.Stats.Flags = 0, 0
+			frame.Stats.TCPStats.Rtt, frame.Stats.TCPStats.RttVar = 0, 0
+			return frame
+		}
+		for key, frame := range core.state.Frames {
+			actualFrames[key] = normalize(frame)
+		}
+		for key, frame := range reference.state.Frames {
+			expectedFrames[key] = normalize(frame)
+		}
+		require.Equal(t, expectedFrames, actualFrames, "cycle %d", cycle)
+		if cycle%5 == 4 {
+			core.state.Frames, reference.state.Frames = map[frameKey]flowFrame{}, map[frameKey]flowFrame{}
+			core.state.Period++
+			reference.state.Period++
+			core.state.NextFrameID, reference.state.NextFrameID = 1, 1
+		}
+	}
 }

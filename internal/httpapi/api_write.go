@@ -36,6 +36,12 @@ type IAPIWrite interface {
 type apiWriteImpl struct{}
 
 func (x *apiWriteImpl) Feed(category point.Category, pts []*point.Point, opt []dkio.FeedOption) error {
+	// Replay is safe only before pipeline/offload/aggregation has begun.
+	select {
+	case <-datakit.Exit.Wait():
+		return ErrWriteNotAccepted
+	default:
+	}
 	f := dkio.DefaultFeeder()
 	return f.Feed(category, pts, opt...)
 }
@@ -61,15 +67,18 @@ func apiWrite(c http.ResponseWriter, req *http.Request, x ...interface{}) (inter
 
 	if err := wr.APIV1Write(req); err != nil {
 		return nil, err
-	} else {
-		if len(wr.Points) != 0 {
-			if err := h.Feed(wr.Category, wr.Points, wr.FeedOptions); err != nil {
-				l.Warnf("feed: %s, ignored", err.Error())
-			}
-		}
-
-		return wr.RespBody, nil
 	}
+	if len(wr.Points) != 0 {
+		if err := h.Feed(wr.Category, wr.Points, wr.FeedOptions); err != nil {
+			l.Warnf("feed: %s", err.Error())
+			if errors.Is(err, ErrWriteNotAccepted) {
+				return nil, ErrWriteNotAccepted
+			}
+			// Feed may already have emitted pipeline side effects. Preserve the
+			// existing response instead of asking clients to replay those effects.
+		}
+	}
+	return wr.RespBody, nil
 }
 
 func HandleWriteBody(body []byte, encTyp point.Encoding, opts ...point.Option) ([]*point.Point, error) {

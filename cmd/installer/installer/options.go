@@ -141,6 +141,7 @@ type InstallerArgs struct {
 	DistDataURL,
 	DistDatakitLiteURL,
 	DistDkUpgraderURL,
+	DistDkUpgraderFallbackURL,
 	DistDatakitELinkerURL,
 	DistDatakitAPMInjectURL,
 	DistDatakitAPMInjJavaLibURL,
@@ -171,11 +172,15 @@ func (args *InstallerArgs) UpdateDownloadURLs() error {
 		return err
 	}
 
-	if args.DistDkUpgraderURL, err = url.JoinPath(prefix+baseURL,
-		fmt.Sprintf("%s-%s-%s.tar.gz",
-			upgrader.BuildBinName,
-			runtime.GOOS,
-			runtime.GOARCH)); err != nil {
+	upgraderName := fmt.Sprintf("%s-%s-%s", upgrader.BuildBinName, runtime.GOOS, runtime.GOARCH)
+	args.DistDkUpgraderFallbackURL = ""
+	if args.DataKitVersion != "" {
+		if args.DistDkUpgraderFallbackURL, err = url.JoinPath(prefix+baseURL, upgraderName+".tar.gz"); err != nil {
+			return err
+		}
+		upgraderName += "-" + args.DataKitVersion
+	}
+	if args.DistDkUpgraderURL, err = url.JoinPath(prefix+baseURL, upgraderName+".tar.gz"); err != nil {
 		return err
 	}
 

@@ -4,60 +4,33 @@
 package dnsflow
 
 import (
-	"fmt"
 	"net"
 	"os"
 	"strings"
 	"time"
 
-	"github.com/google/gopacket"
 	"github.com/google/gopacket/afpacket"
 	"github.com/google/gopacket/layers"
 )
 
-const dnsCaptureSocketBlocks = 8
+const (
+	dnsCaptureSocketBlocks = 8
+	// Sparse DNS traffic retires a block before its bytes fill. Eight default
+	// 64 ms blocks cover only ~512 ms of reader scheduling stalls. Keep the
+	// same 4 MiB and full GRO snap length, but retain 1.6 s of partial blocks.
+	dnsCaptureBlockTimeout = 200 * time.Millisecond
+)
 
-type DNSParser struct {
-	*gopacket.DecodingLayerParser
-	layers     []gopacket.LayerType
-	eth        *layers.Ethernet
-	ipv4       *layers.IPv4
-	ipv6       *layers.IPv6
-	udp        *layers.UDP
-	tcpSupport *tcpWithDNSSupport
-	dns        *layers.DNS
-	netns      string
-}
-
-func NewDNSParse() DNSParser {
-	var eth layers.Ethernet
-	var ipv4 layers.IPv4
-	var ipv6 layers.IPv6
-	var udp layers.UDP
-	var tcpSupport tcpWithDNSSupport
-	var dns layers.DNS
-
-	l := []gopacket.DecodingLayer{
-		&eth,
-		&ipv4, &ipv6,
-		&udp, &tcpSupport,
-		&dns,
-	}
-
-	return DNSParser{
-		gopacket.NewDecodingLayerParser(layers.LayerTypeEthernet, l...),
-		[]gopacket.LayerType{},
-		&eth,
-		&ipv4, &ipv6,
-		&udp, &tcpSupport,
-		&dns,
-		captureNetNS(),
-	}
+type dnsCaptureSocket interface {
+	dnsDrainSocket
+	SocketStats() (afpacket.SocketStats, afpacket.SocketStatsV3, error)
+	Close()
 }
 
 func NewTPacketDNS() (*afpacket.TPacket, error) {
 	h, err := afpacket.NewTPacket(
 		afpacket.OptNumBlocks(dnsCaptureSocketBlocks),
+		afpacket.OptBlockTimeout(dnsCaptureBlockTimeout),
 		afpacket.OptPollTimeout(time.Second),
 	)
 	if err != nil {
@@ -77,16 +50,19 @@ func NewTPacketDNS() (*afpacket.TPacket, error) {
 }
 
 type DNSStats struct {
-	TS          time.Time
-	RCODE       int
-	RespTime    time.Duration
-	Timeout     bool
-	Responded   bool
-	QueryDomain string
-	QueryType   string
+	TS            time.Time
+	RCODE         int
+	RespTime      time.Duration
+	Timeout       bool
+	Responded     bool
+	unverifiedTCP bool
+	QueryDomain   string
+	QueryType     string
 }
 
 type DNSQAKey struct {
+	// Local TCP identity only; aggregation and exported labels do not include it.
+	TCPGeneration uint64
 	NetNS         string
 	Question      string
 	QuestionType  string
@@ -101,15 +77,16 @@ type DNSQAKey struct {
 }
 
 type DNSPacketInfo struct {
-	queuedBytes int64
-	LossEpoch   uint64
-	Key         DNSQAKey
-	QR          bool // query(false) response(true)
-	RCODE       uint8
-	TS          time.Time
-	QueryDomain string
-	QueryType   string
-	Answers     []dnsAnswer
+	queuedBytes   int64
+	LossEpoch     uint64
+	Key           DNSQAKey
+	QR            bool // query(false) response(true)
+	RCODE         uint8
+	unverifiedTCP bool
+	TS            time.Time
+	QueryDomain   string
+	QueryType     string
+	Answers       []dnsAnswer
 }
 
 type dnsAnswer struct {
@@ -118,65 +95,6 @@ type dnsAnswer struct {
 	ip         string
 	ttl        uint32
 	cname      string
-}
-
-func ReadPacketInfoFromDNSParser(ts time.Time, dnsParser *DNSParser) (*DNSPacketInfo, error) {
-	pinfo := DNSPacketInfo{
-		TS: ts,
-	}
-	if dnsParser == nil {
-		return nil, fmt.Errorf("DnsParser: nil")
-	}
-
-	pinfo.Key.NetNS = dnsParser.netns
-	haveDNSLayer := false
-	for _, layer := range dnsParser.layers {
-		switch layer {
-		case layers.LayerTypeUDP:
-			pinfo.Key.IsUDP = true
-			pinfo.Key.ClientPort = uint16(dnsParser.udp.SrcPort)
-			pinfo.Key.ServerPort = uint16(dnsParser.udp.DstPort)
-		case layers.LayerTypeTCP:
-			pinfo.Key.IsUDP = false
-			pinfo.Key.ClientPort = uint16(dnsParser.tcpSupport.tcp.SrcPort)
-			pinfo.Key.ServerPort = uint16(dnsParser.tcpSupport.tcp.DstPort)
-		case layers.LayerTypeIPv4:
-			pinfo.Key.IsV4 = true
-			pinfo.Key.ClientIP = conv2arr(dnsParser.ipv4.SrcIP)
-			pinfo.Key.ServerIP = conv2arr(dnsParser.ipv4.DstIP)
-		case layers.LayerTypeIPv6:
-			pinfo.Key.IsV4 = false
-			pinfo.Key.ClientIP = conv2arr(dnsParser.ipv6.SrcIP)
-			pinfo.Key.ServerIP = conv2arr(dnsParser.ipv6.DstIP)
-		case layers.LayerTypeDNS:
-			pinfo.Key.TransactionID = dnsParser.dns.ID
-			pinfo.QR = dnsParser.dns.QR
-			pinfo.RCODE = uint8(dnsParser.dns.ResponseCode)
-			pinfo.Answers = snapshotDNSAnswers(dnsParser.dns.Answers)
-			if len(dnsParser.dns.Questions) > 0 {
-				question := dnsParser.dns.Questions[0]
-				pinfo.QueryDomain = normalizeDNSDomain(string(question.Name))
-				pinfo.QueryType = question.Type.String()
-				pinfo.Key.QuestionClass = uint16(question.Class)
-			}
-			haveDNSLayer = true
-		case gopacket.LayerTypeDecodeFailure, gopacket.LayerTypeFragment,
-			gopacket.LayerTypePayload, gopacket.LayerTypeZero:
-		default:
-		}
-	}
-
-	if !haveDNSLayer {
-		return nil, fmt.Errorf("no dns layer")
-	}
-	if pinfo.QR {
-		pinfo.Key.ClientPort, pinfo.Key.ServerPort = pinfo.Key.ServerPort, pinfo.Key.ClientPort
-		pinfo.Key.ClientIP, pinfo.Key.ServerIP = pinfo.Key.ServerIP, pinfo.Key.ClientIP
-	}
-
-	pinfo.Key.Question = pinfo.QueryDomain
-	pinfo.Key.QuestionType = pinfo.QueryType
-	return &pinfo, nil
 }
 
 // snapshotDNSAnswers detaches queued packet information from gopacket's

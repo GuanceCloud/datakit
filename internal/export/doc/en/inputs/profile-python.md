@@ -3,7 +3,6 @@ title     : 'Profiling Python'
 summary   : 'Profling Python applications'
 tagsGroup: 'Observability Tools'
 tags:
-  - 'LANGUAGE'
   - 'METRICS'
   - 'PROFILE'
 __int_icon: 'icon/profiling'

@@ -34,6 +34,9 @@ func clueThreshold(typ string) uint64 {
 }
 
 func (g *problemGroup) logInterval() time.Duration {
+	if g.Key.Type == ConnectionIssue {
+		return clueReportInterval
+	}
 	if g.Level == "warn" {
 		return reportInterval
 	}

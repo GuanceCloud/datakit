@@ -37,10 +37,14 @@ const (
 
 const (
 	// KeySamplingPriority is the key of the sampling priority value in the metrics map of the root span.
-	keyPriority = "_sampling_priority_v1"
+	keyPriority               = "_sampling_priority_v1"
+	keySpanSamplingMechanism  = "_dd.span_sampling.mechanism"
+	spanSamplingRuleMechanism = 8
 
 	// Some tracers parse /info.version as a Datadog Agent semantic version.
 	ddInfoAgentVersion = "7.0.0"
+	// dd-trace-java requires Agent 7.65.0 or newer before it computes client stats.
+	ddInfoClientStatsAgentVersion = "7.65.0"
 )
 
 var jsonIterator = jsoniter.ConfigFastest
@@ -233,12 +237,17 @@ type ddInfoTags struct {
 }
 
 func (ipt *Input) handleDDInfo(resp http.ResponseWriter, _ *http.Request) {
+	clientStatsAutoReport := ipt.clientStatsAutoReport()
+	version := ddInfoAgentVersion
+	if clientStatsAutoReport {
+		version = ddInfoClientStatsAgentVersion
+	}
 	payload := ddInfoPayload{
-		Version:                ddInfoAgentVersion,
+		Version:                version,
 		GitCommit:              datakit.Commit,
 		Endpoints:              ipt.ddInfoEndpoints(),
 		FeatureFlags:           []string{},
-		ClientDropP0s:          false,
+		ClientDropP0s:          clientStatsAutoReport,
 		SpanMetaStructs:        false,
 		LongRunningSpans:       false,
 		SpanEvents:             false,
@@ -271,6 +280,12 @@ func (ipt *Input) handleDDInfo(resp http.ResponseWriter, _ *http.Request) {
 	}
 }
 
+// Client-side P0 dropping is only compatible when DataKit is configured to
+// discard those traces and does not derive QPS from them before discarding.
+func (ipt *Input) clientStatsAutoReport() bool {
+	return ipt.ClientStatsEnable && len(ipt.SamplingPriorityDropExcludes) == 0 && !ipt.TracingMetricQPSEnable
+}
+
 func (ipt *Input) ddInfoEndpoints() []string {
 	configured := ipt.Endpoints
 	if len(configured) == 0 {
@@ -283,6 +298,10 @@ func (ipt *Input) ddInfoEndpoints() []string {
 		case v3, v4, v5:
 			endpoints = append(endpoints, endpoint)
 		}
+	}
+
+	if ipt.ClientStatsEnable {
+		endpoints = append(endpoints, stats)
 	}
 
 	return endpoints
@@ -414,18 +433,26 @@ func decodeRequest(param *itrace.TraceParameters, out *DDTraces) error {
 	}
 	switch mediaType {
 	case "application/msgpack":
-		_, err = out.UnmarshalMsg(param.Body.Bytes())
+		err = unmarshalMsgV04(param.Body.Bytes(), out)
 	case "application/json", "text/json", "":
 		return jsonIterator.Unmarshal(param.Body.Bytes(), out)
 	default:
 		// do our best
 		if err1 := jsonIterator.Unmarshal(param.Body.Bytes(), out); err1 != nil {
-			if _, err2 := out.UnmarshalMsg(param.Body.Bytes()); err2 != nil {
+			if err2 := unmarshalMsgV04(param.Body.Bytes(), out); err2 != nil {
 				err = fmt.Errorf("### could not decode JSON (err:%s), nor Msgpack (err:%s)", err1.Error(), err2.Error()) // nolint:errorlint
 			}
 		}
 	}
 
+	return err
+}
+
+func unmarshalMsgV04(bts []byte, out *DDTraces) error {
+	if err := validateMsgpackStructure(bts); err != nil {
+		return err
+	}
+	_, err := out.UnmarshalMsg(bts)
 	return err
 }
 
@@ -567,10 +594,25 @@ func (ipt *Input) ddtraceToDkTrace(trace DDTrace, values []string, remoteIP stri
 		ipt.traceMetricWithRules(trace, labels, values)
 	}
 	if priority, service, action, ok := ipt.samplingPriorityDecision(trace); ok {
+		spanCount := len(trace)
+		if action == samplingPriorityActionDrop && ipt.ClientStatsEnable {
+			// Java can send individually sampled spans from an otherwise rejected
+			// trace after /info enables client-side P0 dropping.
+			var selected DDTrace
+			for _, span := range trace {
+				if span != nil && span.Metrics[keySpanSamplingMechanism] == spanSamplingRuleMechanism {
+					selected = append(selected, span)
+				}
+			}
+			trace = selected
+			spanCount -= len(selected)
+		}
 		priorityLabel := strconv.Itoa(priority)
-		samplingPriorityTraceDecision.WithLabelValues(priorityLabel, action, service).Inc()
-		samplingPrioritySpanDecision.WithLabelValues(priorityLabel, action, service).Add(float64(len(trace)))
-		if action == samplingPriorityActionDrop {
+		if spanCount > 0 {
+			samplingPriorityTraceDecision.WithLabelValues(priorityLabel, action, service).Inc()
+			samplingPrioritySpanDecision.WithLabelValues(priorityLabel, action, service).Add(float64(spanCount))
+		}
+		if action == samplingPriorityActionDrop && (!ipt.ClientStatsEnable || len(trace) == 0) {
 			log.Debugf("drop trace due to sampling priority=%d service=%s", priority, service)
 			return []*itrace.DkSpan{}
 		}
@@ -599,7 +641,10 @@ func (ipt *Input) ddtraceToDkTrace(trace DDTrace, values []string, remoteIP stri
 		var spanKV point.KVs
 		spanKV = spanKV.AddTag(itrace.TagCollectorSourceIP, remoteIP)
 		priority, ok := span.Metrics[keyPriority]
-		if ok {
+		if ipt.ClientStatsEnable && span.Metrics[keySpanSamplingMechanism] == spanSamplingRuleMechanism {
+			// Preserve the explicit single-span decision through DataKit's sampler.
+			spanKV = spanKV.SetTag(itrace.SampleRateKey, itrace.UserKeep)
+		} else if ok {
 			value, rejected := rejectedSamplingPriority(priority)
 			if !rejected || !ipt.samplingPriorityDropExcluded(value) {
 				if p, ok := itrace.DDPriorityMap[int(priority)]; ok {

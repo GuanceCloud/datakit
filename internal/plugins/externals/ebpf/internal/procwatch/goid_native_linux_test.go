@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"strconv"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/cilium/ebpf"
@@ -113,6 +114,12 @@ func TestNativeGoIDAndSchedulerCost(t *testing.T) {
 			if err = watcher.attachProcess(attachRequest{pid: cmd.Process.Pid, procDirFD: -1}); err != nil {
 				t.Fatal(err)
 			}
+			if watcher.goSyscall != nil {
+				t.Logf("GoID hooks=%d raw_fallback=%t", len(watcher.goSyscall.links), watcher.goSyscall.raw)
+				if os.Getenv("DK_EBPF_TEST_REQUIRE_NAMED_SYSCALLS") == "1" && watcher.goSyscall.raw {
+					t.Fatal("native named syscall set unexpectedly unavailable")
+				}
+			}
 			pid := uint32(cmd.Process.Pid)
 			var inject procInjectInfo
 			injection, _ := watcher.Runtime.LookupMap(mapProcInject)
@@ -189,6 +196,28 @@ func TestNativeGoIDAndSchedulerCost(t *testing.T) {
 	verified := run("verify", true, 128)
 	if verified["checks"] != 4096 || verified["failures"] != 0 {
 		t.Fatal("GoID mismatch", verified)
+	}
+	if w := watcher; w.goSyscall != nil {
+		// Neither a restart grace entry nor a queued target may lose tracking.
+		w.closeIdleGoSyscallTracking()
+		if w.goSyscall == nil {
+			t.Fatal("tracking closed inside restart grace")
+		}
+		for _, state := range w.binaries.CollectExpired(time.Now().Add(time.Minute)) {
+			w.detachBinary(state, "idle fixture")
+		}
+		w.pendingAttach[123456] = attachRequest{pid: 123456, procDirFD: -1}
+		w.closeIdleGoSyscallTracking()
+		if w.goSyscall == nil {
+			t.Fatal("pending target lost tracking")
+		}
+		delete(w.pendingAttach, 123456)
+		program := w.goSyscallProgram
+		w.closeIdleGoSyscallTracking()
+		if w.goSyscall != nil || w.goSyscallProgram != nil || w.goSyscallTried || program.FD() != -1 {
+			t.Fatal("idle global syscall tracking was retained")
+		}
+		t.Log("idle global syscall hook removed; next target must reinstall and verify GoIDs")
 	}
 	rawVerified := run("rawverify", true, 128)
 	if rawVerified["checks"] != 4096 || rawVerified["failures"] != 0 {

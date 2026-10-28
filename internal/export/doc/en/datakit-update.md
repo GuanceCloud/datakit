@@ -4,6 +4,8 @@
 
 DataKit supports both manual and automatic upgrade.
 
+For eMudhra fixes and v1 remediation, see the [security guide](datakit-security.md#emudhra).
+
 ## Requirements {#req}
 
 - Automatic upgrade require DataKit version >= 1.1.6-rc1
@@ -77,6 +79,7 @@ command will be prompted, such as:
     Upgrade:
 {{ InstallCmd 4 (.WithPlatform "windows") (.WithUpgrade true) }}
     ```
+
 ---
 
 If the DataKit is currently in proxy mode, the proxy settings will be automatically added to the prompt command of automatic upgrade:

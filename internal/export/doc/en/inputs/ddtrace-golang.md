@@ -3,7 +3,6 @@ title     : 'DDTrace Golang'
 summary   : 'Tracing Golang application with DDTrace'
 tagsGroup: 'Observability Tools'
 tags:
-  - 'LANGUAGE'
   - 'METRICS'
   - 'TRACING'
   - 'PROFILE'

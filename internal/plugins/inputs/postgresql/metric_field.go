@@ -842,7 +842,7 @@ var dbmActivityMeasurementInfo = &inputs.MeasurementInfo{
 			DataType: inputs.Int,
 			Type:     inputs.Gauge,
 			Unit:     inputs.DurationUS,
-			Desc:     "The query duration derived from query_start and state/sample time.",
+			Desc:     "Elapsed time from query start to sampling, in microseconds.",
 		},
 		"tx_duration": &inputs.FieldInfo{
 			DataType: inputs.Int,
@@ -861,6 +861,30 @@ var dbmActivityMeasurementInfo = &inputs.MeasurementInfo{
 			Type:     inputs.String,
 			Unit:     inputs.UnknownUnit,
 			Desc:     "The raw pg_blocking_pids(pid) result for this backend.",
+		},
+		"is_blocking": &inputs.FieldInfo{
+			DataType: inputs.Bool,
+			Type:     inputs.Bool,
+			Unit:     inputs.NoUnit,
+			Desc:     "Whether this session directly blocks other sampled sessions.",
+		},
+		"is_waiting": &inputs.FieldInfo{
+			DataType: inputs.Bool,
+			Type:     inputs.Bool,
+			Unit:     inputs.NoUnit,
+			Desc:     "Whether pg_blocking_pids reports a blocker for this session.",
+		},
+		"blockers_count": &inputs.FieldInfo{
+			DataType: inputs.Int,
+			Type:     inputs.Gauge,
+			Unit:     inputs.NCount,
+			Desc:     "Number of distinct sampled sessions directly blocked by this session.",
+		},
+		"exec_id": &inputs.FieldInfo{
+			DataType: inputs.String,
+			Type:     inputs.String,
+			Unit:     inputs.NoUnit,
+			Desc:     "Execution identifier derived from database, PID, backend start, and query start.",
 		},
 	},
 	Tags: map[string]interface{}{

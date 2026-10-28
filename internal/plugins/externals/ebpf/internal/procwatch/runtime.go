@@ -26,7 +26,6 @@ import (
 	"unsafe"
 
 	"github.com/cilium/ebpf"
-	"github.com/cilium/ebpf/link"
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/hash"
 	bpfutil "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
@@ -73,7 +72,6 @@ const (
 var runtimeExecutePrograms = []string{"uprobe__go_runtime_execute"}
 
 type binaryProbeState struct {
-	key             uint64
 	path            string
 	uid             string
 	inject          *procInjectInfo
@@ -83,7 +81,6 @@ type binaryProbeState struct {
 
 type binaryRegistry struct {
 	records map[uint64]*binaryProbeState
-	paths   map[uint64]string
 	limit   int
 	mu      sync.RWMutex
 }
@@ -104,6 +101,7 @@ type binaryResolveResult struct {
 
 type ProbeWatcher struct {
 	lifeMu       sync.Mutex
+	binaryLifeMu sync.Mutex
 	started      bool
 	metadataExec *metadataExecWatcher
 	exitChecks   map[int]uint64
@@ -123,7 +121,7 @@ type ProbeWatcher struct {
 	stopLoop         context.CancelFunc
 	goSyscallTried   bool
 	goSyscallMode    uint64
-	goSyscall        link.Link
+	goSyscall        *goSyscallHooks
 	goSyscallProgram *ebpf.Program
 	forceScheduler   bool
 	workers          sync.WaitGroup
@@ -145,7 +143,6 @@ type attachRequest struct {
 func newBinaryRegistry() *binaryRegistry {
 	return &binaryRegistry{
 		records: make(map[uint64]*binaryProbeState),
-		paths:   make(map[uint64]string),
 		limit:   int(procwatchMapMaxEntries()),
 	}
 }
@@ -212,36 +209,40 @@ func (id *binaryIdentity) UID() string {
 	)
 }
 
-func (r *binaryRegistry) Check(path string) (*binaryProbeState, uint64, bool, error) {
+func (r *binaryRegistry) checkIdentity(identity *binaryIdentity) (*binaryProbeState, uint64, bool, error) {
+	key := identity.Key()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if last, ok := r.records[key]; ok {
+		return last, key, false, nil
+	}
+	if len(r.records) >= r.limit && r.limit > 0 {
+		return nil, 0, false, errors.New("procwatch binary registry budget full")
+	}
+	fresh := &binaryProbeState{
+		path:            identity.path,
+		uid:             identity.UID(),
+		pendingDetachAt: time.Now().Add(procwatchDetachGracePeriod),
+	}
+	r.records[key] = fresh
+	return fresh, key, true, nil
+}
+
+// Acquire under the same binary lifecycle lock as expiry and detachment. The
+// temporary reference covers slow file analysis and publication without holding
+// that lock over ELF/DWARF reads. Successful PID bindings take their own refs.
+func (w *ProbeWatcher) acquireBinary(path string) (*binaryProbeState, uint64, bool, error) {
 	identity, err := resolveBinaryIdentity(path)
 	if err != nil {
 		return nil, 0, false, err
 	}
-	key := identity.Key()
-
-	r.mu.RLock()
-	last, ok := r.records[key]
-	r.mu.RUnlock()
-
-	if !ok {
-		fresh := &binaryProbeState{
-			key:             key,
-			path:            identity.path,
-			uid:             identity.UID(),
-			pendingDetachAt: time.Now().Add(procwatchDetachGracePeriod),
-		}
-		r.mu.Lock()
-		if len(r.records) >= r.limit && r.limit > 0 {
-			r.mu.Unlock()
-			return nil, 0, false, errors.New("procwatch binary registry budget full")
-		}
-		r.records[key] = fresh
-		r.paths[key] = identity.path
-		r.mu.Unlock()
-		return fresh, key, true, nil
+	w.binaryLifeMu.Lock()
+	defer w.binaryLifeMu.Unlock()
+	state, key, refresh, err := w.binaries.checkIdentity(identity)
+	if err == nil {
+		w.binaries.AddRef(key)
 	}
-
-	return last, key, false, nil
+	return state, key, refresh, err
 }
 
 func (r *binaryRegistry) Inject(hash uint64, inject *procInjectInfo) {
@@ -284,7 +285,6 @@ func (r *binaryRegistry) Release(hash uint64, now time.Time, grace time.Duration
 	if state.refCnt <= 0 {
 		if grace <= 0 {
 			delete(r.records, hash)
-			delete(r.paths, hash)
 			return state, true
 		}
 		if state.pendingDetachAt.IsZero() {
@@ -307,7 +307,6 @@ func (r *binaryRegistry) CollectExpired(now time.Time) []*binaryProbeState {
 		}
 		expired = append(expired, state)
 		delete(r.records, hash)
-		delete(r.paths, hash)
 	}
 	return expired
 }
@@ -315,7 +314,6 @@ func (r *binaryRegistry) CollectExpired(now time.Time) []*binaryProbeState {
 func (r *binaryRegistry) Reset() {
 	r.mu.Lock()
 	r.records = make(map[uint64]*binaryProbeState)
-	r.paths = make(map[uint64]string)
 	r.mu.Unlock()
 }
 
@@ -880,10 +878,14 @@ func (w *ProbeWatcher) attachProcess(req attachRequest) error {
 		}
 	}()
 	stablePath := fmt.Sprintf("/proc/self/fd/%d", binaryFile.Fd())
-	state, binKey, refresh, err := w.binaries.Check(stablePath)
+	state, binKey, refresh, err := w.acquireBinary(stablePath)
 	if err != nil {
 		return err
 	}
+	// Keep ownership on every return, including failed analysis, stale exec and
+	// publication errors. Only idle records enter the normal restart grace.
+	defer func() { w.binaries.Release(binKey, time.Now(), procwatchDetachGracePeriod) }()
+
 	if !refresh && state.inject == nil {
 		refresh = true
 	}
@@ -1346,6 +1348,7 @@ func (w *ProbeWatcher) attachLoop(ctx context.Context) {
 			} else {
 				drain()
 			}
+			w.closeIdleGoSyscallTracking()
 		}
 	}
 }
@@ -1435,10 +1438,19 @@ func (w *ProbeWatcher) detachUnusedBinaries(ctx context.Context) {
 			return
 		case <-ticker.C:
 			w.recheckThreadExits()
-			for _, state := range w.binaries.CollectExpired(time.Now()) {
-				w.detachBinary(state, "")
-			}
+			w.collectUnusedBinaries(time.Now())
 		}
+	}
+}
+
+// Collection and detachment are one ownership operation: a new attach must not
+// reuse the same inode/UID between removing its registry record and closing hooks.
+// The separate lock leaves perf callbacks and active PID bindings free to proceed.
+func (w *ProbeWatcher) collectUnusedBinaries(now time.Time) {
+	w.binaryLifeMu.Lock()
+	defer w.binaryLifeMu.Unlock()
+	for _, state := range w.binaries.CollectExpired(now) {
+		w.detachBinary(state, "")
 	}
 }
 

@@ -75,6 +75,10 @@ export type IWorkspace = {
 }
 
 export type IDatakit = {
+	conn_id?: string
+	start_time?: number
+	collectors?: string[] | null
+	inventory_updated_at?: number
   id: string
   arch: string
   host_name: string
@@ -106,10 +110,12 @@ type configItem = {
   config_paths: Array<{
     loaded: number
     path: string
+    missing?: boolean
   }>
 }
 
 export type IDatakitStat = {
+  snmp_profile_reload_supported?: boolean
   config_info: {
     inputs: Record<string, configItem>
     datakit: configItem

@@ -4,7 +4,7 @@ summary   : 'The performance, capacity, and business indicator monitoring system
 __int_icon      : 'icon/cat'
 tagsGroup: 'Observability Tools'
 tags:
-  - 'MONITORING PLATFORM'
+  - 'Monitoring Tools'
   - 'METRICS'
   - 'TRACING'
 dashboard :

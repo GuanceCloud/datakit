@@ -58,6 +58,7 @@ func (g *GenerationLookup) LookupBorn(pid int, birth uint64) (*ProcessInfo, bool
 	if g.catalog == nil {
 		return nil, false
 	}
+	// Lookup already rejects blocked or stale metadata at this observation boundary.
 	info, ok := g.catalog.Lookup(pid)
 	if !ok || info == nil {
 		return g.lookupRetiredBorn(pid, birth)
@@ -66,12 +67,6 @@ func (g *GenerationLookup) LookupBorn(pid int, birth uint64) (*ProcessInfo, bool
 		return g.lookupRetiredBorn(pid, birth)
 	}
 	if birth != 0 && info.validUntil != 0 && birth >= info.validUntil {
-		return nil, false
-	}
-	g.catalog.execMu.RLock()
-	fresh := info.metadataEpoch == g.catalog.metadataEpoch
-	g.catalog.execMu.RUnlock()
-	if !fresh {
 		return nil, false
 	}
 	// Future births can belong to a PID reused after this cycle started.

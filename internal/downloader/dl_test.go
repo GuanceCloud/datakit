@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -84,17 +85,26 @@ func TestExtractRegularFileKeepsExistingFileOnCopyError(t *testing.T) {
 }
 
 func TestDownloadHTTPFailureKeepsExistingFile(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "package missing", http.StatusNotFound)
-	}))
-	defer srv.Close()
-	file := filepath.Join(t.TempDir(), "datakit.tar.gz")
-	require.NoError(t, os.WriteFile(file, []byte("old package"), 0o644))
-	for _, downloadOnly := range []bool{false, true} {
-		require.ErrorContains(t, Download(srv.Client(), srv.URL, file, false, downloadOnly), "HTTP 404")
-		data, err := os.ReadFile(file)
-		require.NoError(t, err)
-		assert.Equal(t, "old package", string(data))
+	for _, status := range []int{http.StatusNotFound, http.StatusForbidden, http.StatusInternalServerError} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, http.StatusText(status), status)
+			}))
+			defer srv.Close()
+			file := filepath.Join(t.TempDir(), "datakit.tar.gz")
+			require.NoError(t, os.WriteFile(file, []byte("old package"), 0o644))
+			for _, downloadOnly := range []bool{false, true} {
+				err := Download(srv.Client(), srv.URL, file, false, downloadOnly)
+				require.EqualError(t, err, fmt.Sprintf("download %s: HTTP %d %s", srv.URL, status, http.StatusText(status)))
+				var statusErr *HTTPStatusError
+				require.ErrorAs(t, err, &statusErr)
+				assert.Equal(t, status, statusErr.StatusCode)
+				assert.Equal(t, srv.URL, statusErr.URL)
+				data, err := os.ReadFile(file)
+				require.NoError(t, err)
+				assert.Equal(t, "old package", string(data))
+			}
+		})
 	}
 }
 

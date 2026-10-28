@@ -46,8 +46,23 @@ var (
 		5: "consumer",
 	}
 
-	// otelPubAttrs 公共标签，其中有版本变更的以使用最新的为准。
+	// otelPubAttrs 公共标签。语义约定更名时，新旧字段映射到同一个稳定的
+	// DataKit 字段；同一层级同时出现新旧字段时，以新字段的值为准。
 	otelPubAttrs = map[string]string{
+		// Deployment
+		"deployment.environment":      "env",
+		"deployment.environment.name": "env",
+
+		// Code
+		"code.function":      "code_function",
+		"code.function.name": "code_function",
+		"code.lineno":        "code_lineno",
+		"code.line.number":   "code_lineno",
+		"code.column":        "code_column",
+		"code.column.number": "code_column",
+		"code.filepath":      "code_filepath",
+		"code.file.path":     "code_filepath",
+
 		// DB
 		"db.system":               "db_system",
 		"db.system.name":          "db_system",
@@ -73,41 +88,63 @@ var (
 		"network.type":             "network_type",
 		"network.local.address":    "network_local_address",
 		"network.local.port":       "network_local_port",
+		"net.protocol.name":        "net_protocol_name",
+		"net.protocol.version":     "net_protocol_version",
+		"net.transport":            "network_transport",
+		"net.sock.peer.addr":       "network_peer_address",
+		"net.sock.peer.port":       "network_peer_port",
+		"net.sock.host.addr":       "network_local_address",
+		"net.sock.host.port":       "network_local_port",
+		"peer.service":             "peer_service",
+		"service.peer.name":        "peer_service",
 
 		// HTTP
-		"http.host":                 "http_hostname",
-		"http.hostname":             "http_hostname",
-		"http.request.method":       "http_method", // V2 版本重大变更。
-		"http.method":               "http_method",
-		"error.type":                "error_type",
-		"http.response.status_code": "http_status_code", // V2 版本重大变更。
-		"http.status_code":          "http_status_code",
-		"http.route":                "http_route",
-		"http.target":               "http_target",
-		"http.scheme":               "http_scheme",
-		"http.url":                  "http_url",
-		"url.full":                  "url_full",
-		"url.scheme":                "url_scheme",
-		"url.path":                  "url_path",
-		"url.query":                 "url_query",
-		"client.address":            "client_address",
-		"client.port":               "client_port",
-		"user_agent.original":       "user_agent_original",
+		"http.host":                    "http_hostname",
+		"http.hostname":                "http_hostname",
+		"http.request.method":          "http_method", // V2 版本重大变更。
+		"http.method":                  "http_method",
+		"error.type":                   "error_type",
+		"http.response.status_code":    "http_status_code", // V2 版本重大变更。
+		"http.status_code":             "http_status_code",
+		"http.request_content_length":  "http_request_content_length",
+		"http.request.body.size":       "http_request_content_length",
+		"http.response_content_length": "http_response_content_length",
+		"http.response.body.size":      "http_response_content_length",
+		"http.resend_count":            "http_resend_count",
+		"http.request.resend_count":    "http_resend_count",
+		"http.client_ip":               "client_address",
+		"http.route":                   "http_route",
+		"http.target":                  "http_target",
+		"http.scheme":                  "http_scheme",
+		"http.url":                     "http_url",
+		"url.full":                     "url_full",
+		"url.scheme":                   "url_scheme",
+		"url.path":                     "url_path",
+		"url.query":                    "url_query",
+		"client.address":               "client_address",
+		"client.port":                  "client_port",
+		"user_agent.original":          "user_agent_original",
 
 		// MQ
-		"messaging.system":           "messaging_system",
-		"messaging.operation":        "messaging_operation",
-		"messaging.operation.name":   "messaging_operation",
-		"messaging.operation.type":   "messaging_operation_type",
-		"messaging.destination.name": otelMessagingDestKey,
-		"messaging.message.id":       "messaging_message_id",
+		"messaging.system":                     "messaging_system",
+		"messaging.operation":                  "messaging_operation",
+		"messaging.operation.type":             "messaging_operation",
+		"messaging.operation.name":             "messaging_operation_name",
+		"messaging.destination":                otelMessagingDestKey,
+		"messaging.destination.name":           otelMessagingDestKey,
+		"messaging.client_id":                  "messaging_client_id",
+		"messaging.client.id":                  "messaging_client_id",
+		"messaging.message.id":                 "messaging_message_id",
+		"messaging.message.payload_size_bytes": "messaging_message_payload_size_bytes",
+		"messaging.message.body.size":          "messaging_message_payload_size_bytes",
 
 		// RPC
-		"rpc.service":          "rpc_service",
-		"rpc.system":           "rpc_system",
-		"rpc.system.name":      "rpc_system",
-		"rpc.method":           "rpc_method",
-		"rpc.grpc.status_code": "rpc_grpc_status_code",
+		"rpc.service":              "rpc_service",
+		"rpc.system":               "rpc_system",
+		"rpc.system.name":          "rpc_system",
+		"rpc.method":               "rpc_method",
+		"rpc.grpc.status_code":     "rpc_grpc_status_code",
+		"rpc.response.status_code": "rpc_grpc_status_code",
 
 		// error
 		"exception":            "exception",

@@ -269,3 +269,61 @@
     text-align: left;
   }
 }
+
+.electionHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.electionDetailButton:global(.ant-btn) {
+  height: auto;
+  padding: 0;
+  font-size: 12px;
+  line-height: inherit;
+}
+
+.electionValue {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 24px;
+  overflow-wrap: anywhere;
+
+  > span {
+    width: 7px;
+    height: 7px;
+    flex-shrink: 0;
+    border-radius: 50%;
+    background: currentColor;
+  }
+}
+
+.electionNeutral { color: #5f6b7a; }
+.electionSuccess { color: #14824c; }
+.electionWarning { color: #b45309; }
+
+.electionNamespace {
+  overflow: hidden;
+  margin-top: 4px;
+  color: #6b7280;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.electionDetails {
+  width: min(360px, calc(100vw - 64px));
+  max-height: 320px;
+  overflow: auto;
+  font-size: 13px;
+
+  dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px; margin: 0 0 14px; }
+  dt, .electionRawLabel { color: #6b7280; }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  pre { margin: 6px 0 0; padding: 10px; border-radius: 4px; background: #f5f6f8; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+}

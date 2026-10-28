@@ -385,6 +385,9 @@ func generateL7Flow(out string) error {
 				{CName: "func_id", GoName: "func_id", GoType: "uint16"},
 				{CName: "original_size", GoName: "original_size", GoType: "int32"},
 				{CName: "capture_size", GoName: "capture_size", GoType: "int32"},
+				{CName: "nat_daddr", GoName: "nat_daddr", GoType: "[4]uint32"},
+				{CName: "nat_dport", GoName: "nat_dport", GoType: "uint16"},
+				{CName: "nat_state", GoName: "nat_state", GoType: "uint16"},
 			},
 		},
 		{
@@ -509,7 +512,7 @@ func generateNetflow(out string) error {
 			GoName: "ConnectionTCPStatsC",
 			Fields: []fieldSpec{
 				{CName: "state_transitions", GoName: "state_transitions", GoType: "uint16"},
-				{CName: "retransmits", GoName: "retransmits", GoType: "int32"},
+				{CName: "retransmits", GoName: "retransmits", GoType: "uint32"},
 				{CName: "rtt", GoName: "rtt", GoType: "uint32"},
 				{CName: "rtt_var", GoName: "rtt_var", GoType: "uint32"},
 				{CName: "connect_attempts", GoName: "connect_attempts", GoType: "uint32"},
@@ -534,6 +537,7 @@ func generateNetflow(out string) error {
 			{CName: "direction", GoName: "Direction", GoType: "uint32"},
 			{CName: "packets_in_base", GoName: "PacketsInBase", GoType: "uint32"},
 			{CName: "packets_out_base", GoName: "PacketsOutBase", GoType: "uint32"},
+			{CName: "retransmits_base", GoName: "RetransmitsBase", GoType: "uint32"},
 		}},
 		{CName: "flow_key", GoName: "flowKey", Fields: []fieldSpec{
 			{CName: "socket", GoName: "Socket", GoType: "uint64"},
@@ -571,6 +575,10 @@ func generateNetflow(out string) error {
 			{CName: "unsent_bytes", GoName: "UnsentBytes", GoType: "uint32"},
 			{CName: "unread_bytes", GoName: "UnreadBytes", GoType: "uint32"},
 			{CName: "send_window", GoName: "SendWindow", GoType: "uint32"},
+		}},
+		{CName: "socket_error_key", GoName: "socketErrorKey", Fields: []fieldSpec{
+			{CName: "at", GoName: "At", GoType: "uint64"},
+			{CName: "task", GoName: "Task", GoType: "uint64"},
 		}},
 		{CName: "connect_failure", GoName: "failedConnectC", Fields: []fieldSpec{
 			{CName: "start", GoName: "Start", GoType: "uint64"},

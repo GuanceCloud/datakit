@@ -18,6 +18,7 @@ describe('useAdditionalColumnOptions', () => {
     const { result } = renderHook(() => useAdditionalColumnOptions());
 
     expect(result.current.translatedColumns.host_name.title).toBe('translated:host_name');
+    expect(result.current.translatedColumns.datakit_version.isVisible).toBe(true);
 
     act(() => {
       result.current.handleColumnToggle('environment');
@@ -32,5 +33,31 @@ describe('useAdditionalColumnOptions', () => {
     renderHook(() => useAdditionalColumnOptions());
 
     expect(localStorage.getItem('datakit_columns')).toBeNull();
+  });
+
+  it('restores the legacy hidden version once, retaining other saved columns and later choices', () => {
+    localStorage.setItem('datakit_columns', JSON.stringify({
+      datakit_version: { key: 'datakit_version', title: 'datakit_version', isVisible: false },
+      ip: { key: 'ip', title: 'IP', isVisible: false },
+      environment: { key: 'environment', title: 'environment', isVisible: true },
+    }));
+    const first = renderHook(() => useAdditionalColumnOptions());
+    expect(first.result.current.translatedColumns.datakit_version.isVisible).toBe(true);
+    expect(first.result.current.translatedColumns.ip.isVisible).toBe(false);
+    expect(first.result.current.translatedColumns.environment.isVisible).toBe(true);
+    act(() => first.result.current.handleColumnToggle('datakit_version'));
+    first.unmount();
+    const second = renderHook(() => useAdditionalColumnOptions());
+    expect(second.result.current.translatedColumns.datakit_version.isVisible).toBe(false);
+    expect(second.result.current.translatedColumns.environment.isVisible).toBe(true);
+  });
+
+  it('does not mutate default visibility when a column is toggled', () => {
+    const first = renderHook(() => useAdditionalColumnOptions());
+    act(() => first.result.current.handleColumnToggle('datakit_version'));
+    first.unmount();
+    localStorage.clear();
+    const second = renderHook(() => useAdditionalColumnOptions());
+    expect(second.result.current.translatedColumns.datakit_version.isVisible).toBe(true);
   });
 });

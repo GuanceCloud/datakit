@@ -31,7 +31,7 @@ func (tracer *NetFlowTracer) reportNetworkHealth(state coreState, evidence Netwo
 		"namespace_counter_read_errors":          int64(evidence.CounterReadErrors),
 		"namespace_counter_read_budget_exceeded": int64(evidence.CounterReadBudgetExceeded),
 		"namespace_candidates":                   int64(evidence.NamespacesExpected), "namespace_samples": int64(evidence.NamespacesSampled), "namespace_counter_sample_at_ns": evidence.NamespaceCountersUpdatedAt.UnixNano()}
-	caps := map[string]bool{"listener_queue_snapshots": tracer.listenerQueueOffsets, "tcp_socket_errno": tracer.socketErrorOffset, "tcp_queue_snapshots": tracer.queueOffsets,
+	caps := map[string]bool{"tcp_retransmit_counter": tracer.retransmitOffset, "listener_queue_snapshots": tracer.listenerQueueOffsets, "tcp_socket_errno": tracer.socketErrorOffset, "tcp_queue_snapshots": tracer.queueOffsets,
 		"interface_counters": evidence.InterfaceNamespacesSampled > 0, "interface_full_scan": evidence.InterfaceNamespacesSampled == evidence.NamespacesExpected && evidence.InterfacesSampled == evidence.InterfacesExpected && evidence.NamespacesExpected > 0,
 		"udp_collection": enableUDP, "udp6_counters": evidence.UDP6CountersAvailable, "kprobe_profile": h.KprobeProfileAvailable,
 		"namespace_full_scan":        evidence.NamespacesExpected > 0 && evidence.NamespacesSampled == evidence.NamespacesExpected && evidence.CounterReadErrors == 0 && evidence.CounterReadBudgetExceeded == 0,

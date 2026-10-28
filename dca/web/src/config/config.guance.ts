@@ -6,7 +6,7 @@ const config = {
   theme: {
     token: {
       fontSize: 12,
-      colorPrimary: "#FF6600",
+      colorPrimary: "#2F61CC",
     },
     components: {
       Tabs: {

@@ -182,15 +182,14 @@ func l7ContentLength(headers map[string]string) *int64 {
 }
 
 func recordL7LogHeaderValue(headers map[string]string, key, value string) map[string]string {
-	value = normalizeL7LogHeaderValue(value)
-	if value == "" {
-		return headers
-	}
-
 	if _, exists := headers[key]; exists {
 		return headers
 	}
 	if len(headers) >= maxL7RecordedHeaders {
+		return headers
+	}
+	value = normalizeL7LogHeaderValue(value)
+	if value == "" {
 		return headers
 	}
 	if headers == nil {
@@ -267,6 +266,7 @@ func validL7LogHeaderName(key string) bool {
 }
 
 func normalizeL7LogHeaderValue(value string) string {
+	originalLen := len(value)
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return ""
@@ -283,6 +283,10 @@ func normalizeL7LogHeaderValue(value string) string {
 	if len(value) > maxL7HeaderValueLen {
 		value = value[:maxL7HeaderValueLen]
 		value = strings.ToValidUTF8(value, "")
+		return strings.Clone(value)
+	}
+	if len(value) < originalLen {
+		return strings.Clone(value)
 	}
 	return value
 }

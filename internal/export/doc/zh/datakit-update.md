@@ -4,6 +4,8 @@
 
 DataKit 支持手动更新和自动更新两种方式。
 
+eMudhra 证书事件的修复版本及 v1 处理方式，参见[安全说明](datakit-security.md#emudhra)。
+
 ## 前置条件 {#req}
 
 - 远程更新要求 DataKit 版本 >= 1.5.9

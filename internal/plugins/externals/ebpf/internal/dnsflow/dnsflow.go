@@ -48,7 +48,7 @@ func SetK8sNetInfo(n *cli.K8sInfo) {
 
 func NewDNSFlowTracer() *DNSFlowTracer {
 	return &DNSFlowTracer{
-		pInfoCh:           make(chan *DNSPacketInfo, 1024),
+		pInfoCh:           make(chan *DNSPacketInfo, dnsPacketQueueSlots),
 		pendingQueryLimit: dnsPendingQueryLimit(),
 	}
 }
@@ -92,22 +92,13 @@ type tpacketStatsSnapshot struct {
 	freezes uint64
 }
 
+// gopacket keeps accumulated PACKET_STATISTICS in uint32 counters.
+func packetStatsDelta(current, previous uint64) uint64 {
+	return uint64(uint32(current) - uint32(previous))
+}
+
 func (s *tpacketStatsSnapshot) observe(component string, packets, drops, freezes uint64) {
-	var (
-		deltaPackets uint64
-		deltaDrops   uint64
-		deltaFreezes uint64
-	)
-	if packets >= s.packets {
-		deltaPackets = packets - s.packets
-	}
-	if drops >= s.drops {
-		deltaDrops = drops - s.drops
-	}
-	if freezes >= s.freezes {
-		deltaFreezes = freezes - s.freezes
-	}
-	exporter.AddTPacketStats(component, deltaPackets, deltaDrops, deltaFreezes)
+	exporter.AddTPacketStats(component, packetStatsDelta(packets, s.packets), packetStatsDelta(drops, s.drops), packetStatsDelta(freezes, s.freezes))
 	s.packets = packets
 	s.drops = drops
 	s.freezes = freezes
@@ -131,6 +122,8 @@ func (tracer *DNSFlowTracer) updateDNSStats(packetInfo *DNSPacketInfo, dnsRecord
 			return nil
 		}
 		packetInfo.Key = matched
+		// Answer filtering and CNAME attribution need the same query anchor.
+		packetInfo.QueryDomain, packetInfo.QueryType = matched.Question, matched.QuestionType
 	}
 	if !packetInfo.QR {
 		if _, exists := tracer.statsMap.Get(packetInfo.Key); exists {
@@ -164,7 +157,7 @@ func (tracer *DNSFlowTracer) updateDNSStats(packetInfo *DNSPacketInfo, dnsRecord
 			return nil
 		}
 		tracer.statsMap.Set(packetInfo.Key, DNSStats{TS: packetInfo.TS, RCODE: -1,
-			QueryDomain: packetInfo.QueryDomain, QueryType: packetInfo.QueryType})
+			QueryDomain: packetInfo.QueryDomain, QueryType: packetInfo.QueryType, unverifiedTCP: packetInfo.unverifiedTCP})
 		return nil
 	}
 	stats, exists := tracer.statsMap.Get(packetInfo.Key)
@@ -215,6 +208,17 @@ func (tracer *DNSFlowTracer) checkTimeoutDNSQuery() map[DNSQAKey]DNSStats {
 	now := time.Now()
 	tracer.statsMap.Range(func(k DNSQAKey, v DNSStats) {
 		if !v.Responded && now.Sub(v.TS) > DNSTIMEOUT {
+			if v.unverifiedTCP {
+				// A midstream start cannot distinguish new I/O from retransmitted
+				// bytes of a retired generation. Do not turn that uncertainty into
+				// a network timeout after the bounded identity cache expires.
+				tracer.statsMap.Delete(k)
+				exporter.IncBPFEventDrop("dnsflow", "query", "unverified_tcp_timeout")
+				if tracer.diagnostics != nil {
+					tracer.diagnostics.Count("dns_query_unknown", 1)
+				}
+				return
+			}
 			v.Responded, v.Timeout = true, true
 			qaStats[k] = v
 		}
@@ -262,21 +266,68 @@ func (tracer *DNSFlowTracer) readPacket(ctx context.Context, tp *afpacket.TPacke
 	if tracer == nil || tp == nil {
 		return
 	}
+	tracer.readPackets(ctx, tp, func() (dnsCaptureSocket, error) { return NewTPacketDNS() })
+}
+
+// Rebuild the failed socket while keeping matching and export workers alive.
+func (tracer *DNSFlowTracer) readPackets(ctx context.Context, tp dnsCaptureSocket, open func() (dnsCaptureSocket, error)) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if tracer.pInfoCh == nil {
-		tracer.pInfoCh = make(chan *DNSPacketInfo, 1024)
+		tracer.pInfoCh = make(chan *DNSPacketInfo, dnsPacketQueueSlots)
 	}
+	defer tracer.captureHealth(false)
+	for {
+		err := tracer.readPacketSocket(ctx, tp)
+		if ctx.Err() != nil {
+			return
+		}
+		tracer.captureHealth(false)
+		l.Warnf("restart DNS packet socket after read error: %v", err)
+		var lastOpenError time.Time
+		for {
+			retry := time.NewTimer(time.Second)
+			select {
+			case <-ctx.Done():
+				retry.Stop()
+				return
+			case <-retry.C:
+			}
+			tp, err = open()
+			if err == nil {
+				break
+			}
+			if time.Since(lastOpenError) >= time.Minute {
+				l.Warnf("reopen DNS packet socket: %v", err)
+				lastOpenError = time.Now()
+			}
+		}
+		tracer.captureHealth(true)
+	}
+}
 
+func (tracer *DNSFlowTracer) captureHealth(available bool) {
+	if tracer.diagnostics != nil {
+		tracer.diagnostics.Health(nil, map[string]bool{"dns_capture": available})
+	}
+}
+
+func (tracer *DNSFlowTracer) readPacketSocket(ctx context.Context, tp dnsCaptureSocket) error {
+	// PACKET_STATISTICS belongs to this socket, not the previous session.
+	tracer.lastTPacketStats = tpacketStatsSnapshot{}
 	reader := tracer.newPacketReader()
 	defer tp.Close()
 	defer tracer.finalDNSPacketStats(tp)
-	defer func() { tracer.drainDNSPackets(tp, reader) }()
+	defer func() {
+		if ctx.Err() != nil {
+			tracer.drainDNSPackets(tp, reader)
+		}
+	}()
 	lastStats := time.Now()
 	for {
 		if ctx.Err() != nil {
-			return
+			return ctx.Err()
 		}
 		d, ci, err := tp.ZeroCopyReadPacketData()
 		ts := ci.Timestamp
@@ -284,7 +335,7 @@ func (tracer *DNSFlowTracer) readPacket(ctx context.Context, tp *afpacket.TPacke
 			lastStats = time.Now()
 			if _, s3, statErr := tp.SocketStats(); statErr == nil {
 				drops := uint64(s3.Drops())
-				if drops > tracer.lastTPacketStats.drops {
+				if packetStatsDelta(drops, tracer.lastTPacketStats.drops) > 0 {
 					tracer.lossEpoch.Add(1)
 					reader = tracer.newPacketReader()
 				}
@@ -296,16 +347,15 @@ func (tracer *DNSFlowTracer) readPacket(ctx context.Context, tp *afpacket.TPacke
 		if err != nil {
 			select {
 			case <-ctx.Done():
-				return
+				return ctx.Err()
 			default:
 			}
 			if errors.Is(err, afpacket.ErrTimeout) {
 				continue
 			}
 			tracer.lossEpoch.Add(1)
-			reader = tracer.newPacketReader()
 			exporter.IncBPFEventDrop("dnsflow", "packet", "read_error")
-			continue
+			return err
 		}
 
 		epoch := tracer.lossEpoch.Load()
@@ -325,7 +375,7 @@ func (tracer *DNSFlowTracer) readPacket(ctx context.Context, tp *afpacket.TPacke
 }
 
 func (tracer *DNSFlowTracer) Run(ctx context.Context, tp *afpacket.TPacket,
-	gTag map[string]string, dnsRecord *DNSAnswerRecord,
+	gTag map[string]string, dnsRecord *DNSAnswerRecord, interval time.Duration,
 ) {
 	if tracer == nil || tp == nil {
 		return
@@ -334,73 +384,98 @@ func (tracer *DNSFlowTracer) Run(ctx context.Context, tp *afpacket.TPacket,
 		ctx = context.Background()
 	}
 	if tracer.pInfoCh == nil {
-		tracer.pInfoCh = make(chan *DNSPacketInfo, 1024)
+		tracer.pInfoCh = make(chan *DNSPacketInfo, dnsPacketQueueSlots)
 	}
 
-	if tracer.diagnostics != nil {
-		tracer.diagnostics.Health(nil, map[string]bool{"dns_capture": true})
+	tracer.captureHealth(true)
+	readerDone := make(chan struct{})
+	go func() { defer close(readerDone); tracer.readPacket(ctx, tp) }()
+	tracer.runPackets(ctx, readerDone, dnsRecord, interval, func(snapshot FlowAgg) {
+		flushStart := time.Now()
+		pts := snapshot.ToPoint(gTag, k8sNetInfo)
+		n := len(pts)
+		if err := exporter.FeedPoint(inputName, point.Network, pts); err != nil {
+			exporter.ObserveAggFlush("dnsflow", n, time.Since(flushStart), "error")
+			l.Error(err)
+		} else {
+			exporter.ObserveAggFlush("dnsflow", n, time.Since(flushStart), "queued")
+		}
+	})
+}
+
+// The packet consumer owns query matching and the active aggregate. A single
+// export worker owns each detached window, so tag resolution, encoding and output
+// backpressure cannot pause capture consumption. A busy exporter leaves the
+// current window accumulating under the existing aggregate limit.
+func (tracer *DNSFlowTracer) runPackets(ctx context.Context, readerDone <-chan struct{},
+	dnsRecord *DNSAnswerRecord, interval time.Duration, export func(FlowAgg),
+) {
+	if interval <= 0 {
+		interval = time.Minute
 	}
+	flushTicker := time.NewTicker(interval)
+	defer flushTicker.Stop()
 	agg := FlowAgg{}
+	if k8sNetInfo != nil {
+		agg.pods = k8sNetInfo
+	}
 	tracer.timeoutSink = func(key DNSQAKey, stats DNSStats) {
 		if err := agg.Append(key, stats); err != nil {
 			l.Debug(err)
 		}
 	}
 	defer func() { tracer.timeoutSink = nil }()
-	readerDone := make(chan struct{})
-	go func() { defer close(readerDone); tracer.readPacket(ctx, tp) }()
-	flush := func() {
-		pts := agg.ToPoint(gTag, k8sNetInfo)
-		agg.Clean()
-		if err := exporter.FeedPoint(inputName, point.Network, pts); err != nil {
-			l.Error(err)
+	snapshots := make(chan FlowAgg)
+	exportDone := make(chan struct{})
+	go func() {
+		defer close(exportDone)
+		for snapshot := range snapshots {
+			export(snapshot)
 		}
-	}
-	func() {
-		flushTicker := time.NewTicker(time.Second * 30)
-		timeoutTicker := time.NewTicker(DNSTIMEOUT)
-		defer flushTicker.Stop()
-		defer timeoutTicker.Stop()
-		for {
-			select {
-			case <-timeoutTicker.C:
-				tracer.appendTimeoutDNSStats(&agg)
-				exporter.ObserveAggEntries("dnsflow", agg.Len())
-			case <-flushTicker.C:
-				exporter.ObserveCacheEntries("dnsflow", "pending_queries", tracer.statsMap.Len())
-				exporter.ObserveCacheEntries("dnsflow", "packet_queue", len(tracer.pInfoCh))
-				exporter.ObserveCacheBytes("dnsflow", "packet_queue", tracer.packetQueueBytes.Load())
-				tracer.appendTimeoutDNSStats(&agg)
-
-				exporter.ObserveAggEntries("dnsflow", agg.Len())
-				flushStart := time.Now()
-				pts := agg.ToPoint(gTag, k8sNetInfo)
-				agg.Clean()
-				exporter.ObserveAggEntries("dnsflow", 0)
-				if err := exporter.FeedPoint(inputName, point.Network, pts); err != nil {
-					exporter.ObserveAggFlush("dnsflow", len(pts), time.Since(flushStart), "error")
-					l.Error(err)
-				} else {
-					exporter.ObserveAggFlush("dnsflow", len(pts), time.Since(flushStart), "queued")
+	}()
+	defer func() {
+		if agg.Len() > 0 {
+			snapshots <- agg
+		}
+		close(snapshots)
+		<-exportDone
+	}()
+	timeoutTicker := time.NewTicker(DNSTIMEOUT)
+	defer timeoutTicker.Stop()
+	for {
+		select {
+		case <-timeoutTicker.C:
+			tracer.appendTimeoutDNSStats(&agg)
+			exporter.ObserveAggEntries("dnsflow", agg.Len())
+		case <-flushTicker.C:
+			exporter.ObserveCacheEntries("dnsflow", "service_clients", len(agg.services))
+			exporter.ObserveCacheEntries("dnsflow", "pending_queries", tracer.statsMap.Len())
+			exporter.ObserveCacheEntries("dnsflow", "packet_queue", len(tracer.pInfoCh))
+			exporter.ObserveCacheBytes("dnsflow", "packet_queue", tracer.packetQueueBytes.Load())
+			tracer.appendTimeoutDNSStats(&agg)
+			if agg.Len() > 0 {
+				select {
+				case snapshots <- agg:
+					agg = FlowAgg{limit: agg.limit, pods: agg.pods}
+				default:
 				}
-
-			case pinfo := <-tracer.pInfoCh:
-				tracer.consumeDNSPacket(pinfo, &agg, dnsRecord)
-			case <-ctx.Done():
-				<-readerDone
-				for {
-					select {
-					case pinfo := <-tracer.pInfoCh:
-						tracer.consumeDNSPacket(pinfo, &agg, dnsRecord)
-					default:
-						exporter.AddBPFEventDrop("dnsflow", "query", "shutdown_incomplete", uint64(tracer.statsMap.Len()))
-						tracer.statsMap.Reset()
-						exporter.ObserveCacheBytes("dnsflow", "packet_queue", tracer.packetQueueBytes.Load())
-						flush()
-						return
-					}
+			}
+			exporter.ObserveAggEntries("dnsflow", agg.Len())
+		case pinfo := <-tracer.pInfoCh:
+			tracer.consumeDNSPacket(pinfo, &agg, dnsRecord)
+		case <-ctx.Done():
+			<-readerDone
+			for {
+				select {
+				case pinfo := <-tracer.pInfoCh:
+					tracer.consumeDNSPacket(pinfo, &agg, dnsRecord)
+				default:
+					exporter.AddBPFEventDrop("dnsflow", "query", "shutdown_incomplete", uint64(tracer.statsMap.Len()))
+					tracer.statsMap.Reset()
+					exporter.ObserveCacheBytes("dnsflow", "packet_queue", tracer.packetQueueBytes.Load())
+					return
 				}
 			}
 		}
-	}()
+	}
 }

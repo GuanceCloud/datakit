@@ -1,26 +1,26 @@
 import { Divider, Dropdown, message, Modal, Space, Tooltip } from 'antd'
 import { Outlet, useNavigate } from 'react-router-dom';
-import { CaretDownOutlined, ExclamationCircleOutlined, LogoutOutlined, TranslationOutlined, UserOutlined } from '@ant-design/icons';
+import { ApartmentOutlined, CaretDownOutlined, ExclamationCircleOutlined, LogoutOutlined, TranslationOutlined, UserOutlined } from '@ant-design/icons';
 import { connect, ConnectedProps } from 'react-redux';
-import { createContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useEffect, useMemo, useState } from 'react';
 import { Typography } from 'antd';
 
 import styles from './Dashboard.module.scss'
 import { clearStore, RootState } from 'src/store';
 import { alertError } from 'src/helper/helper';
 import { useChangeWorkspaceMutation, useLazyGetCurrentAccountQuery, useLazyGetCurrentWorkspaceQuery, useLazyGetWorkspaceListQuery, useLazyLogoutQuery } from 'src/store/consoleApi';
-import { ILatestDatakitVersions, IWorkspace } from 'src/store/type';
+import { IDatakit, ILatestDatakitVersions, IWorkspace } from 'src/store/type';
 import { useLazyGetDatakitVersionQuery } from 'src/store/consoleApi';
 import { set, User } from 'src/store/user/user';
 import linuxIcon from "src/assets/linux.png"
 import windowsIcon from "src/assets/windows.png"
 import macIcon from "src/assets/mac.png"
+import guanceIcon from "src/assets/icon.png"
+import truewatchIcon from "src/assets/icon-truewatch.png"
 import { useTranslation } from 'react-i18next';
 import config from "src/config"
 import { toggleLanguage } from 'src/i18n';
-
-const isTrueWatch = config.brandName === "truewatch"
-const iconClass = isTrueWatch ? "icon-truewatch" : "icon"
+import { SESSION_RESTORED } from 'src/api/session';
 
 const { Text } = Typography
 const osIcons = {
@@ -32,6 +32,8 @@ const osIcons = {
 type DashboardContextType = {
   currentWorkspace: IWorkspace | undefined
   latestDatakitVersions: ILatestDatakitVersions
+  setManagedDatakit?: (datakit: IDatakit) => void
+  setHostDirty?: (dirty: boolean) => void
 }
 const defaultDashboardContext: DashboardContextType = {
   currentWorkspace: undefined,
@@ -44,8 +46,11 @@ export function getOSIcon(os: string): string {
 }
 
 function Dashboard({ user, setUserInfo }: Props) {
+  const isTrueWatch = config.brandName === "truewatch"
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const [, setManagedDatakit] = useState<IDatakit>()
+  const [hostDirty, setHostDirty] = useState(false)
   const [visible, setVisible] = useState<Boolean>(false)
   const [latestDatakitVersions, setLatestDatakitVersions] = useState<ILatestDatakitVersions>({})
   const [workspaces, setWorkspaces] = useState<IWorkspace[]>([])
@@ -129,11 +134,18 @@ function Dashboard({ user, setUserInfo }: Props) {
           return
         }
 
+            if (hostDirty) {
+              Modal.info({ title: t('confirm'), content: t('host_explorer.finish_edit_before_workspace') })
+              return
+            }
 	        try {
 	          await changeWorkspace(key).unwrap()
 	          setVisible(false)
 	          setWorkspaceKeyword("")
 	          setSelectedWorkspace(workspace)
+              setManagedDatakit(undefined)
+              setHostDirty(false)
+              navigate("/dashboard")
 	          getWorkSpaceList(undefined, false)
 	          getCurrentWorkspace(undefined, false)
 	        } catch (error) {
@@ -141,7 +153,7 @@ function Dashboard({ user, setUserInfo }: Props) {
 	        }
       }
     }
-	  }, [changeWorkspace, getCurrentWorkspace, getWorkSpaceList, t, workspaceKeyword, workspaces])
+	  }, [changeWorkspace, getCurrentWorkspace, getWorkSpaceList, hostDirty, navigate, t, workspaceKeyword, workspaces])
 
   const logout = async () => {
     const isOk = await new Promise((resolve) => {
@@ -192,35 +204,26 @@ function Dashboard({ user, setUserInfo }: Props) {
     ]
   }
 
-  const init = async () => {
+  const init = useCallback(() => {
     getWorkSpaceList()
     getDatakitVersion("")
     getCurrentWorkspace()
 
-    if (!user?.name) {
-      getCurrentAccount().unwrap().then((userData) => {
-        if (userData?.code === 200) {
-          const { content: user } = userData
-          user && setUserInfo({
-            name: user.name,
-            email: user.email
-          })
-        }
-      })
-    }
-  }
+    getCurrentAccount().unwrap().then((userData) => {
+      if (userData?.code === 200) {
+        const { content: user } = userData
+        user && setUserInfo({
+          name: user.name,
+          email: user.email
+        })
+      }
+    }).catch(alertError)
+  }, [getWorkSpaceList, getDatakitVersion, getCurrentWorkspace, getCurrentAccount, setUserInfo])
 
   const getWorkSpaceName = (currentWorkspace: IWorkspace | undefined): string => {
     return currentWorkspace ? (currentWorkspace.name || currentWorkspace.wsName) : t("workspace_list")
   }
 
-  useEffect(() => {
-    if (currentWorkspace) {
-      navigate("/dashboard")
-    }
-
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentWorkspace])
 
 	  useEffect(() => {
 	    setSelectedWorkspace(currentWorkspace)
@@ -228,15 +231,17 @@ function Dashboard({ user, setUserInfo }: Props) {
 
   useEffect(() => {
     init()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+    window.addEventListener(SESSION_RESTORED, init)
+    return () => window.removeEventListener(SESSION_RESTORED, init)
+  }, [init])
 
   return (
-    <div className={styles.container}>
+    <div className={`${styles.container} ${isTrueWatch ? styles.truewatch : ''}`}>
       <div className={styles.header}>
-        <div
-          className={styles[iconClass]}
-        ></div>
+        <div className={styles.brand} aria-label="DataKit Control App">
+          <img className={styles.brandLogo} src={isTrueWatch ? truewatchIcon : guanceIcon} alt={isTrueWatch ? 'TrueWatch' : 'Guance'} />
+        </div>
+        <ApartmentOutlined className={styles.workspaceIcon} />
         <div className={styles.list}>
           <Dropdown
             menu={workspaceMenu}
@@ -282,6 +287,7 @@ function Dashboard({ user, setUserInfo }: Props) {
             </div>
           </Dropdown>
         </div>
+        <div className={styles.hostContext} />
         <div className={styles.right}>
           {
             !isTrueWatch && (
@@ -310,7 +316,7 @@ function Dashboard({ user, setUserInfo }: Props) {
           </div>
           <Dropdown menu={logoutMenu} overlayStyle={{}}>
             <Space>
-              <UserOutlined />
+              {isTrueWatch ? <UserOutlined /> : <span className={styles.userAvatar}>{user.name?.slice(0, 1).toUpperCase() || 'U'}</span>}
               <span>{user.name}</span>
               <CaretDownOutlined size={12} />
             </Space>
@@ -322,6 +328,8 @@ function Dashboard({ user, setUserInfo }: Props) {
           <DashboardContext.Provider value={{
             currentWorkspace: selectedWorkspace,
             latestDatakitVersions,
+            setManagedDatakit,
+            setHostDirty,
           }}>
             <Outlet />
           </DashboardContext.Provider>

@@ -104,3 +104,68 @@ func BenchmarkConnMapSteadyStateChurn(b *testing.B) {
 		cm.insert(keys[slot], val)
 	}
 }
+
+func TestDirtyRingWrapGrowthAndTupleReuse(t *testing.T) {
+	cm := newConnMap()
+	first := PMeta{SrcPort: 1}
+	cm.insert(first, &PValue{})
+	cm.markDirty(first)
+	cm.delete(first)
+	cm.insert(first, &PValue{})
+	cm.markDirty(first)
+	if cm.dirtyCount != 1 {
+		t.Fatal("tuple reuse duplicated pending dirty entries")
+	}
+	for i := 1; i < 16; i++ {
+		cm.markDirty(PMeta{SrcPort: uint16(i + 1)})
+	}
+	for i := 0; i < 8; i++ {
+		k, ok := cm.popDirty()
+		if !ok || k.SrcPort != uint16(i+1) {
+			t.Fatal("dirty FIFO order changed")
+		}
+	}
+	// Wrap the queue, then grow while its live prefix crosses the backing end.
+	for i := 16; i < 40; i++ {
+		cm.markDirty(PMeta{SrcPort: uint16(i + 1)})
+	}
+	for i := 8; i < 40; i++ {
+		k, ok := cm.popDirty()
+		if !ok || k.SrcPort != uint16(i+1) {
+			t.Fatalf("wrapped/grown queue: got %d want %d", k.SrcPort, i+1)
+		}
+	}
+	if cm.dirtyCount != 0 || len(cm.dirtySet) != 0 {
+		t.Fatal("consumed key references retained")
+	}
+	for _, k := range cm.dirty {
+		if k != (PMeta{}) {
+			t.Fatal("consumed backing retains addresses")
+		}
+	}
+}
+
+func TestDirtyRingShrinksWhileNewPacketsRemainPending(t *testing.T) {
+	cm := newConnMap()
+	for i := 0; i < 4096; i++ {
+		cm.markDirty(PMeta{SrcPort: uint16(i)})
+	}
+	for i := 0; i < 4090; i++ {
+		cm.popDirty()
+	}
+	cm.markDirty(PMeta{SrcPort: 5000})
+	cm.trimDirty()
+	if len(cm.dirty) > 1024 || cm.dirtyCount != 7 || len(cm.dirtySet) != 7 {
+		t.Fatal("busy tail retained the old high-water backing or lost keys")
+	}
+	for i := 4090; i < 4096; i++ {
+		k, _ := cm.popDirty()
+		if k.SrcPort != uint16(i) {
+			t.Fatal("shrinking changed the next pass order")
+		}
+	}
+	k, _ := cm.popDirty()
+	if k.SrcPort != 5000 {
+		t.Fatal("new packet marker lost during shrink")
+	}
+}

@@ -73,6 +73,8 @@ type Input struct {
 	Cmd      string            `toml:"cmd"`
 	Args     []string          `toml:"args"`
 	Tags     map[string]string `toml:"tags"`
+	// Internal opt-in for collectors which must detach probes and drain output.
+	ShutdownGrace time.Duration `toml:"-" json:"-"`
 
 	cmd      *exec.Cmd      `toml:"-"`
 	duration time.Duration  `toml:"-"`
@@ -271,6 +273,15 @@ func (ipt *Input) Run() {
 	defer ipt.stopDaemon()
 
 	for {
+		// Apply pending election changes before starting any child, including
+		// the initial Pause sent before Run and queued Resume/Pause pairs.
+		select {
+		case paused := <-ipt.pauseCh:
+			ipt.setPaused(paused)
+			continue
+		default:
+		}
+
 		if ipt.pause {
 			log.Debugf("%s not leader, skipped", ipt.Name)
 		} else {
@@ -296,11 +307,8 @@ func (ipt *Input) Run() {
 			log.Infof("external input %s stopped", ipt.Name)
 			return
 
-		case ipt.pause = <-ipt.pauseCh:
-			if ipt.pause {
-				log.Infof("%s paused", ipt.Name)
-				ipt.stopDaemon()
-			}
+		case paused := <-ipt.pauseCh:
+			ipt.setPaused(paused)
 
 		case <-ipt.procExitReply:
 			ipt.procExitReply = nil
@@ -405,21 +413,45 @@ func (ipt *Input) daemonRun() {
 		select {
 		case err = <-waited:
 		case <-stop.Wait():
-			if killErr := cmd.Process.Kill(); killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
-				log.Warnf("kill external process %s: %v", ipt.Name, killErr)
-			}
-			err = <-waited
+			err = ipt.stopProcess(cmd.Process, waited)
 		case <-datakit.Exit.Wait():
-			if killErr := cmd.Process.Kill(); killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
-				log.Warnf("kill external process %s: %v", ipt.Name, killErr)
-			}
-			err = <-waited
+			err = ipt.stopProcess(cmd.Process, waited)
 		}
 		if err != nil {
 			log.Warnf("external process %s exited: %v", ipt.Name, err)
 		}
 		return nil
 	})
+}
+
+func (ipt *Input) stopProcess(process *os.Process, waited <-chan error) error {
+	if ipt.ShutdownGrace > 0 {
+		if err := process.Signal(os.Interrupt); err == nil {
+			timer := time.NewTimer(ipt.ShutdownGrace)
+			defer timer.Stop()
+			select {
+			case err := <-waited:
+				return err
+			case <-timer.C:
+			}
+		} else if errors.Is(err, os.ErrProcessDone) {
+			return <-waited
+		} else {
+			log.Warnf("signal external process %s: %v", ipt.Name, err)
+		}
+	}
+	if err := process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		log.Warnf("kill external process %s: %v", ipt.Name, err)
+	}
+	return <-waited
+}
+
+func (ipt *Input) setPaused(paused bool) {
+	ipt.pause = paused
+	if paused {
+		log.Infof("%s paused", ipt.Name)
+		ipt.stopDaemon()
+	}
 }
 
 func (ipt *Input) Pause() error {

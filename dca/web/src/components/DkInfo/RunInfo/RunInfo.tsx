@@ -2,11 +2,13 @@ import { Space, Table } from 'antd'
 import { ColumnsType } from 'antd/lib/table'
 import humanformat from 'human-format'
 import moment from 'moment'
+import 'moment/locale/zh-cn'
 import { ReactNode, useContext, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { DkInfoContext } from '../DkInfo'
 import styles from './RunInfo.module.scss'
+import ElectionStatus from './ElectionStatus'
 import { IDatakitStat } from 'src/store/type'
 import { showDuration } from 'src/helper/helper'
 
@@ -171,12 +173,12 @@ function showTimeString(time: string): string {
   return prev + "." + post.slice(0, 2) + post.slice(-1)
 }
 
-function showRelativeTime(time: string): string {
+function showRelativeTime(time: string, locale: string): string {
   if (!time) {
     return "-"
   }
 
-  const m = moment(time)
+  const m = moment(time).locale(locale)
   if (!m.isValid() || m.year() < 2000 || m.isAfter(moment().add(5, "minutes"))) {
     return "-"
   }
@@ -185,7 +187,7 @@ function showRelativeTime(time: string): string {
 }
 
 function displayValue(value: ReactNode): ReactNode {
-  if (value === undefined || value === null || value === "" || value === "NaN") {
+  if (value === undefined || value === null || (typeof value === 'string' && (!value.trim() || /^[+-]?(?:NaN|Infinity)$/i.test(value.trim())))) {
     return "-"
   }
 
@@ -201,7 +203,8 @@ function displayValue(value: ReactNode): ReactNode {
 }
 
 export default function RunInfo() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const timeLocale = (i18n?.resolvedLanguage || i18n?.language || 'en').toLowerCase().startsWith('zh') ? 'zh-cn' : 'en'
   const dkInfoContext = useContext(DkInfoContext)
 
   const { datakitStat, datakit } = dkInfoContext
@@ -295,9 +298,9 @@ export default function RunInfo() {
         avgSize: info.avg_size,
         category: info.category,
         pts_total: info.pts_total,
-        first: showRelativeTime(info.first),
+        first: showRelativeTime(info.first, timeLocale),
         frequency: info.frequency || '-',
-        last: showRelativeTime(info.last),
+        last: showRelativeTime(info.last, timeLocale),
         lastError: info.last_error,
         lastErrorTime: info.last_error_ts,
         maxCollectCost: info.max_collect_cost,
@@ -373,7 +376,7 @@ export default function RunInfo() {
   useEffect(() => {
     datakitStat && initDatakitInfo()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [datakitStat])
+  }, [datakitStat, timeLocale])
 
   const renderInfoItem = (label: string, value: ReactNode) => (
     <div className={styles.infoItem}>
@@ -425,10 +428,7 @@ export default function RunInfo() {
                 <div className={styles.metricLabel}>Inputs</div>
                 <div className={styles.metricValue}>{dkStat.enabledInputs.length} / {dkStat.inputsStatus.length}</div>
               </div>
-              <div className={styles.metricItem}>
-                <div className={styles.metricLabel}>Election</div>
-                <div className={styles.metricValue}>{displayValue(dkStat.elected)}</div>
-              </div>
+              <ElectionStatus value={dkStat.elected} />
             </div>
           </section>
 
@@ -499,7 +499,7 @@ export default function RunInfo() {
           </div>
         </div>
         :
-        <div>no data</div>
+        <div>{t('no_data')}</div>
       }
     </div>
   )

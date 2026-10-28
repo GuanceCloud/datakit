@@ -5,25 +5,21 @@ package l4log
 
 import (
 	"bufio"
-	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
-	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/procwatch"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/netrole"
 
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
@@ -39,119 +35,34 @@ const (
 	NSUNKNOWN string = "unknown"
 )
 
-const (
-	containerPortListenInitialDelayBase   = 2 * time.Second
-	containerPortListenInitialDelayJitter = 8 * time.Second
-)
-
+// Both network collectors use the same namespace snapshots. Tests may construct
+// an isolated index without starting a watcher or touching the host.
 type portListen struct {
-	portListen map[string]*nsPortListenIndex
-
-	sync.RWMutex
+	local  netrole.Listeners
+	shared *netrole.Listeners
 }
 
-type nsPortListenIndex struct {
-	fingerprint    string
-	updatedAt      time.Time
-	entries        []*tcpPortInf
-	anyPort        map[int]struct{}
-	anyPortV6Only  map[int]struct{}
-	exactPortToIPs map[int]map[string]struct{}
+func (pr *portListen) listeners() *netrole.Listeners {
+	if pr.shared != nil {
+		return pr.shared
+	}
+	return &pr.local
 }
-
-func buildPortListenIndex(entries []*tcpPortInf) *nsPortListenIndex {
-	fp := fingerprintTCPPortEntries(entries)
-	idx := &nsPortListenIndex{
-		fingerprint:    fp,
-		updatedAt:      time.Now(),
-		entries:        entries,
-		anyPort:        map[int]struct{}{},
-		anyPortV6Only:  map[int]struct{}{},
-		exactPortToIPs: map[int]map[string]struct{}{},
-	}
-
-	for _, entry := range entries {
-		if entry == nil || entry.Port <= 0 {
-			continue
-		}
-		switch entry.IP {
-		case "0.0.0.0":
-			idx.anyPort[entry.Port] = struct{}{}
-		case "::":
-			if entry.V6 {
-				idx.anyPortV6Only[entry.Port] = struct{}{}
-			} else {
-				idx.anyPort[entry.Port] = struct{}{}
-			}
-		default:
-			portIPs := idx.exactPortToIPs[entry.Port]
-			if portIPs == nil {
-				portIPs = map[string]struct{}{}
-				idx.exactPortToIPs[entry.Port] = portIPs
-			}
-			portIPs[entry.IP] = struct{}{}
-		}
-	}
-
-	return idx
-}
-
-func fingerprintTCPPortEntries(entries []*tcpPortInf) string {
-	if len(entries) == 0 {
-		return ""
-	}
-
-	parts := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if entry == nil {
-			continue
-		}
-		parts = append(parts, fmt.Sprintf("%s|%d|%t|%s", entry.IP, entry.Port, entry.V6, entry.St))
-	}
-	sort.Strings(parts)
-	return strings.Join(parts, ",")
-}
-
-func (pr *portListen) Update(nsStr string, p []*tcpPortInf) bool {
-	pr.Lock()
-	defer pr.Unlock()
-	if pr.portListen == nil {
-		pr.portListen = make(map[string]*nsPortListenIndex)
-	}
-	fp := fingerprintTCPPortEntries(p)
-	if existing, ok := pr.portListen[nsStr]; ok && existing != nil && existing.fingerprint == fp {
-		existing.updatedAt = time.Now()
+func (pr *portListen) Update(ns string, rows []*tcpPortInf) bool {
+	id, err := strconv.ParseUint(ns, 10, 32)
+	if err != nil {
 		return false
 	}
-	pr.portListen[nsStr] = buildPortListenIndex(p)
-	return true
+	return pr.listeners().Update(uint32(id), rows, time.Now())
 }
-
-func (pr *portListen) Query(ns string, k *PMeta, v6 bool, macEQ bool) conndirection {
-	pr.RLock()
-	defer pr.RUnlock()
-
-	if !macEQ {
+func (pr *portListen) Query(ns string, k *PMeta, v6 bool, local bool) conndirection {
+	if !local || pr == nil {
 		return directionUnknown
 	}
-	idx, ok := pr.portListen[ns]
-	if !ok || idx == nil || time.Since(idx.updatedAt) > 30*time.Second {
-		return directionUnknown
-	}
-
-	port := int(k.SrcPort)
-	if _, ok := idx.anyPort[port]; ok {
+	id, err := strconv.ParseUint(ns, 10, 32)
+	addr, addrErr := netip.ParseAddr(k.SrcIP)
+	if err == nil && addrErr == nil && addr.Is6() == v6 && pr.listeners().Match(uint32(id), addr, uint32(k.SrcPort)) {
 		return directionIncoming
-	}
-	if v6 {
-		if _, ok := idx.anyPortV6Only[port]; ok {
-			return directionIncoming
-		}
-	}
-	if portIPs, ok := idx.exactPortToIPs[port]; ok {
-		if _, ok := portIPs[k.SrcIP]; ok {
-			return directionIncoming
-		}
 	}
 	return directionUnknown
 }
@@ -317,13 +228,6 @@ func newNsInf(nsstr string) *nsInfo {
 	}
 }
 
-func (inf *nsInfo) _portListen(pid int) bool {
-	if pid <= 0 {
-		pid = 1
-	}
-	return inf.portListenAt(procwatch.HostProc(strconv.Itoa(pid), "net"))
-}
-
 func (inf *nsInfo) portListenAt(pidPath string) bool {
 	v4, v6 := filepath.Join(pidPath, "tcp"), filepath.Join(pidPath, "tcp6")
 
@@ -369,9 +273,6 @@ type netnsHandle struct {
 
 	nsStr string
 	netns netns.NsHandle
-
-	portListenRunner     atomic.Int64
-	diagUnavailableUntil time.Time
 }
 
 func newNetNsHandle(hostnet, includeLo bool, ns netns.NsHandle) *netnsHandle {
@@ -383,12 +284,7 @@ func newNetNsHandle(hostnet, includeLo bool, ns netns.NsHandle) *netnsHandle {
 	}
 }
 
-type tcpPortInf struct {
-	V6   bool
-	IP   string
-	Port int
-	St   string
-}
+type tcpPortInf = netrole.TCPListener
 
 type NICInfo struct {
 	Index   int
@@ -424,114 +320,6 @@ func (nns *netnsHandle) nicInfoWithVirtual(includeVirtual bool) ([]*NICInfo, err
 		return nil, inf.err
 	default:
 		return inf.inf, nil
-	}
-}
-
-func (nns *netnsHandle) tcpPortListen(pids map[int]struct{}) ([]*tcpPortInf, error) {
-	if time.Now().After(nns.diagUnavailableUntil) {
-		if result, err := nns.listenDiag(); err == nil {
-			return result, nil
-		}
-		nns.diagUnavailableUntil = time.Now().Add(time.Minute)
-	}
-	inf := newNsInf(nns.nsStr)
-
-	if !nns.hostNet && len(pids) == 0 {
-		return nil, errors.New("no process portal for listener snapshot")
-	}
-	if nns.hostNet {
-		inf._portListen(0)
-	} else {
-		for _, pid := range sortedPIDs(pids) {
-			if inf._portListen(pid) {
-				break
-			}
-		}
-	}
-	if inf.err[0] != nil {
-		return nil, inf.err[0]
-	}
-	// Kernels without IPv6 have no tcp6 file. Every other error, including a
-	// read budget, must retain the prior complete snapshot instead of replacing
-	// it with one address family.
-	if inf.err[1] != nil && !errors.Is(inf.err[1], os.ErrNotExist) {
-		return nil, inf.err[1]
-	}
-
-	return inf.portInf, nil
-}
-
-func sortedPIDs(pids map[int]struct{}) []int {
-	if len(pids) == 0 {
-		return nil
-	}
-	list := make([]int, 0, len(pids))
-	for pid := range pids {
-		if pid > 0 {
-			list = append(list, pid)
-		}
-	}
-	sort.Ints(list)
-	return list
-}
-
-func (nns *netnsHandle) portListenWatching() bool {
-	return nns.portListenRunner.Load() != 0
-}
-
-func portListenInitialDelay(ns string, hostNet bool) time.Duration {
-	if hostNet || ns == "" || ns == NSUNKNOWN {
-		return 0
-	}
-
-	hasher := fnv.New32a()
-	_, _ = hasher.Write([]byte(ns))
-	jitterWindow := uint32(containerPortListenInitialDelayJitter / time.Second)
-	if jitterWindow == 0 {
-		return containerPortListenInitialDelayBase
-	}
-
-	jitter := time.Duration(hasher.Sum32()%jitterWindow) * time.Second
-	return containerPortListenInitialDelayBase + jitter
-}
-
-func (nns *netnsHandle) tcpPortListenWatcher(ctx context.Context, port *portListen, pidProvider func() map[int]struct{}) {
-	if !nns.portListenRunner.CompareAndSwap(0, 1) {
-		return
-	}
-	defer nns.portListenRunner.Store(0)
-
-	ticker := time.NewTicker(time.Second * 10)
-	defer ticker.Stop()
-
-	if delay := portListenInitialDelay(nns.nsStr, nns.hostNet); delay > 0 {
-		timer := time.NewTimer(delay)
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-		}
-	}
-
-	for {
-		if nns.portListenRunner.Load() == 0 {
-			return
-		}
-		pids := map[int]struct{}{}
-		if pidProvider != nil {
-			pids = pidProvider()
-		}
-		if p, err := nns.tcpPortListen(pids); err != nil {
-			log.Errorf("get port info failed: %s", err.Error())
-		} else {
-			port.Update(nns.nsStr, p)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
 	}
 }
 

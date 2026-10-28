@@ -1,6 +1,6 @@
 # Helm 安装
 
-本文介绍如何通过 Helm 在 Kubernetes 中安装、配置和升级 DataKit。自定义配置统一写入 *values.yaml*，由 Chart 转换为容器环境变量和挂载文件。
+本文介绍如何通过 Helm 在 Kubernetes 中安装、配置和升级 DataKit。自定义配置统一写入 *values.yaml*，由 Chart 生成 Kubernetes 部署资源。
 
 ## 安装和配置 {#instal-config}
 
@@ -128,6 +128,38 @@ kubectl get daemonset,deployment,pod -n datakit -l app.kubernetes.io/instance=da
 ## 常用配置 {#common-configuration}
 
 以下配置可按需合并到 *values.yaml*，安装前添加，或通过 [Helm 升级](datakit-helm.md#datakit-upgrade)应用到已有部署。
+
+### 限制部署节点 {#helm-scheduling}
+
+通过 *values.yaml* 中的 `nodeSelector` 或 `affinity` 指定 DataKit 的部署节点，适用于 DaemonSet 和 Deployment。两者使用 Kubernetes 原生结构，默认均为 `{}`，不添加调度限制；默认 DaemonSet 仍覆盖所有符合调度条件的节点。
+
+例如，节点已有 `example.com/project=project-a` 标签时，使用以下配置让 DataKit 只部署到这些节点：
+
+```yaml
+nodeSelector:
+  example.com/project: "project-a"
+```
+
+`nodeSelector` 的标签值使用字符串。需要选择多个项目标签值时，可改用节点硬亲和，例如允许 `project-a` 和 `project-a-shared`：
+
+```yaml
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: example.com/project
+              operator: In
+              values:
+                - project-a
+                - project-a-shared
+```
+
+- 同时设置 `nodeSelector` 和节点硬亲和时，两者必须同时满足；没有匹配节点时，不会部署到其他节点。软亲和不能保证这一限制。
+- 节点选择只控制部署位置，不会自动缩小集群级采集或访问权限范围。未部署 DataKit 的节点会缺少本地日志和指标采集。
+- 多项目独立部署时，使用不同的 Helm release 名称和 namespace，并保持节点范围互不重叠。若设置 `fullnameOverride`，各项目也应使用不同值，避免集群级资源重名。
+
+安装和[升级](datakit-helm.md#datakit-upgrade)时，持续通过 `-f values.yaml` 使用上述配置。
 
 ### 启用采集器 {#helm-default-config}
 
@@ -277,6 +309,8 @@ helm uninstall datakit -n datakit
 | `datakit.http_listen`            | `0.0.0.0:9529`                 | DataKit HTTP 服务监听地址                                  |
 | `workload.kind`                  | `DaemonSet`                    | 工作负载类型，也支持 `Deployment`                          |
 | `workload.replicas`              | `1`                            | Deployment 的副本数                                        |
+| `nodeSelector`                   | `{}`                           | 节点标签选择器，标签值使用字符串                           |
+| `affinity`                       | `{}`                           | Kubernetes 原生亲和性配置，严格限制节点时使用硬亲和       |
 | `image.tag`                      | 空，使用 Chart 的 `appVersion` | DataKit 镜像版本                                           |
 | `extraEnvs`                      | 无额外环境变量                 | 附加环境变量列表                                           |
 | `extraVolumes`                   | `[]`                           | 额外的 Pod 卷                                             |

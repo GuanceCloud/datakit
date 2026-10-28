@@ -3,30 +3,20 @@
 
 package l4log
 
+// Both directions share the connection lifetime, so keep their state in one allocation.
 type tcpFlowTracker struct {
-	tx tcpDirectionTracker
-	rx tcpDirectionTracker
-}
-
-type tcpDirectionTracker struct {
-	reasm *streamReassembler
+	tx streamReassembler
+	rx streamReassembler
 }
 
 func newTCPFlowTracker(maxBuffered int, maxWindow uint32) *tcpFlowTracker {
 	return &tcpFlowTracker{
-		tx: tcpDirectionTracker{reasm: newStreamReassembler(maxBuffered, maxWindow, true)},
-		rx: tcpDirectionTracker{reasm: newStreamReassembler(maxBuffered, maxWindow, true)},
+		tx: *newStreamReassembler(maxBuffered, maxWindow, true),
+		rx: *newStreamReassembler(maxBuffered, maxWindow, true),
 	}
 }
 
-func newTCPSeqTracker(maxBuffered int, maxWindow uint32) *tcpFlowTracker {
-	return &tcpFlowTracker{
-		tx: tcpDirectionTracker{reasm: newStreamReassembler(maxBuffered, maxWindow, false)},
-		rx: tcpDirectionTracker{reasm: newStreamReassembler(maxBuffered, maxWindow, false)},
-	}
-}
-
-func (ft *tcpFlowTracker) direction(txrx int8) *tcpDirectionTracker {
+func (ft *tcpFlowTracker) direction(txrx int8) *streamReassembler {
 	switch txrx {
 	case directionTX:
 		return &ft.tx
@@ -37,11 +27,11 @@ func (ft *tcpFlowTracker) direction(txrx int8) *tcpDirectionTracker {
 	}
 }
 
-func (ft *tcpFlowTracker) Push(txrx int8, seq uint32, flags TCPFlag, payload []byte, ts int64) streamPushResult {
+func (ft *tcpFlowTracker) Push(txrx int8, seq uint32, flags TCPFlag, payload []byte, ts int64, chunkID ...int64) streamPushResult {
 	dir := ft.direction(txrx)
-	if dir == nil || dir.reasm == nil {
+	if dir == nil || dir.maxBufferedSegments == 0 {
 		return streamPushResult{}
 	}
 
-	return dir.reasm.Push(seq, flags, payload, ts)
+	return dir.Push(seq, flags, payload, ts, chunkID...)
 }

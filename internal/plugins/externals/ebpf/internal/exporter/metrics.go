@@ -8,17 +8,9 @@ import (
 )
 
 var (
-	eL7PayloadRecovery = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Namespace: "dkebpf", Subsystem: "exporter", Name: "l7_payload_recovery_total",
-		Help: "Completed I/O payload recovery decisions; independent of network packet loss"}, []string{"result"})
-	eL7PayloadBytes = prometheus.NewCounter(prometheus.CounterOpts{
-		Namespace: "dkebpf", Subsystem: "exporter", Name: "l7_payload_bytes_recovered_total",
-		Help: "Packet bytes used to complete already accounted application I/O"})
-	eL7PayloadCache = prometheus.NewGauge(prometheus.GaugeOpts{
-		Namespace: "dkebpf", Subsystem: "exporter", Name: "l7_payload_cache_bytes", Help: "Bytes retained in the bounded L7 payload cache"})
-	eL7PayloadNamespaces = prometheus.NewGauge(prometheus.GaugeOpts{
-		Namespace: "dkebpf", Subsystem: "exporter", Name: "l7_payload_capture_namespaces", Help: "Network namespaces currently covered by L7 packet payload listeners"})
-
+	eL7EventRecovery = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "dkebpf", Subsystem: "exporter", Name: "l7_event_recovery_total",
+		Help: "L7 event recovery decisions, separate from unrecoverable capture loss"}, []string{"result"})
 	ePtsVec = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: "dkebpf",
@@ -454,15 +446,6 @@ func ObserveDelivery(input, stage string, points int) {
 	eDeliveryPoints.WithLabelValues(input, stage).Add(float64(points))
 }
 
-func AddL7PayloadRecovery(result string, bytes int) {
-	eL7PayloadRecovery.WithLabelValues(result).Inc()
-	if bytes > 0 {
-		eL7PayloadBytes.Add(float64(bytes))
-	}
-}
-func ObserveL7PayloadCache(bytes int)      { eL7PayloadCache.Set(float64(bytes)) }
-func ObserveL7PayloadNamespaces(count int) { eL7PayloadNamespaces.Set(float64(count)) }
-
 func ObserveCacheBytes(component, cache string, bytes int64) {
 	eCacheBytesVec.WithLabelValues(component, cache).Set(float64(bytes))
 }
@@ -482,4 +465,8 @@ func AddThreadCorrelationMisses(component string, count uint64) {
 	if count > 0 {
 		threadCorrelationMisses.WithLabelValues(component).Add(float64(count))
 	}
+}
+
+func AddL7EventRecovery(result string, count uint64) {
+	eL7EventRecovery.WithLabelValues(result).Add(float64(count))
 }

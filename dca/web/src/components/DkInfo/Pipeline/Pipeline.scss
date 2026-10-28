@@ -199,3 +199,12 @@
     }
   }
 }
+.pipeline-container {
+  .file-info { padding: 12px; background: #f5f7fb; gap: 12px; }
+  .file-list { flex-shrink: 0; background: #fff; border: 1px solid #e1e6ef; border-radius: 6px; .content .files { padding: 8px; .item { height: auto; min-height: 36px; padding: 4px 8px; border-radius: 4px; &.selected { background: var(--dca-selection-bg, #edf2ff); color: var(--dca-accent, #315fca); } } } }
+  .file-detail { overflow: visible; min-width: 0; }
+  @media(max-width: 780px) { height: auto; .file-info { flex-direction: column; } .file-list { max-height: 260px; .content { width: 100% !important; } } .file-detail { min-height: 580px; } }
+}
+
+.pipeline-container .pipeline-directory-label { padding: 10px 12px 0; color: #8c98aa; font-size: 11px; }
+.pipeline-container .file-list .content .title { height: auto; min-height: 40px; line-height: 1.5; gap: 6px; font-size: 12px; }

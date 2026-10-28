@@ -234,7 +234,7 @@ func TestDefaultTimelineCountSurvivesNamespaceAndProcessChurn(t *testing.T) {
 	m := New(DefaultConfig(), map[string]string{"host": "busy-node", "service": "ebpf"})
 	before := m.metricPoints(now)
 	require.Len(t, before, 1)
-	require.Len(t, before[0].TimeSeriesHash(), 40)
+	require.Len(t, before[0].TimeSeriesHash(), 41)
 	for i := 0; i < 1000; i++ {
 		ns := fmt.Sprint(i)
 		m.Counter(ns, "TcpExt.ListenOverflows", 100, now)
@@ -409,4 +409,26 @@ func TestOversizedLogIsRejectedOnceWithoutLosingCounts(t *testing.T) {
 			require.LessOrEqual(t, len(b.Payload), maxLogBytes)
 		}
 	}
+}
+
+func TestFaultEvidenceMessageSurvivesQueuedProtobuf(t *testing.T) {
+	m := New(DefaultConfig(), map[string]string{"host": "test-node"})
+	now := time.Now()
+	m.Observe(failure(now, "known-connection"))
+	m.flush(now.Add(time.Second), false)
+	count := 0
+	for _, b := range m.queue {
+		if b.Category != point.Logging {
+			continue
+		}
+		lp, err := point.PB2LP(b.Payload)
+		require.NoError(t, err)
+		text := string(lp)
+		require.Contains(t, text, "message=")
+		require.Contains(t, text, "ebpf_network_event/v1")
+		require.Contains(t, text, "known-connection")
+		require.Contains(t, text, "connect_refused")
+		count++
+	}
+	require.Equal(t, 1, count)
 }

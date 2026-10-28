@@ -19,7 +19,10 @@ import (
 
 func (f *filter) refresh(body []byte) error {
 	bodymd5 := fmt.Sprintf("%x", md5.Sum(body)) //nolint:gosec
-	if bodymd5 == f.md5 {
+	f.mtx.RLock()
+	unchanged := bodymd5 == f.md5
+	f.mtx.RUnlock()
+	if unchanged {
 		return nil
 	}
 
@@ -32,32 +35,39 @@ func (f *filter) refresh(body []byte) error {
 		return err
 	}
 
-	defer func() {
-		filtersUpdateCount.Inc()
-		lastUpdate.Set(float64(time.Now().Unix()))
-	}()
-
-	if filters.PullInterval > 0 && f.pullInterval != filters.PullInterval {
-		l.Infof("set pull interval from %s to %s", f.pullInterval, filters.PullInterval)
-		f.pullInterval = filters.PullInterval
-		f.tick.Reset(f.pullInterval)
-	}
-
-	f.md5 = bodymd5
-	// Clear old conditions: we refresh all conditions if any changed(new/delete
-	// conditons or refresh old conditions)
-	f.conditions = map[string]fp.WhereConditions{}
+	// Build the entire replacement before publishing so a parse failure leaves
+	// the last valid rules and their checksum intact.
+	conditions := make(map[string]fp.WhereConditions, len(filters.Filters))
+	rawConditions := make(map[string]string, len(filters.Filters))
 	for k, v := range filters.Filters {
 		conds, err := GetConds(v)
 		if err != nil {
 			l.Errorf("GetConds failed: %v", err)
 			return err
 		}
-		f.conditions[k] = conds
+		conditions[k] = conds
 
 		l.Debugf("set raw filter conditions %v on %s", v, k)
-		f.rawConditions[k] = strings.Join(v, " ")
+		rawConditions[k] = strings.Join(v, " ")
 	}
+
+	f.mtx.Lock()
+	if bodymd5 == f.md5 {
+		f.mtx.Unlock()
+		return nil
+	}
+	f.conditions = conditions
+	f.rawConditions = rawConditions
+	f.md5 = bodymd5
+	if filters.PullInterval > 0 && f.pullInterval != filters.PullInterval {
+		l.Infof("set pull interval from %s to %s", f.pullInterval, filters.PullInterval)
+		f.pullInterval = filters.PullInterval
+		f.tick.Reset(f.pullInterval)
+	}
+	f.mtx.Unlock()
+
+	filtersUpdateCount.Inc()
+	lastUpdate.Set(float64(time.Now().Unix()))
 
 	if err := dump(body, f.dumpDir); err != nil {
 		l.Warnf("dump: %s, ignored", err)

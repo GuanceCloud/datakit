@@ -147,7 +147,10 @@ func readMeta(buf *CNetEventComm, dst *comm.ConnectionInfo) {
 	dst.TaskName = taskCommString((*[KernelTaskCommLen]byte)(unsafe.Pointer(&buf.meta.comm))) //nolint:gosec
 	dst.BirthMonoNS = buf.meta.sk_inf.uni_id.ktime
 	dst.ObservedMonoNS = buf.meta.ts
-	dst.NATDaddr, dst.NATDport = [4]uint32{}, 0
+	dst.NATDaddr, dst.NATDport, dst.NATState = [4]uint32{}, 0, buf.meta.nat_state
+	if dst.NATState == comm.NATProven {
+		dst.NATDaddr, dst.NATDport = buf.meta.nat_daddr, uint32(buf.meta.nat_dport)
+	}
 }
 
 func taskCommString(comm *[KernelTaskCommLen]byte) string {
@@ -342,7 +345,12 @@ func apiflowMapMaxEntriesOverride() map[string]uint32 {
 		maxApiflowMapMaxEntries,
 	)
 
+	cpus, err := bpfutil.PossibleCPUCount()
+	if err != nil {
+		cpus = goruntime.NumCPU()
+	}
 	return map[string]uint32{
+		"mp_apiflow_recovery_ack":    uint32(cpus),
 		"mp_socket_io_order":         argEntries,
 		"mp_connect_sk":              argEntries,
 		mapAPIFlowSyscallRWArg:       argEntries,
@@ -542,6 +550,14 @@ func NewHTTPFlowRuntime(patches []bpfutil.ConstantPatch, bmaps map[string]*ebpf.
 	bufHandler perferEventHandle, enableTLS bool, onLost ...func(),
 ) (*bpfutil.Runtime, *procwatch.LibraryTracker, error) {
 	lostWarnLimiter := newPerfLostWarningLimiter(nil)
+	recovery := newAPIEventRecovery(bufHandler)
+	recovery.onGap = func() {
+		for _, fn := range onLost {
+			if fn != nil {
+				fn()
+			}
+		}
+	}
 	if patch, ok := apiflowMinCaptureSizePatch(); ok {
 		patches = append(patches, patch)
 	}
@@ -560,14 +576,13 @@ func NewHTTPFlowRuntime(patches []bpfutil.ConstantPatch, bmaps map[string]*ebpf.
 				PerfStreamOptions: bpfutil.PerfStreamOptions{
 					PerfRingBufferSize: perfRingBufferSize,
 					Watermark:          apiflowPerfWatermark(perfRingBufferSize),
-					DataHandler:        bufHandler,
+					DataHandler:        recovery.handle,
+					DrainHandler:       recovery.drain,
+					PollInterval:       apiRecoveryPollInterval,
 					LostHandler: func(CPU int, count uint64, stream *bpfutil.PerfStream, runtime *bpfutil.Runtime) {
 						exporter.AddPerfLost("l7flow", stream.Name, count)
-						for _, fn := range onLost {
-							if fn != nil {
-								fn()
-							}
-						}
+						// Recovery may already have delivered this transport loss.
+						// Its source-sequence check signals only unrecovered gaps.
 						if msg := lostWarnLimiter.format(CPU, count); msg != "" {
 							log.Warn(msg)
 						}
@@ -592,6 +607,11 @@ func NewHTTPFlowRuntime(patches []bpfutil.ConstantPatch, bmaps map[string]*ebpf.
 		}
 		if bmaps != nil {
 			loadSpec.MapReplacements = bmaps
+			for _, name := range []string{"bpfmap_sockets", "bpfmap_flows"} {
+				if mp := bmaps[name]; mp != nil {
+					loadSpec.MapMaxEntries[name] = mp.MaxEntries()
+				}
+			}
 		}
 
 		runtime.Probes = append(runtime.Probes[:0], []*bpfutil.HookSpec{
@@ -835,7 +855,7 @@ func (tracer *APIFlowTracer) Run(ctx context.Context, patches []bpfutil.Constant
 	}
 
 	// Perf shutdown still delivers events after the caller cancels. Decoders
-	// must outlive both producers and packet-ring draining, then flush once.
+	// must outlive the producers, then flush once.
 	decoderCtx, stopDecoder := context.WithCancel(context.Background())
 	tracer.tracer = newTracer(decoderCtx, tracer.cfg)
 	started := false
@@ -847,22 +867,25 @@ func (tracer *APIFlowTracer) Run(ctx context.Context, patches []bpfutil.Constant
 		}
 	}()
 
-	payload := newPayloadCapture()
-	payload.start()
-	tracer.tracer.connWatcher.trace.payload = payload.cache
-
 	runtime, r, err := NewHTTPFlowRuntime(patches, bmaps,
 		tracer.tracer.PerfEventHandle, enableTLS, tracer.tracer.markLoss)
 	if err != nil {
-		payload.close()
 		tracer.stop()
 		return err
 	}
 
+	// Install before attaching producers. Atomic publication also covers the
+	// already running expiry worker. A map read error never declares it dead.
+	socketMap, err := runtime.LookupMap(mapAPIFlowSKInfo)
+	if err != nil {
+		_ = runtime.Shutdown()
+		return fmt.Errorf("L7 socket lifetime map: %w", err)
+	}
+	tracer.tracer.connWatcher.trace.socketLifetimes.Store(newSocketLifetimeReader(socketMap))
+
 	if err := runtime.StartRuntime(); err != nil {
 		log.Error(err)
 		_ = runtime.Shutdown()
-		payload.close()
 		tracer.stop()
 		return err
 	}
@@ -902,7 +925,6 @@ func (tracer *APIFlowTracer) Run(ctx context.Context, patches []bpfutil.Constant
 		if err := runtime.Shutdown(); err != nil {
 			log.Warn(err)
 		}
-		payload.close()
 		stopDecoder()
 		<-aggregateDone
 		tracer.tracer.connWatcher.finish()

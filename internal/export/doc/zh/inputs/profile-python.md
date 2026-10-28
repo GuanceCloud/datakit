@@ -3,7 +3,6 @@ title     : 'Profiling Python'
 summary   : 'Python Profiling 集成'
 tagsGroup: '可观测工具'
 tags:
-  - '语言'
   - '指标'
   - '性能分析'
 __int_icon: 'icon/profiling'

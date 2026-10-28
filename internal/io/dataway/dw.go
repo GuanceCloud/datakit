@@ -76,6 +76,7 @@ var (
 		datakit.BugReportUpload,
 		datakit.PipelinePull,
 		datakit.ProfilingUpload,
+		datakit.OpenLineage,
 		datakit.TokenCheck,
 		datakit.SessionReplayAssetCheck,
 		datakit.SessionReplayAssetGet,

@@ -12,11 +12,13 @@ import (
 	"time"
 
 	"github.com/GuanceCloud/platypus/pkg/ast"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/netrole"
 )
 
 type netlogMonitor struct {
-	netnsInfo map[string]*netnsInformation
-	captures  map[string]*namespaceCaptureRuntime
+	aggInterval time.Duration
+	netnsInfo   map[string]*netnsInformation
+	captures    map[string]*namespaceCaptureRuntime
 
 	gtags map[string]string
 
@@ -28,35 +30,6 @@ type netlogMonitor struct {
 	lastPlans      map[string]string
 	hostPeerOwners map[[2]string]string
 	hostRuntime    *hostNamespaceRuntime
-
-	fallbackFuseUntil        time.Time
-	lastFallbackFuseReason   string
-	lastFallbackFuseLoggedAt time.Time
-}
-
-type fallbackProtectionSnapshot struct {
-	active  int
-	pending int
-	drops   uint64
-	freezes uint64
-}
-
-func shouldTripFallbackFuse(snapshot fallbackProtectionSnapshot) (bool, string) {
-	switch {
-	case snapshot.active == 0:
-		return false, ""
-	case snapshot.pending > 0 && snapshot.active >= maxFallbackSocketLimit:
-		return true, fmt.Sprintf("socket_saturation active=%d pending=%d limit=%d",
-			snapshot.active, snapshot.pending, maxFallbackSocketLimit)
-	case snapshot.drops >= fallbackFuseDropThreshold:
-		return true, fmt.Sprintf("drop_burst drops=%d threshold=%d",
-			snapshot.drops, fallbackFuseDropThreshold)
-	case snapshot.freezes >= fallbackFuseFreezeThreshold:
-		return true, fmt.Sprintf("queue_freeze freezes=%d threshold=%d",
-			snapshot.freezes, fallbackFuseFreezeThreshold)
-	default:
-		return false, ""
-	}
 }
 
 func newNetlogMonitor(gtags map[string]string, blacklist string, fnG *fnGroup,
@@ -65,7 +38,7 @@ func newNetlogMonitor(gtags map[string]string, blacklist string, fnG *fnGroup,
 		netnsInfo:      map[string]*netnsInformation{},
 		captures:       map[string]*namespaceCaptureRuntime{},
 		gtags:          gtags,
-		portListen:     &portListen{},
+		portListen:     &portListen{shared: &netrole.TCP},
 		filterRuntime:  &filterRuntime{fnG: fnG},
 		stats:          newCapturePlanStats(),
 		lastPlans:      map[string]string{},
@@ -124,11 +97,6 @@ func (m *netlogMonitor) Run(ctx context.Context, containerCtr []containerRuntime
 			m.captures = make(map[string]*namespaceCaptureRuntime)
 			return
 		case <-statsTicker.C:
-			if snapshot := m.collectFallbackProtectionSnapshot(); true {
-				if trip, reason := shouldTripFallbackFuse(snapshot); trip && !m.fallbackFuseActive(time.Now()) {
-					m.tripFallbackFuse(time.Now(), reason)
-				}
-			}
 			if m.stats != nil {
 				log.Info(m.stats.SummaryAndResetDelta())
 			}
@@ -274,7 +242,7 @@ func (m *netlogMonitor) CmpAndAddNIC(netnsInfo map[string]*netnsSnapshot) {
 	nicGroups := newNICGroupSnapshot()
 	bootstrapBudget := containerBootstrapBudgetPerRound
 	now := time.Now()
-	fallbackFuseActive := m.fallbackFuseActive(now)
+	m.reapFinishedCaptures()
 	fallbackSlotsRemaining := maxFallbackSocketLimit - m.activeFallbackCaptureCount()
 	if fallbackSlotsRemaining < 0 {
 		fallbackSlotsRemaining = 0
@@ -311,7 +279,7 @@ func (m *netlogMonitor) CmpAndAddNIC(netnsInfo map[string]*netnsSnapshot) {
 		}
 
 		m.pruneNamespaceCaptureWork(work)
-		m.prepareNamespaceCaptureWork(work, now, fallbackFuseActive, &fallbackSlotsRemaining)
+		m.prepareNamespaceCaptureWork(work, now, &fallbackSlotsRemaining)
 
 		if err := m.openNamespaceCaptureSockets(work, hostNSInfo); err != nil {
 			log.Errorf("call with netns: %v", err)

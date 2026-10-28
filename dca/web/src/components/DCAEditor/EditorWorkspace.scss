@@ -1,0 +1,33 @@
+.dca-editor-workspace {
+  display: flex; flex-direction: column; min-width: 0; height: 100%; min-height: 420px;
+  border: 1px solid #e1e6ef; border-radius: 6px; background: #fff; color: #273347; overflow: hidden;
+  &.is-focus { position: fixed; inset: 58px 16px 16px; z-index: 1050; height: auto; box-shadow: 0 12px 48px #24344b33; }
+  button { cursor: pointer; }
+  button:disabled { cursor: default; opacity: .5; }
+  .dca-editor-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 16px; border-bottom: 1px solid #e9edf3; }
+  .dca-editor-identity { flex: 1; min-width: 160px; overflow: hidden; }
+  .dca-editor-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; strong { font-size: 16px; overflow-wrap: anywhere; } }
+  .dca-editor-category, .dca-editor-state { font-size: 12px; background: #f1f4f8; color: #6b7789; padding: 2px 7px; border-radius: 3px; }
+  .dca-editor-state.is-dirty { background: #fff4db; color: #9a650c; }
+  .dca-editor-path { max-width: 100%; color: #8490a2; font-size: 12px; }
+  .dca-editor-actions { display: flex; align-items: center; gap: 8px; .ant-space { flex-wrap: wrap; justify-content: flex-end; } }
+  .dca-editor-more { border: 1px solid #e1e6ef; border-radius: 4px; background: #fff; color: #8290a4; font-size: 20px; line-height: 24px; padding: 0 6px; }
+  .dca-editor-focus-context { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; padding: 12px 16px; border-bottom: 1px solid #e9edf3; color: #6b7a90; font-size: 12px; button { border: 0; background: none; color: #315fca; } }
+  .dca-editor-notice { padding: 10px 16px; color: #87600e; background: #fff9ec; border-bottom: 1px solid #f2e5c7; }
+  .dca-editor-toolbar { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 8px 12px; border-bottom: 1px solid #e9edf3; background: #fafbfd; > div { display: flex; gap: 8px; flex-wrap: wrap; } }
+  .dca-editor-toolbar button, .dca-editor-status button { background: transparent; border: 0; color: #69778c; padding: 3px 6px; border-radius: 3px; &:hover, &[aria-pressed=true] { color: #315fca; background: #edf2ff; } }
+  .dca-editor-find { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 16px; background: #f7f9fc; border-bottom: 1px solid #e9edf3; input { min-width: 100px; width: 160px; padding: 5px 8px; border: 1px solid #d9e0eb; border-radius: 4px; } }
+  .dca-editor-find button, .dca-editor-validation button { border: 1px solid #d9e0eb; color: #315fca; background: #fff; border-radius: 4px; padding: 4px 8px; }
+  .dca-editor-validation { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 16px; overflow-wrap: anywhere; &.is-valid { background: #effaf4; color: #29895b; } &.is-error { background: #fff1ef; color: #c33d34; } }
+  .dca-editor-panes { display: flex; flex: 1; min-height: 240px; min-width: 0; overflow: hidden; }
+  .dca-editor-primary, .dca-editor-comparison { flex: 1; display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
+  .dca-editor-comparison, .dca-editor-side-panel { border-left: 1px solid #e1e6ef; }
+  .dca-editor-side-panel { width: 40%; min-width: 280px; overflow: auto; background: #fafbfd; }
+  .dca-editor-pane-label { padding: 8px 14px; color: #7f8b9e; font-size: 12px; background: #fafbfd; border-bottom: 1px solid #eef1f5; }
+  .editor { flex: 1; min-height: 0; height: auto; .CodeMirror { height: 100%; font-family: "Cascadia Code", Consolas, Menlo, monospace; font-size: 14px; font-weight: 400; line-height: 1.85; } .CodeMirror-lines { padding: 12px 0 30px; } .CodeMirror-gutters { background: #fafbfd; border-right: 1px solid #eef1f5; } .CodeMirror-linenumber { color: #9aa7b8; } .CodeMirror-activeline-background { background: #f5f8ff !important; } .cm-comment { color: #7c8b9b; } .cm-string { color: #22815f; } .cm-atom, .cm-keyword { color: #315fca; } }
+  .dca-search-match { background: #ffe6a0; }
+  .editor .CodeMirror-linebackground.dca-editor-error-line { background: #fff1ef !important; }
+  .dca-editor-status { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 7px 12px; color: #8995a5; font-size: 11px; background: #fafbfd; border-top: 1px solid #e9edf3; > div { display: flex; align-items: center; margin-left: auto; } }
+  @media(max-width: 1100px) { .dca-editor-shortcuts { display: none; } .dca-editor-panes.is-split { flex-direction: column; overflow: auto; > div, > aside { min-height: 280px; flex: none; width: 100%; border-left: 0; border-top: 1px solid #e1e6ef; } } }
+}
+.dca-editor-empty { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 12px; height: 100%; min-height: 360px; padding: 24px; background: #fff; border: 1px solid #e1e6ef; border-radius: 6px; color: #8c99ac; text-align: center; > .anticon { font-size: 30px; color: #a8b6ca; } strong { color: #586b84; font-weight: 500; } }

@@ -6,6 +6,7 @@ package dnsflow
 // Most transactions have one question, stored inline without a second index or
 // per-query allocation. Only colliding transaction IDs allocate a question map.
 type dnsTransactionKey struct {
+	TCPGeneration                         uint64
 	NetNS                                 string
 	TransactionID, ClientPort, ServerPort uint16
 	IsUDP, IsV4                           bool
@@ -26,14 +27,14 @@ type dnsPendingQueries struct {
 }
 
 func dnsTransaction(key DNSQAKey) dnsTransactionKey {
-	return dnsTransactionKey{key.NetNS, key.TransactionID, key.ClientPort, key.ServerPort,
+	return dnsTransactionKey{key.TCPGeneration, key.NetNS, key.TransactionID, key.ClientPort, key.ServerPort,
 		key.IsUDP, key.IsV4, key.ClientIP, key.ServerIP}
 }
 func pendingQuestion(key DNSQAKey) dnsQuestionKey {
 	return dnsQuestionKey{key.Question, key.QuestionType, key.QuestionClass}
 }
 func (key dnsTransactionKey) query(question dnsQuestionKey) DNSQAKey {
-	return DNSQAKey{NetNS: key.NetNS, Question: question.Name, QuestionType: question.Type, QuestionClass: question.Class,
+	return DNSQAKey{TCPGeneration: key.TCPGeneration, NetNS: key.NetNS, Question: question.Name, QuestionType: question.Type, QuestionClass: question.Class,
 		TransactionID: key.TransactionID, ClientPort: key.ClientPort, ServerPort: key.ServerPort,
 		IsUDP: key.IsUDP, IsV4: key.IsV4, ClientIP: key.ClientIP, ServerIP: key.ServerIP}
 }

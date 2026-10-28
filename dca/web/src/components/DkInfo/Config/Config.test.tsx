@@ -17,7 +17,7 @@ jest.mock('react-router-dom', () => ({
 
 jest.mock('src/hooks/useIsAdmin', () => ({
   __esModule: true,
-  useIsAdmin: () => mockIsAdmin(),
+  useCanManageDatakit: () => mockIsAdmin(),
 }));
 
 jest.mock('src/helper/helper', () => ({
@@ -38,6 +38,8 @@ jest.mock('src/components/DCAEditor/DCAEditor', () => ({
   __esModule: true,
   default: ({ value }: { value: string }) => <pre>{value}</pre>,
 }));
+
+jest.mock('./SNMPProfiles', () => ({ __esModule: true, default: ({ onBack }: any) => <div><h2>profile-manager</h2><button onClick={onBack}>back-config</button></div> }));
 
 jest.mock('src/config', () => ({
   __esModule: true,
@@ -80,6 +82,7 @@ jest.mock('antd', () => {
       confirm: (config: any) => mockModalConfirm(config),
       info: (config: any) => mockModalInfo(config),
     }),
+    Dropdown: ({ children, menu }: any) => <div>{children}{menu?.items?.map((item: any) => <button key={item.key} disabled={item.disabled} onClick={() => menu.onClick?.({key: item.key})}>{item.label}</button>)}</div>,
     Space: ({ children }: any) => <div>{children}</div>,
     Tooltip: ({ children }: any) => <div>{children}</div>,
     Typography: {
@@ -89,6 +92,7 @@ jest.mock('antd', () => {
 });
 
 jest.mock('@ant-design/icons', () => ({
+  FileTextOutlined: (props: any) => <span {...props}>file</span>,
   CaretRightOutlined: () => <span>right</span>,
   CaretDownOutlined: () => <span>down</span>,
   ExclamationCircleOutlined: () => <span>confirm</span>,
@@ -160,16 +164,17 @@ describe('Config', () => {
 
     expect(await screen.findByText('datakit.conf')).toBeInTheDocument();
     expect(screen.getAllByText('cpu').length).toBeGreaterThan(0);
-    expect(screen.getByText('- cpu.conf')).toBeInTheDocument();
+    expect(screen.getByText('cpu.conf')).toBeInTheDocument();
     expect(screen.getByText('disk')).toBeInTheDocument();
     expect(screen.queryByText('self')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'SNMP Profiles' })).toBeInTheDocument();
   });
 
   it('loads config content when selecting an existing config file', async () => {
     renderConfig();
 
     fireEvent.click(await screen.findAllByText('cpu').then((els) => els[0]));
-    fireEvent.click(await screen.findByText('- cpu.conf'));
+    fireEvent.click(await screen.findByText('cpu.conf'));
 
     await waitFor(() => {
       expect(mockGetDatakitConfig).toHaveBeenCalledWith(
@@ -178,16 +183,52 @@ describe('Config', () => {
       );
     });
     expect(await screen.findByText(/interval = "10s"/)).toBeInTheDocument();
-    expect(screen.getByText('file_path： /usr/local/datakit/conf.d/cpu.conf')).toBeInTheDocument();
+    expect(screen.getByText('/usr/local/datakit/conf.d/cpu.conf')).toBeInTheDocument();
   });
 
   it('switches to new config mode when selecting a sample config', async () => {
     renderConfig();
 
+    fireEvent.click(screen.getByRole('tab', {name: /editor_workspace.official_sample/}));
     fireEvent.click(await screen.findByText('disk'));
 
     expect(screen.getByText('config.new_config_message')).toBeInTheDocument();
     expect(screen.getByText('mount_points = ["/"]')).toBeInTheDocument();
-    expect(screen.getByText('config.configure_sample')).toBeInTheDocument();
+    expect(screen.getByText('editor_workspace.compare_sample')).toBeInTheDocument();
   });
+  it('opens the real profile manager from the persistent directory footer and returns', async () => {
+    renderConfig();
+    fireEvent.click(screen.getByRole('button', { name: 'SNMP Profiles' }));
+    expect(await screen.findByText('profile-manager')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('back-config'));
+    expect(screen.getByRole('button', { name: 'SNMP Profiles' })).toBeInTheDocument();
+  });
+
+  it('marks a missing file, recovers after restore, and blocks saving a file removed during editing', async () => {
+    mockIsAdmin.mockReturnValue(true);
+    const host = { id: 'dk-1', os: 'linux' };
+    const context = (missing: boolean) => ({ datakit: host, datakitStat: {
+      os_arch: 'linux/amd64', config_info: { inputs: { cpu: {
+        sample_config: 'interval = "10s"', config_dir: '/usr/local/datakit/conf.d',
+        config_paths: [{ path: '/usr/local/datakit/conf.d/cpu.conf', loaded: 2, missing }],
+      } } },
+    } });
+    const view = render(<DkInfoContext.Provider value={context(true)}><Config /></DkInfoContext.Provider>);
+    const file = () => screen.getByText('cpu.conf').closest('button')!;
+    expect(file()).toBeDisabled();
+    expect(screen.getByText('config.disk_file_missing')).toBeInTheDocument();
+    fireEvent.click(file());
+    expect(mockGetDatakitConfig).not.toHaveBeenCalled();
+    view.rerender(<DkInfoContext.Provider value={context(false)}><Config /></DkInfoContext.Provider>);
+    expect(file()).toBeEnabled();
+    fireEvent.click(file());
+    await screen.findByText('interval = "10s"');
+    fireEvent.click(screen.getByRole('button', { name: 'edit edit' }));
+    view.rerender(<DkInfoContext.Provider value={context(true)}><Config /></DkInfoContext.Provider>);
+    expect(screen.getByText('config.disk_file_missing_detail')).toBeInTheDocument();
+    expect(screen.getByText('interval = "10s"')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'save' })).toBeDisabled();
+    expect(mockSaveDatakitConfig).not.toHaveBeenCalled();
+  });
+
 });

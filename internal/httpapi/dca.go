@@ -296,8 +296,9 @@ func getDatakitStats() (*DCAstats, error) {
 		}
 
 		return &DCAstats{
-			DatakitStats: stats,
-			ConfigInfo:   inputs.ConfigInfo,
+			DatakitStats:               stats,
+			ConfigInfo:                 inputs.GetConfigInfo(),
+			SNMPProfileReloadSupported: true,
 		}, nil
 	}
 }
@@ -340,6 +341,16 @@ func getDatakitData() *ws.DataKit {
 			GinLog:         config.Cfg.Logging.GinLog,
 		},
 		Config: string(configJSON),
+	}
+	// Report the inventory with the existing periodic host metadata push so DCA
+	// can filter hosts without issuing a stats request to every connected agent.
+	if stats, err := GetStats(); err == nil {
+		datakitInstance.EnabledInputs = []string{}
+		for name, input := range stats.EnabledInputs {
+			if input.Instances > 0 {
+				datakitInstance.EnabledInputs = append(datakitInstance.EnabledInputs, name)
+			}
+		}
 	}
 
 	ut := usagetrace.GetUsageTraceInstance()
@@ -466,7 +477,8 @@ func dcaReload(c *gin.Context) {
 
 type DCAstats struct {
 	*DatakitStats
-	ConfigInfo inputs.ConfigInfoItem `json:"config_info"`
+	ConfigInfo                 inputs.ConfigInfoItem `json:"config_info"`
+	SNMPProfileReloadSupported bool                  `json:"snmp_profile_reload_supported"`
 }
 
 func getContext(c *gin.Context) dcaContext {

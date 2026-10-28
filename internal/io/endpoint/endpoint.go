@@ -756,6 +756,19 @@ func (ep *EndPoint) SendReq(req *http.Request) (resp *http.Response, err error) 
 	return resp, err
 }
 
+// SendReqNoRedirect sends one request using the configured client without
+// following redirects. Credentials in the target URL must not reach another host.
+func (ep *EndPoint) SendReqNoRedirect(req *http.Request) (*http.Response, error) {
+	if ep.httpCli == nil {
+		return nil, fmt.Errorf("endpoint HTTP client is not initialized")
+	}
+	client := *ep.httpCli
+	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return client.Do(req)
+}
+
 func (ep *EndPoint) doSendReq(req *http.Request) (*http.Response, error) {
 	l.Debugf("send request %q, proxy: %q, cli: %p, timeout: %s",
 		req.URL.String(), ep.proxy, ep.httpCli.Transport, ep.httpTimeout)

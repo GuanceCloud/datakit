@@ -10,6 +10,13 @@ import (
 	"unsafe"
 )
 
+const (
+	natBindingCountMask uint32 = 0xffff0000
+	natSocketClaimFlag  uint32 = 1 << 16
+	natSocketProofFlag  uint32 = natSocketClaimFlag | 1<<15
+	natConflictFlag     uint32 = 2 << 16
+)
+
 type ConnectionInfo struct {
 	Saddr [4]uint32
 	Daddr [4]uint32
@@ -19,11 +26,35 @@ type ConnectionInfo struct {
 	Netns uint32
 	Meta  uint32
 
-	NATDaddr [4]uint32
-	NATDport uint32
+	NATDaddr     [4]uint32
+	NATDport     uint32
+	natConflict  bool
+	listenerRole bool
+	dnsBound     bool
 
 	ProcessName string
 	ServiceName string
+
+	dnsDomain string
+}
+
+// Packet evidence belongs to one allocation, even after its CT tuple is gone.
+// Conflicting proof stays unknown across delayed snapshots and later scans.
+func retainSocketNAT(info *ConnectionInfo, previous ConnectionInfo) {
+	if info.natConflict || previous.natConflict {
+		info.NATDaddr, info.NATDport = [4]uint32{}, 0
+		info.natConflict = true
+	} else if ConnProtocolIsTCP(info.Meta) && info.NATDport == 0 && previous.NATDport != 0 {
+		info.NATDaddr, info.NATDport = previous.NATDaddr, previous.NATDport
+	}
+}
+
+// A DNS candidate belongs to this socket generation, not to a later report's
+// cache contents. Retaining an empty binding avoids guessing from future DNS.
+func retainSocketDNS(info *ConnectionInfo, previous ConnectionInfo) {
+	if ConnProtocolIsTCP(info.Meta) && previous.dnsBound {
+		info.dnsDomain, info.dnsBound = previous.dnsDomain, true
+	}
 }
 
 func ReadConnInfo(conn *ConnectionInfoC, dnatAddr [4]uint32, dnatPort uint32) ConnectionInfo {
@@ -63,7 +94,6 @@ type ConnectionStats struct {
 
 type ConnectionTCPStats struct {
 	StateTransitions uint16
-	Retransmits      int32
 	Rtt              uint32
 	RttVar           uint32
 	ConnectAttempts  uint32
@@ -71,6 +101,7 @@ type ConnectionTCPStats struct {
 	CloseWait        uint32
 	LastAck          uint32
 	TimeWait         uint32
+	Retransmits      int64
 }
 
 type ConncetionClosedInfo struct {
@@ -128,9 +159,7 @@ func ConnDirection2Str(direction uint8) string {
 	case ConnDirectionOutgoing:
 		return DirectionOutgoing
 	default:
-		// Preserve the existing external fallback. Local diagnostics retain
-		// unknown roles until connect, accept or packet evidence resolves them.
-		return DirectionOutgoing
+		return DirectionUnknown
 	}
 }
 
@@ -180,10 +209,22 @@ type ConnFullStats struct {
 	// RttAvgNs         float64
 }
 
-func observedTCPEstablishment(_ ConnectionStats, tcp ConnectionTCPStats) int64 {
-	// Fast Open can return application bytes while still in SYN_SENT/SYN_RECV.
-	// Live socket sampling supplies the state for connections predating attach.
-	if tcp.StateTransitions&(1<<TCP_ESTABLISHED) != 0 {
+// Userspace-only evidence from the generation-validated native state stream.
+// Bits 15..31 belong to NAT proof/publication; keep this marker independent.
+// Sampling an already established socket in BPF does not set this flag.
+const connFlagEstablishedEvent uint32 = 1 << 14
+
+func observedTCPEstablishment(stats ConnectionStats, tcp ConnectionTCPStats) int64 {
+	// Connect/accept or a native ESTABLISHED transition proves a new connection.
+	// I/O can adopt an existing socket; sampling its state or its later FIN must
+	// not manufacture an establishment in this collection window.
+	if tcp.ConnectAttempts == 0 && stats.Flags&connFlagEstablishedEvent == 0 {
+		return 0
+	}
+	// Accept can first observe CLOSE_WAIT after the peer's FIN, or LAST_ACK.
+	// Fast Open data and FIN_WAIT1 still do not prove a completed handshake.
+	const proven = 1<<TCP_ESTABLISHED | 1<<TCP_CLOSE_WAIT | 1<<TCP_LAST_ACK
+	if tcp.StateTransitions&proven != 0 {
 		return 1
 	}
 	return 0

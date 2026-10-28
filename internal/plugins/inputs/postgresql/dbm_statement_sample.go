@@ -21,6 +21,7 @@ import (
 
 type dbmSample struct {
 	Enabled         bool             `toml:"enabled"`
+	ExplainFunction string           `toml:"explain_function"`
 	ExplainCacheTTL datakit.Duration `toml:"explain_cache_ttl"`
 	PlanCacheTTL    datakit.Duration `toml:"plan_cache_ttl"`
 
@@ -94,6 +95,30 @@ func (ipt *Input) collectDbmActivityRows() ([]map[string]any, error) {
 func (ipt *Input) collectSampleActivity(rows []map[string]any, ptsTime time.Time) []*point.Point {
 	pts := make([]*point.Point, 0, len(rows))
 	sampleTimeUS := ptsTime.UnixMicro()
+	blockedSessions := make(map[int64]map[int64]struct{})
+	waitingSessions := make(map[int64]bool)
+	for _, row := range rows {
+		pid := cast.ToInt64(row["pid"])
+		if pid <= 0 {
+			continue
+		}
+		blockingPIDs := strings.Trim(strings.TrimSpace(cast.ToString(row["blocking_pids"])), "{}")
+		for _, value := range strings.Split(blockingPIDs, ",") {
+			blocker, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+			if err != nil || blocker < 0 {
+				continue
+			}
+			waitingSessions[pid] = true
+			// PID 0 represents a prepared transaction, not a sampled session.
+			if blocker == 0 || blocker == pid {
+				continue
+			}
+			if blockedSessions[blocker] == nil {
+				blockedSessions[blocker] = make(map[int64]struct{})
+			}
+			blockedSessions[blocker][pid] = struct{}{}
+		}
+	}
 	for _, row := range rows {
 		kvs := ipt.getKVs()
 		opts := ipt.getKVsOpts(point.Logging)
@@ -132,26 +157,21 @@ func (ipt *Input) collectSampleActivity(rows []map[string]any, ptsTime time.Time
 		queryStart := cast.ToInt64(row["query_start"])
 		xactStart := cast.ToInt64(row["xact_start"])
 		stateChange := cast.ToInt64(row["state_change"])
-		state := strings.TrimSpace(strings.ToLower(cast.ToString(row["state"])))
-
-		if queryStart > 0 {
-			switch state {
-			case "idle", "idle in transaction":
-				if stateChange >= queryStart {
-					kvs = kvs.Set("duration", stateChange-queryStart)
-				} else {
-					kvs = kvs.Set("duration", int64(0))
-				}
-			default:
-				if rowNow >= queryStart {
-					kvs = kvs.Set("duration", rowNow-queryStart)
-				} else {
-					kvs = kvs.Set("duration", int64(0))
-				}
-			}
+		if queryStart > 0 && rowNow >= queryStart {
+			kvs = kvs.Set("duration", rowNow-queryStart)
 		} else {
 			kvs = kvs.Set("duration", int64(0))
 		}
+		pid := cast.ToInt64(row["pid"])
+		backendStart := cast.ToInt64(row["backend_start"])
+		if pid > 0 && backendStart > 0 && queryStart > 0 {
+			identity := fmt.Sprintf("%d:%d:%d", pid, backendStart, queryStart)
+			kvs = kvs.Set("exec_id", generateQuerySignature(cast.ToString(row["datname"]), "", identity))
+		}
+		blockedCount := int64(len(blockedSessions[pid]))
+		kvs = kvs.Set("is_blocking", blockedCount > 0)
+		kvs = kvs.Set("is_waiting", waitingSessions[pid])
+		kvs = kvs.Set("blockers_count", blockedCount)
 
 		if xactStart > 0 && rowNow >= xactStart {
 			kvs = kvs.Set("tx_duration", rowNow-xactStart)
@@ -324,15 +344,16 @@ func (ipt *Input) getNewPGStatActivityRows(queryColumns []string) ([]map[string]
 			queryTruncated := getPGActivityQueryTruncationState(query, trackActivityQuerySize)
 			normalized, err := normalizer.Normalize(query)
 			if err != nil {
-				l.Warnf("normalize dbm activity sql failed: %s", err.Error())
-				continue
+				l.Debugf("normalize dbm activity sql failed: %s", err.Error())
+				newRow["statement"] = "ERROR: failed to obfuscate"
+			} else {
+				if normalized.Hash == "" {
+					continue
+				}
+				newRow["statement"] = normalized.Text
+				newRow["query_signature"] = generateQuerySignature(datname, usename, normalized.Text)
+				newRow["normalized_query_hash"] = normalized.Hash
 			}
-			if normalized.Hash == "" {
-				continue
-			}
-			newRow["statement"] = normalized.Text
-			newRow["query_signature"] = generateQuerySignature(datname, usename, normalized.Text)
-			newRow["normalized_query_hash"] = normalized.Hash
 			newRow["query_truncated"] = queryTruncated
 		}
 		newRow["wait_group"] = getPGActivityWaitGroup(newRow)

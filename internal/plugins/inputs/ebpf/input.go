@@ -231,6 +231,18 @@ func appendNetworkPathArgs(args []string, ipt *Input) []string {
 	return args
 }
 
+// The external input supplies an explicit environment. Keep collector-specific
+// settings from the parent; explicit inputs.ebpf.envs entries take precedence.
+func appendInheritedEBPFEnvs(envs, inherited []string) []string {
+	result := make([]string, 0, len(envs))
+	for _, env := range inherited {
+		if strings.HasPrefix(env, "DK_EBPF_") {
+			result = append(result, env)
+		}
+	}
+	return append(result, envs...)
+}
+
 func appendNetworkPathEnvs(envs []string, ipt *Input) []string {
 	if ipt == nil || !ipt.NetworkPathEnabled || ipt.NetworkPathToken == "" {
 		return envs
@@ -284,9 +296,7 @@ loop:
 	if ipt.Input.Args == nil {
 		ipt.Input.Args = []string{}
 	}
-	if ipt.Input.Envs == nil {
-		ipt.Input.Envs = []string{}
-	}
+	ipt.Input.Envs = appendInheritedEBPFEnvs(ipt.Input.Envs, os.Environ())
 	for _, arg := range ipt.Input.Args {
 		haveHostNameArg = matchHost.MatchString(arg)
 		if haveHostNameArg {
@@ -786,6 +796,8 @@ func init() { //nolint:gochecknoinits
 			NetlogMetricOnly: true,
 		}
 		ret.Input.Election = false
+		// Allow probe detach and final capture/output draining before fallback kill.
+		ret.Input.ShutdownGrace = 20 * time.Second
 		return ret
 	})
 }

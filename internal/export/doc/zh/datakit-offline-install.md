@@ -171,11 +171,11 @@ proxy -->> dw: Proxy request to DataWay
 
 下载完后，应该有以下文件（此处 *[OS-ARCH]* 指特定平台的安装包，如 `linux-amd64`）：
 
-- *datakit-[OS-ARCH].tar.gz*
-- *dk_upgrader-[OS-ARCH].tar.gz*
+- *datakit-[OS-ARCH]-{{.Version}}.tar.gz*
+- *dk_upgrader-[OS-ARCH]-{{.Version}}.tar.gz*
 - *installer-[OS-ARCH]* 或 *installer-[OS-ARCH].exe*
 - *data.tar.gz*
-- *datakit-apm-inject-[OS-ARCH].tar.gz*
+- *datakit-apm-inject-[OS-ARCH]-{{.Version}}.tar.gz*
 
 将这些文件拷贝到对应机器上（通过 U 盘或 `scp` 等命令）。
 
@@ -374,6 +374,17 @@ nginx -s reload # reload 配置
       wget https://static.<<<custom_key.brand_main_domain>>>${sources[$i]} -O ${sources[$i]}
     done
     ```
+
+`dk_upgrader` 包应保留版本号，并与要安装的 DataKit 版本一致，例如 *dk_upgrader-linux-amd64-{{.Version}}.tar.gz*。安装器优先下载带版本号的包，仅在该文件返回 HTTP 404 时尝试同目录下的 *dk_upgrader-linux-amd64.tar.gz*，以兼容只保存无版本号包的旧离线源。
+
+如果使用旧版安装器，仍因请求无版本号的 `dk_upgrader` 包而返回 HTTP 404，可在文件服务器上复制同版本的包作为兼容文件。以下以 Linux amd64、文件目录为 */datakit* 为例：
+
+```shell
+cp /datakit/dk_upgrader-linux-amd64-{{.Version}}.tar.gz \
+   /datakit/dk_upgrader-linux-amd64.tar.gz
+```
+
+确认 `http://[Nginx-Server]:8080/datakit/dk_upgrader-linux-amd64.tar.gz` 可以下载后，重新执行原安装命令。其它平台请替换相应的系统和架构名称。
 
 #### 安装 {#advance-install}
 

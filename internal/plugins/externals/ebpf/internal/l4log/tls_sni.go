@@ -32,9 +32,24 @@ func (v *PValue) observeTLSSNI(txRx int8, payload []byte, k *PMeta, nsUID string
 	if v == nil || k == nil || txRx != directionTX || len(payload) == 0 {
 		return
 	}
-	if v.tlsSNI.found || v.tlsSNI.exhausted {
+	if v.tlsSNIDone {
 		return
 	}
+	if v.tlsSNI == nil {
+		// A fragmented ClientHello still starts with a handshake record type.
+		// Plaintext needs neither a TLS buffer nor six packets of probing.
+		if payload[0] != tlsRecordTypeHandshake {
+			v.tlsSNIDone = true
+			return
+		}
+		v.tlsSNI = &tlsClientHelloState{}
+	}
+	// Once a probe is complete no TLS parser state belongs to the connection.
+	defer func() {
+		if v.tlsSNI.found || v.tlsSNI.exhausted {
+			v.tlsSNIDone, v.tlsSNI = true, nil
+		}
+	}()
 
 	v.tlsSNI.packets++
 	v.tlsSNI.totalSize += len(payload)

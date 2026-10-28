@@ -159,11 +159,36 @@ func TestSelectSpanAttrsUsesCurrentSemanticNames(t *testing.T) {
 		{"db.statement", "db.query.text", "db_statement"},
 		{"http.method", "http.request.method", "http_method"},
 		{"http.status_code", "http.response.status_code", "http_status_code"},
-		{"messaging.operation", "messaging.operation.name", "messaging_operation"},
+		{"http.request_content_length", "http.request.body.size", "http_request_content_length"},
+		{"http.response_content_length", "http.response.body.size", "http_response_content_length"},
+		{"http.resend_count", "http.request.resend_count", "http_resend_count"},
+		{"http.client_ip", "client.address", "client_address"},
+		{"net.protocol.name", "network.protocol.name", "net_protocol_name"},
+		{"net.protocol.version", "network.protocol.version", "net_protocol_version"},
+		{"net.transport", "network.transport", "network_transport"},
+		{"net.sock.peer.addr", "network.peer.address", "network_peer_address"},
+		{"net.sock.peer.port", "network.peer.port", "network_peer_port"},
+		{"net.sock.host.addr", "network.local.address", "network_local_address"},
+		{"net.sock.host.port", "network.local.port", "network_local_port"},
+		{"peer.service", "service.peer.name", "peer_service"},
+		{"deployment.environment", "deployment.environment.name", "env"},
+		{"code.function", "code.function.name", "code_function"},
+		{"code.lineno", "code.line.number", "code_lineno"},
+		{"code.column", "code.column.number", "code_column"},
+		{"code.filepath", "code.file.path", "code_filepath"},
+		{"messaging.operation", "messaging.operation.type", "messaging_operation"},
+		{"messaging.destination", "messaging.destination.name", "messaging_destination_name"},
+		{"messaging.client_id", "messaging.client.id", "messaging_client_id"},
+		{"messaging.message.payload_size_bytes", "messaging.message.body.size", "messaging_message_payload_size_bytes"},
 		{"rpc.system", "rpc.system.name", "rpc_system"},
+		{"rpc.grpc.status_code", "rpc.response.status_code", "rpc_grpc_status_code"},
 	}
 	attrs := make([]*common.KeyValue, 0, len(pairs)*2)
+	assert.Equal(t, "messaging_operation_name", otelPubAttrs["messaging.operation.name"])
 	for _, pair := range pairs {
+		assert.Equal(t, pair.alias, otelPubAttrs[pair.legacy], pair.legacy)
+		assert.Equal(t, pair.alias, otelPubAttrs[pair.current], pair.current)
+
 		attrs = append(attrs, stringTraceAttr(pair.legacy, "legacy"))
 		attrs = append(attrs, stringTraceAttr(pair.current, "current"))
 	}

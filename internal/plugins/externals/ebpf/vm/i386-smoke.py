@@ -32,6 +32,16 @@ def strip_live_progress(serial):
     return re.sub(r"\n?FIXTURE_PROGRESS_BEGIN\n.*?FIXTURE_PROGRESS_END\n?", "\n", serial, flags=re.S)
 
 
+def nat_service_matches(tags, port, backend):
+    if tags.get("dst_port") == port:
+        return True
+    # Unknown roles retain their NAT endpoint and namespace, without a guessed
+    # service port. Exact bytes and translated endpoints are checked below.
+    return (tags.get("direction") == "unknown" and
+            tags.get("src_port") == "*" and tags.get("dst_port") == "*" and
+            tags.get("dst_nat_port") == backend)
+
+
 def validate(serial, nat, connections=20, retrans=False, stall=0, fail_uploads=0, pressure=False, arch="386", l7=False, api_state_pressure=False, cpu_hotplug=False, tls=True, zero_copy_rounds=1):
     serial = strip_live_progress(serial)
     if "VM_DONE" not in serial or "FIXTURE_TRAFFIC_DONE" not in serial:
@@ -39,7 +49,8 @@ def validate(serial, nat, connections=20, retrans=False, stall=0, fail_uploads=0
     if "BPF_CHECK_DONE" not in serial:
         raise ValueError("compiled BPF objects were not verified")
     errors = ["FIXTURE_FAILED", "BPF_CHECK_FAILED", "verification failed", "unaligned 64-bit atomic",
-              "start netflow runtime:", "resolve requested httpflow", "start requested httpflow", "kernel offset guess exhausted", "COLLECTOR_SHUTDOWN_TIMEOUT", "DEBUG_FETCH_FAILED", "METRICS_FETCH_FAILED", "panic:"]
+              "start netflow runtime:", "resolve requested httpflow", "start requested httpflow", "kernel offset guess exhausted", "COLLECTOR_SHUTDOWN_TIMEOUT", "DEBUG_FETCH_FAILED", "METRICS_FETCH_FAILED", "panic:",
+              "soft lockup", "hard LOCKUP", "Kernel panic"]
     if nat:
         errors += ["skip conntrack", "continue without conntrack", "unknown symbol in module"]
     for error in errors:
@@ -108,8 +119,10 @@ def validate(serial, nat, connections=20, retrans=False, stall=0, fail_uploads=0
             raise ValueError(f"Fast Open data was confused with an established handshake: {totals}")
     followup = re.search(r"NAT_CROSS_DONE netns=net:\[(\d+)\]",serial)
     if followup:
-        for ns,port,protocol,backend,size in [(followup[1],"19091","tcp","18289",64),(followup[1],"19091","udp","18389",32),(None,"19088","tcp","18288",32),(followup[1],"19091","udp_reuse","18389",320)]:
-            selected=[(t,f) for t,f in points if t.get("dst_port")==port and t.get("transport")==protocol.replace("_reuse", "") and (protocol != "udp_reuse" or t.get("src_port")=="20012") and (protocol != "udp" or t.get("src_port")!="20012") and (ns is None or t.get("netns")==ns)]
+        # Client ports are intentionally rolled up. The two UDP fixtures share
+        # the same aggregate, so preserve their combined byte/NAT requirement.
+        for ns,port,protocol,backend,size in [(followup[1],"19091","tcp","18289",64),(followup[1],"19091","udp","18389",352),(None,"19088","tcp","18288",32)]:
+            selected=[(t,f) for t,f in points if nat_service_matches(t, port, backend) and t.get("transport")==protocol and (ns is None or t.get("netns")==ns)]
             if not selected or any(t.get("dst_nat_ip")!="10.23.0.1" or t.get("dst_nat_port")!=backend for t,f in selected if f.get("bytes_written",0) or f.get("bytes_read",0)):
                 raise ValueError(f"NAT followup {port}/{protocol}: endpoint missing or incorrect")
             for field in ["bytes_written","bytes_read"]:
@@ -125,7 +138,7 @@ def validate(serial, nat, connections=20, retrans=False, stall=0, fail_uploads=0
         raise ValueError("netflow namespace does not match the kernel namespace identifier")
     for index, ns, tcp_backend, udp_backend in identities:
         for protocol, backend, size in [("tcp",tcp_backend,32),("udp",udp_backend,16)]:
-            selected=[(t,f) for t,f in points if t.get("netns")==ns and t.get("transport")==protocol and t.get("dst_port")=="19089"]
+            selected=[(t,f) for t,f in points if t.get("netns")==ns and t.get("transport")==protocol and nat_service_matches(t, "19089", backend)]
             if not selected or any(t.get("dst_nat_ip")!="10.23.0.1" or t.get("dst_nat_port")!=backend for t,f in selected if f.get("bytes_written",0) or f.get("bytes_read",0)):
                 raise ValueError(f"NAT identity namespace {ns} {protocol}: missing or crossed backend")
             if any(sum(f.get(field,0) for _,f in selected)!=size for field in ["bytes_written","bytes_read"]):
@@ -147,13 +160,21 @@ def validate(serial, nat, connections=20, retrans=False, stall=0, fail_uploads=0
             selected=[f for t,f in points if t.get("family")==family and t.get("transport")=="udp" and (t.get("src_port")==local if local else t.get("dst_port")==remote)]
             if sum(f.get("bytes_"+metric,0) for f in selected)!=7 or sum(f.get("packets_"+metric,0) for f in selected)!=packets:
                 raise ValueError(f"{family} UDP cork {side} lost tuple/bytes or confused calls with datagrams")
-    for port, local, size in [(40000, 20000, 64), (40002, 20002, 4096), (40004, 20004, 64)]:
-        client = [f for t, f in points if t.get("dst_port") == str(port) and t.get("src_port") == str(local) and t.get("conn_side") == "client"]
-        server = [f for t, f in points if t.get("src_port") == str(port) and t.get("dst_port") == str(local) and t.get("conn_side") == "server"]
+    for port, size in [(40000, 64), (40002, 4096), (40004, 64)]:
+        client = [f for t, f in points if t.get("dst_port") == str(port) and t.get("src_port") == "*" and t.get("conn_side") == "client"]
+        server = [f for t, f in points if t.get("src_port") == str(port) and t.get("dst_port") == "*" and t.get("conn_side") == "server"]
         if sum(f.get("bytes_written", 0) for f in client) != size or sum(f.get("bytes_read", 0) for f in client) != 32 or sum(f.get("tcp_closed", 0) for f in client) != 1:
             raise ValueError(f"TCP port {port}: role, sendfile/shared-FD or MSG_PEEK accounting failed")
         if sum(f.get("bytes_read", 0) for f in server) != size or sum(f.get("tcp_closed", 0) for f in server) != 1:
             raise ValueError(f"TCP port {port}: accepted socket role or bytes failed")
+    if "LATE_ACCEPT_HALF_CLOSE_DONE" in serial:
+        for family in ["IPv4", "IPv6"]:
+            for role in ["client", "server"]:
+                selected = [f for t, f in points if t.get("family") == family and t.get("conn_side") == role and (t.get("src_port") if role == "server" else t.get("dst_port")) == "40034"]
+                totals = {metric: sum(f.get(metric, 0) for f in selected) for metric in ["bytes_read", "bytes_written", "tcp_established", "tcp_closed"]}
+                if totals != {"bytes_read": 64, "bytes_written": 64, "tcp_established": 8, "tcp_closed": 8}:
+                    raise ValueError(f"late accept {family} {role}: {totals}")
+        result["late_accept_half_close"] = {"connections_per_family": 8, "bytes_per_direction_per_family": 64}
     if fail_uploads:
         hashes = re.findall(r"UPLOAD_REJECTED sha256=(\w+)",serial)
         replay = re.findall(r"UPLOAD_REPLAYED sha256=(\w+)",serial)
@@ -361,41 +382,46 @@ def validate(serial, nat, connections=20, retrans=False, stall=0, fail_uploads=0
                     totals=tuple(sum(f.get(k,0) for f in rows) for k in ["count","client_sent","server_sent"])
                     if totals!=(zero_copy_rounds,request*zero_copy_rounds,response*zero_copy_rounds):
                         raise ValueError(f"zero-copy fixed body id={i} {side}: {totals}")
+            # sendfile/splice expose byte ranges, not HTTP headers. Preserve
+            # exact transactions where headers are observed; missing framing
+            # must remain an explicit gap rather than a reconstructed success.
             for path in ["/zerocopy-hidden","/zerocopy-later"]:
                 expected_request=len(f"GET {path} HTTP/1.1\r\nHost: native.test\r\n\r\n")
                 for side in ["client","server"]:
                     rows=[f for t,f,p in http_points if t.get("server_port")=="40022" and t.get("conn_side")==side and p==path]
                     totals=tuple(sum(f.get(k,0) for f in rows) for k in ["count","client_sent","server_sent"])
-                    if totals!=(zero_copy_rounds,expected_request*zero_copy_rounds,38*zero_copy_rounds):
-                        raise ValueError(f"zero-copy complete header {path} {side}: {totals}")
-            chunks="800\r\n"+"c"*2048+"\r\n800\r\n"+"d"*2048+"\r\n0\r\nTrace-End: yes\r\n\r\n"
-            for path,request,response in [
-                ("/zerocopy-chunked",len("POST /zerocopy-chunked HTTP/1.1\r\nHost: native.test\r\nTransfer-Encoding: chunked\r\n\r\n"+chunks),len("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"+chunks)),
-                ("/zerocopy-after-chunk",len("GET /zerocopy-after-chunk HTTP/1.1\r\nHost: native.test\r\n\r\n"),38)]:
-                for side in ["client","server"]:
-                    rows=[f for t,f,p in http_points if t.get("server_port")=="40024" and t.get("conn_side")==side and p==path]
-                    totals=tuple(sum(f.get(k,0) for f in rows) for k in ["count","client_sent","server_sent"])
-                    if totals!=(zero_copy_rounds,request*zero_copy_rounds,response*zero_copy_rounds):
-                        raise ValueError(f"zero-copy chunk framing {path} {side}: {totals}")
-            for side in ["client","server"]:
-                rows=[f for t,f,p in http_points if t.get("server_port")=="40026" and t.get("conn_side")==side and p=="/zerocopy-mapped"]
-                totals=tuple(sum(f.get(k,0) for f in rows) for k in ["count","client_sent","server_sent"])
-                if totals!=(zero_copy_rounds,52*zero_copy_rounds,38*zero_copy_rounds):
-                    raise ValueError(f"zero-copy dual-stack header {side}: {totals}")
+                    expected=(0,0,0) if side=="client" else (zero_copy_rounds,expected_request*zero_copy_rounds,38*zero_copy_rounds)
+                    if totals!=expected:
+                        raise ValueError(f"zero-copy observed header {path} {side}: {totals}, expected {expected}")
+            if any(t.get("server_port")=="40022" and t.get("conn_side")=="client" for t,f,p in http_points):
+                raise ValueError("unobserved sendfile request header produced a client transaction")
             if "ZERO_COPY_SHUTDOWN_DONE" not in serial:
                 raise ValueError("zero-copy shutdown traffic did not complete")
-            for side in ["client","server"]:
-                rows=[f for t,f,p in http_points if t.get("server_port")=="40028" and t.get("conn_side")==side and p=="/zerocopy-shutdown"]
-                totals=tuple(sum(f.get(k,0) for f in rows) for k in ["count","client_sent","server_sent"])
-                if totals!=(1,54,38):
-                    raise ValueError(f"zero-copy shutdown header {side}: {totals}")
-            if not re.search(r'l7_payload_bytes_recovered_total [1-9]',serial):
-                raise ValueError("packet payload backend did not recover any bytes")
+            unavailable_ports={"40024","40026","40028"}
+            if any(t.get("server_port") in unavailable_ports for t,f,p in http_points):
+                raise ValueError("unobserved sendfile request/response framing produced a complete transaction")
+            chunks="800\r\n"+"c"*2048+"\r\n800\r\n"+"d"*2048+"\r\n0\r\nTrace-End: yes\r\n\r\n"
+            chunk_request=len("POST /zerocopy-chunked HTTP/1.1\r\nHost: native.test\r\nTransfer-Encoding: chunked\r\n\r\n"+chunks)+len("GET /zerocopy-after-chunk HTTP/1.1\r\nHost: native.test\r\n\r\n")
+            chunk_response=len("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"+chunks)+38
+            # L7's observation boundary must not weaken independent netflow
+            # byte accounting, including the traffic immediately before shutdown.
+            for port,written,read,rounds in [("40022",103,76,zero_copy_rounds),("40024",chunk_request,chunk_response,zero_copy_rounds),("40026",52,38,zero_copy_rounds),("40028",54,38,1)]:
+                for side in ["client","server"]:
+                    rows=[f for t,f in points if t.get("server_port")==port and t.get("conn_side")==side and t.get("transport")=="tcp"]
+                    actual=tuple(sum(f.get(k,0) for f in rows) for k in ["bytes_written","bytes_read"])
+                    expected=(written*rounds,read*rounds) if side=="client" else (read*rounds,written*rounds)
+                    if actual!=expected:
+                        raise ValueError(f"zero-copy TCP bytes {port} {side}: {actual}, expected {expected}")
+            for event,reason in [("decoder","uncaptured_protocol_start"),("http_stream","truncated_(?:header|framing)")]:
+                if not re.search(rf'bpf_events_dropped_total\{{component="l7flow",event="{event}",reason="{reason}"\}} [1-9]',serial):
+                    raise ValueError(f"metadata-only framing gap was not reported: {event}/{reason}")
+            if re.search(r'l7_payload_bytes_recovered_total [1-9]',serial):
+                raise ValueError("removed supplemental L7 packet backend is still recovering payload")
             if re.search(r'bpf_events_dropped_total\{component="l7flow",event="kernel",reason="stream_order"\} [1-9]',serial):
                 raise ValueError("ordinary or zero-copy I/O was rejected as a stream-order failure")
             if re.search(r'bpf_events_dropped_total\{component="l7flow",event="event_sequence",reason="(?:gap|wire_gap|close_wire_gap|late|duplicate_wire_range)"\} [1-9]',serial):
                 raise ValueError("normal L7 streams produced continuity or ordering rejections")
-            result["l7_zero_copy"]={"fixed_body_sides":6,"full_header_sides":4,"chunked_sides":4,"mapped_sides":2,"shutdown_sides":2,"go_http_requests_per_family":connections,"rounds":zero_copy_rounds}
+            result["l7_zero_copy"]={"fixed_body_sides":6,"observed_header_sides":2,"unobserved_header_exports":0,"tcp_bytes_checked":True,"gap_counters_checked":True,"go_http_requests_per_family":connections,"rounds":zero_copy_rounds}
         if tls:
             for port in range(18443,18447):
                 for side in ["client","server"]:
@@ -413,6 +439,23 @@ def validate(serial, nat, connections=20, retrans=False, stall=0, fail_uploads=0
                     totals=tuple(sum(f.get(k,0) for f in samples) for k in ["count","client_sent","server_sent"])
                     if totals!=(1,39+len(label),40):
                         raise ValueError(f"{label} pipeline {path} {side}: {totals}")
+        http_soak = re.search(r"SOAK_HTTP_DONE requests=(\d+) bytes=(\d+)", serial)
+        if http_soak:
+            requests, expected_bytes = map(int, http_soak.groups())
+            if not soak or requests < 1 or expected_bytes != requests*128 or expected_bytes != int(soak[4]):
+                raise ValueError("HTTP soak fixture totals disagree with application byte accounting")
+            for side in ["client", "server"]:
+                port = "40015" if soak_nat and side == "client" else "40014"
+                rows = [f for t,f,path in http_points if t.get("server_port")==port and t.get("conn_side")==side and path=="/soak-http"]
+                totals = tuple(sum(f.get(k,0) for f in rows) for k in ["count","client_sent","server_sent"])
+                if totals != (requests, expected_bytes, expected_bytes) or any(f.get("status_code") != 200 for f in rows):
+                    raise ValueError(f"continuous HTTP soak {side}: {totals}, expected {(requests,expected_bytes,expected_bytes)}")
+            if soak_nat:
+                client_rows = [(t,f) for t,f,path in http_points if t.get("server_port")=="40015" and t.get("conn_side")=="client" and path=="/soak-http"]
+                missing_nat = sum(f.get("count",0) for t,f in client_rows if t.get("dst_nat_ip")!="10.23.0.1" or t.get("dst_nat_port")!="40014")
+                if missing_nat:
+                    raise ValueError(f"continuous HTTP soak client NAT missing/wrong: {missing_nat} transactions")
+            result["http_soak"] = {"requests": requests, "sides": requests*2, "bytes_each_direction": expected_bytes, "client_nat_checked": bool(soak_nat)}
         if "CONCURRENT_CASE_OK requests=128" in serial:
             for i in range(128):
                 for side in ["client", "server"]:
@@ -458,9 +501,17 @@ def validate_network_diagnostics(serial, require_queues=False, pressure=False, f
             elif lp.startswith("netflow,") and "dst_port=18080," in lp:
                 normal.append(lp)
     types = {e["problem_type"] for e in events}
-    required = {"connect_unreachable", "io_refused", "io_message_size", "dns_error_response", "dns_no_response", "tcp_received_reset", "listener_overflow"}
+    required = {"connect_unreachable", "io_refused", "io_message_size", "dns_error_response", "dns_no_response", "listener_overflow"}
     if not required <= types:
         raise ValueError(f"missing network evidence: {required-types}; observed={types}")
+    # Single resets are evidence on hard-error logs; standalone reset clues
+    # require repeated observations under the current diagnostic log policy.
+    if not any(e["entity"].get("protocol") == "tcp" and
+               e["entity"].get("service_port") == 40010 and
+               e["problem_type"] in {"tcp_received_reset", "io_reset", "tcp_socket_error"} and
+               any(sample.get("received_resets", 0) > 0 for sample in e["samples"])
+               for e in events):
+        raise ValueError("reset fixture did not report received-reset evidence on TCP port 40010")
     for e in events:
         for sample in e["samples"]:
             if "query=missing.example.test" in sample.get("detail", ""):
@@ -487,8 +538,20 @@ def validate_network_diagnostics(serial, require_queues=False, pressure=False, f
             if not any(capability+"_available=true" in lp for lp in metrics):
                 raise ValueError(f"verified {capability} was unavailable")
         samples = [s for e in events for s in e["samples"]]
-        if not any(s.get("state") == "ESTABLISHED" and s.get("queue_values_available") and
-                   s.get("unsent_bytes", 0) > 0 and s.get("send_window_bytes") == 0 for s in samples):
+        zero_window = any(s.get("state") == "ESTABLISHED" and s.get("queue_values_available") and
+                          s.get("unsent_bytes", 0) > 0 and s.get("send_window_bytes") == 0 for s in samples)
+        # A single probe is intentionally below the diagnostic log threshold.
+        # Its contemporaneous socket snapshot must still prove the real queue.
+        for line in serial.splitlines():
+            if not line.startswith("TCP_DIAGNOSTICS port=40016 "):
+                continue
+            snapshot = json.loads(line.split(" ", 2)[2])
+            zero_window |= any(row["tcp"]["state"] == "ESTABLISHED" and
+                               row["faults"]["Flags"] & 4 and
+                               row["faults"]["UnsentBytes"] > 0 and
+                               row["faults"]["SendWindow"] == 0
+                               for row in snapshot["connections"])
+        if not zero_window:
             raise ValueError("zero-window fixture did not expose actual unsent bytes with a closed window")
         for s in samples:
             if s.get("state") == "CLOSE" and (s.get("queue_values_available") or
@@ -514,10 +577,14 @@ def main():
     parser.add_argument("--memory",type=int,default=512,help="isolated guest RAM in MiB (256..4096)")
     parser.add_argument("--zero-copy-rounds",type=int,default=1,help="repeat all zero-copy HTTP cases (1..100) with exact count validation")
     parser.add_argument("--l7-delay", type=int, default=50, help="start native L7 traffic after this many guest seconds")
+    parser.add_argument("--l7-idle-seconds", type=int, default=0, help="pause the concurrent keep-alive L7 fixture halfway through its requests; include this time in --duration")
     parser.add_argument("--l7",action="store_true",help="native OpenSSL/vector fixture overlay")
     parser.add_argument("--l7-no-tls",action="store_true",help="enable plaintext L7 while verifying TLS remains disabled")
     parser.add_argument("--tls-only",action="store_true",help="request httpflow-tls without the httpflow option")
+    parser.add_argument("--soak-http", action="store_true", help="use valid 128-byte HTTP exchanges throughout the soak and require exact L7 transaction/byte totals")
     parser.add_argument("--soak-nat", action="store_true", help="route the sustained TCP workload through DNAT")
+    parser.add_argument("--soak-ipvs", action="store_true", help="use real IPVS NAT instead of iptables for the strict NAT soak; disposable VM requires ip_vs/ip_vs_rr modules and conntrack=1")
+    parser.add_argument("--nat-reuse-stall", action="store_true", help="disposable VM only: reuse 1024 source ports and pause userspace collection for 8 seconds during NAT traffic")
     parser.add_argument("--soak-seconds", type=int, default=0, help="continuous concurrent TCP workload duration")
     parser.add_argument("--soak-concurrency", type=int, default=16, help="simultaneous sustained TCP clients")
     parser.add_argument("--late-attach", action="store_true", help="resume sockets established before collector attachment")
@@ -571,6 +638,14 @@ def main():
         parser.error("L7 identity pressure requires --l7 and a separate run from netflow pressure/restart/stall")
     if args.restart and args.fail_uploads:
         parser.error("pending output is memory-only: test upload retry and restart separately")
+    if args.soak_http and (not args.l7 or args.soak_seconds < 1):
+        parser.error("--soak-http requires --l7 and positive --soak-seconds")
+    if args.soak_http and args.cpu_hotplug and args.soak_seconds < 8:
+        parser.error("active HTTP soak hotplug requires at least eight seconds of traffic")
+    if args.soak_ipvs and not args.soak_nat:
+        parser.error("--soak-ipvs requires --soak-nat")
+    if args.nat_reuse_stall and (not args.soak_nat or args.soak_seconds < 60 or args.stall or args.restart):
+        parser.error("--nat-reuse-stall requires a >=60-second NAT soak without other stall/restart modes")
     if args.soak_nat and (not args.nat or args.soak_seconds < 1):
         parser.error("--soak-nat requires --nat and positive --soak-seconds")
     if args.soak_seconds < 0 or args.soak_concurrency < 1 or args.soak_concurrency > 256:
@@ -607,7 +682,7 @@ def main():
     resource_start = ""
     resource_dump = ""
     if args.resource_sampling:
-        resource_start = r"""(while kill -0 "$collector" 2>/dev/null; do { printf 'RESOURCE_SAMPLE uptime='; cut -d' ' -f1 /proc/uptime; printf 'PID=%s\n' "$collector"; cat /proc/"$collector"/stat /proc/"$collector"/io /proc/"$collector"/status 2>/dev/null; printf 'FD='; ls /proc/"$collector"/fd 2>/dev/null | wc -l; } >/capture/resource-latest.txt; cat /capture/resource-latest.txt >>/capture/resources.txt; { printf '\nRESOURCE_LIVE_BEGIN\n'; cat /capture/resource-latest.txt; printf 'RESOURCE_LIVE_END\n'; printf 'FIXTURE_PROGRESS_BEGIN\n%s\nFIXTURE_PROGRESS_END\n' "$(tail -n 12 /capture/fixture.log 2>/dev/null || true)"; } >/dev/ttyS1; sleep """ + str(args.resource_sampling) + "; done) &"
+        resource_start = r"""(while kill -0 "$collector" 2>/dev/null; do { printf 'RESOURCE_SAMPLE uptime='; cut -d' ' -f1 /proc/uptime; printf 'PID=%s\n' "$collector"; cat /proc/"$collector"/stat /proc/"$collector"/io /proc/"$collector"/status 2>/dev/null; printf 'FD='; ls /proc/"$collector"/fd 2>/dev/null | wc -l; } >/capture/resource-latest.txt; cat /capture/resource-latest.txt >>/capture/resources.txt; { printf '\nRESOURCE_LIVE_BEGIN\n'; cat /capture/resource-latest.txt; printf 'RESOURCE_LIVE_END\n'; printf 'FIXTURE_PROGRESS_BEGIN\n%s\nFIXTURE_PROGRESS_END\n' "$(tail -n 12 /capture/fixture.log 2>/dev/null || true)"; } >/dev/ttyS1; sleep """ + str(args.resource_sampling) + "; done) &\nresource_sampler=$!"
         resource_dump = r"printf '\nRESOURCE_IO_BEGIN\n'; cat /capture/resources.txt || true"
     l7_ready_pattern = "api tracer starting" if args.l7_no_tls else "attached .* library probes to .*libssl"
     collector_cmd = f"/usr/local/datakit/externals/datakit-ebpf run --enabled {features} --netflow-udp {('--l7net-enabled httpflow' if args.l7_no_tls else '--l7net-enabled httpflow-tls' if args.tls_only else '--l7net-enabled httpflow,httpflow-tls') if args.l7 else ''} --datakit-apiserver 127.0.0.1:9529 --interval 60s --log-level debug --log /tmp/collector.log --pprof-host 127.0.0.1 --pprof-port 6060"
@@ -617,6 +692,15 @@ def main():
         cpu = args.cpus - 1
         stages += ["sleep 35", f"echo 1 > /sys/devices/system/cpu/cpu{cpu}/online", "sleep 3", f"echo 0 > /sys/devices/system/cpu/cpu{cpu}/online", "sleep 2", f"echo 1 > /sys/devices/system/cpu/cpu{cpu}/online", f"taskset {1 << cpu:x} /tlsfixture {max(0,args.l7_delay-40)} >/capture/tls.log 2>&1 &"]
         wait_start = 40
+        if args.soak_http:
+            # Repeat after the HTTP soak is active, including migration back
+            # onto a CPU whose perf ring has just been replaced.
+            stages += ["for attempt in $(seq 1 120); do grep -q '^SOAK_HTTP_BEGIN$' /capture/fixture.log && break; sleep 1; done",
+                       "grep -q '^SOAK_HTTP_BEGIN$' /capture/fixture.log",
+                       f"sleep {args.soak_seconds // 2}", "echo SOAK_HTTP_HOTPLUG_BEGIN >>/capture/soak-hotplug.log",
+                       f"echo 0 > /sys/devices/system/cpu/cpu{cpu}/online", "sleep 2",
+                       f"echo 1 > /sys/devices/system/cpu/cpu{cpu}/online",
+                       "echo SOAK_HTTP_HOTPLUG_END >>/capture/soak-hotplug.log"]
     if args.stall:
         if args.pressure:
             stages += ['for attempt in $(seq 1 160); do grep -q PRESSURE_READY /capture/fixture.log && break; sleep 1; done', 'grep -q PRESSURE_READY /capture/fixture.log']
@@ -629,6 +713,9 @@ def main():
         wait_start = max(65,wait_start)
     stages += ["stage_now=$(cut -d' ' -f1 /proc/uptime | cut -d. -f1)", f"stage_remaining=$(({args.duration} - stage_now + stage_started))", 'if [ "$stage_remaining" -gt 0 ]; then sleep "$stage_remaining"; fi']
     wait_script = "\n".join(stages)
+    nat_reuse_stage = ""
+    if args.nat_reuse_stall:
+        nat_reuse_stage = r"""(while ! grep -q 'SOAK_NAT backend=40014' /capture/fixture.log; do sleep 1; done; sleep 10; echo NAT_REUSE_STALL_BEGIN >/dev/ttyS1; kill -STOP "$collector"; sleep 8; kill -CONT "$collector"; echo NAT_REUSE_STALL_END >/dev/ttyS1) &"""
     init = f"""#!/bin/busybox sh
 set -eu
 /bin/busybox --install -s /bin
@@ -641,7 +728,8 @@ mount -t debugfs debugfs /sys/kernel/debug
 ip link set lo up
 echo 0 > /proc/sys/net/ipv6/conf/lo/accept_dad
 # Keep ephemeral clients away from the fixture's reserved listening ports.
-echo '49152 65535' > /proc/sys/net/ipv4/ip_local_port_range
+echo '{'49152 50175' if args.nat_reuse_stall else '49152 65535'}' > /proc/sys/net/ipv4/ip_local_port_range
+{"echo 1 > /proc/sys/net/ipv4/tcp_tw_reuse" if args.nat_reuse_stall else ""}
 ip addr add 10.23.0.1/24 dev lo
 ip -6 addr add fd23::1/128 dev lo
 /seed
@@ -668,9 +756,12 @@ export PRESSURE={int(args.pressure)}
 export API_STATE_PRESSURE={int(args.api_state_pressure)}
 export LATE_ATTACH={int(args.late_attach)}
 export L7_ENABLED={int(args.l7)}
+export L7_IDLE_SECONDS={args.l7_idle_seconds}
 export ZERO_COPY_ROUNDS={args.zero_copy_rounds}
 {"export L7_WAIT_READY=1" if args.l7 else ""}
+export SOAK_HTTP={int(args.soak_http)}
 export SOAK_NAT={int(args.soak_nat)}
+export SOAK_IPVS={int(args.soak_ipvs)}
 export SOAK_SECONDS={args.soak_seconds}
 export WIDE_COUNTERS={int(args.wide_counter)}
 export SOAK_CONCURRENCY={args.soak_concurrency}
@@ -684,6 +775,7 @@ export LD_LIBRARY_PATH=/usr/lib/i386-linux-gnu:/lib/i386-linux-gnu
 {collector_cmd} >/tmp/collector.stdout 2>&1 &
 collector=$!
 {resource_start}
+{nat_reuse_stage}
 {'(sleep 45; timeout 10 wget -q -O /capture/nat-debug.json "http://127.0.0.1:6060/debug/conntrack?port=19091&limit=32") &' if args.nat_followup else ""}
 {f"(for attempt in $(seq 1 120); do if grep -q '{l7_ready_pattern}' /tmp/collector.log; then touch /tmp/l7-ready; exit 0; fi; sleep 1; done; echo L7_FIXTURE_FAILED: TLS discovery timed out >&2) &" if args.l7 else ""}
 stage_started=$(cut -d' ' -f1 /proc/uptime | cut -d. -f1)
@@ -698,6 +790,8 @@ kill -TERM "$collector" || true
 shutdown_guard=$!
 wait "$collector" || true
 kill "$shutdown_guard" 2>/dev/null || true
+# Finish the sole live UART writer before exporting structured evidence.
+{'wait "$resource_sampler" || true' if args.resource_sampling else ""}
 if [ -e /var/lib/datakit-ebpf/netflow ]; then echo FIXTURE_FAILED: netflow created persistent state; fi
 # Keep structured evidence on a UART separate from kernel console messages.
 exec >/dev/ttyS1
@@ -706,6 +800,7 @@ cat /tmp/collector.log /tmp/collector.stdout
 cat /usr/local/datakit/externals/datakit-ebpf.stderr || true
 printf '\\nFIXTURE_BEGIN\\n'
 cat /capture/fixture.log
+{"cat /capture/soak-hotplug.log" if args.soak_http and args.cpu_hotplug else ""}
 {"cat /capture/nat-debug.json || true" if args.nat_followup else ""}
 {"cat /capture/tls.log" if args.l7 else ""}
 {"cat /capture/bpftrace" if args.trace else ""}
@@ -764,8 +859,18 @@ poweroff -f
         completion = re.search(r"SOAK_DONE seconds=(\d+) concurrency=(\d+) connections=(\d+) bytes=(\d+)", text)
         if not completion or int(completion[1]) != args.soak_seconds or int(completion[2]) != args.soak_concurrency:
             raise ValueError("requested sustained workload did not complete")
+        if args.soak_ipvs and "SOAK_IPVS backend=40014 destination=40015" not in text:
+            raise AssertionError("IPVS fixture did not run")
+        if args.soak_ipvs and args.nat_followup and not all(marker in text for marker in ["IPVS_PREEXISTING_SERVICE", "IPVS_CROSS_SERVICES", "IPVS_LAYOUT_WARMED connections=2"]):
+            raise AssertionError("IPVS preexisting/cross-namespace fixtures did not run")
         if args.soak_nat and "SOAK_NAT backend=40014 destination=40015" not in text:
             raise ValueError("requested sustained workload did not traverse DNAT")
+    if args.soak_http and not re.search(r"SOAK_HTTP_DONE requests=\d+ bytes=\d+", serial_text):
+        raise ValueError("requested continuous HTTP soak did not complete")
+    if args.soak_http and args.cpu_hotplug and not all(marker in serial_text for marker in ["SOAK_HTTP_HOTPLUG_BEGIN", "SOAK_HTTP_HOTPLUG_END"]):
+        raise ValueError("active HTTP soak CPU hotplug did not complete")
+    if args.nat_reuse_stall and ("NAT_REUSE_STALL_BEGIN" not in serial_text or "NAT_REUSE_STALL_END" not in serial_text):
+        raise ValueError("NAT tuple-reuse collection pause did not complete")
     if args.wide_counter and "WIDE_COUNTER_DONE" not in serial_text:
         raise ValueError("wide-counter traffic did not finish")
     if args.nat_identity and serial_text.count("NAT_IDENTITY_CASE index=") != 2:

@@ -29,105 +29,21 @@ type HTTPLog struct {
 	probeBytes     int
 	probeExhausted bool
 	elemLimit      int
+
+	completionBudget *l7CompletionBudget
+	completed        int
+	requests         []*HTTPLogElem
+	disabled         bool
 }
 
 const (
 	httpProbePacketBudget = 8
 	httpProbeByteBudget   = 4 * 1024
 
-	httpElemLimitEnv          = "DK_EBPF_L4LOG_HTTP_ELEM_LIMIT"
-	defaultHTTPElemLimit      = 1024
-	maxHTTPElemLimit          = 65536
-	httpPendingPacketLimitEnv = "DK_EBPF_L4LOG_HTTP_PENDING_PACKET_LIMIT"
-	defaultHTTPPendingPackets = 64
-	maxHTTPPendingPackets     = 4096
+	httpElemLimitEnv     = "DK_EBPF_L4LOG_HTTP_ELEM_LIMIT"
+	defaultHTTPElemLimit = 1024
+	maxHTTPElemLimit     = 65536
 )
-
-func (h *HTTPLog) Handle(v any, txrx int8, cnt []byte,
-	cntSize int64, ln *PktTCPHdr, k *PMeta, pktState int8, chunkid int64,
-) error {
-	st := h.ensureStreamState(txrx)
-	needPendingReplay := st != nil && h.activeElem() == nil && cntSize > 0 &&
-		(st.header.active || maybeHTTPStart(cnt))
-	if needPendingReplay && st != nil {
-		if st.maxPendingPackets <= 0 {
-			st.maxPendingPackets = httpPendingPacketLimit()
-		}
-		if len(st.pendingPackets) >= st.maxPendingPackets {
-			st.resetPending()
-			exporter.IncBPFEventDrop("l4log", "http_pending_packets", "limit")
-		} else {
-			st.pendingPackets = append(st.pendingPackets, httpPacketObservation{
-				ln:       *ln,
-				cntSize:  cntSize,
-				pktState: pktState,
-				chunkid:  chunkid,
-			})
-		}
-	}
-
-	replayed := false
-	for _, evt := range h.feedEvents(txrx, ln, cnt) {
-		elem := h.applyEvent(txrx, ln, evt)
-		if elem != nil && st != nil && len(st.pendingPackets) > 0 {
-			h.replayPendingPackets(elem, txrx, st.pendingPackets)
-			st.pendingPackets = st.pendingPackets[:0]
-			replayed = true
-		}
-	}
-
-	elem := h.activeElem()
-	if elem == nil {
-		return nil
-	}
-
-	if replayed {
-		return nil
-	}
-
-	h.recordPacket(elem, txrx, pktState, cntSize, ln, chunkid)
-	return nil
-}
-
-func (h *HTTPLog) replayPendingPackets(elem *HTTPLogElem, txrx int8, packets []httpPacketObservation) {
-	for _, pkt := range packets {
-		pktLn := pkt.ln
-		h.recordPacket(elem, txrx, pkt.pktState, pkt.cntSize, &pktLn, pkt.chunkid)
-	}
-}
-
-func (h *HTTPLog) recordPacket(elem *HTTPLogElem, txrx int8, pktState int8, cntSize int64, ln *PktTCPHdr, chunkid int64) {
-	elem.markMessageDirty()
-	if elem.ChunkRange[0] == 0 || elem.ChunkRange[0] > chunkid {
-		elem.ChunkRange[0] = chunkid
-	}
-	if elem.ChunkRange[1] < chunkid {
-		elem.ChunkRange[1] = chunkid
-	}
-
-	elem.recReqRespTS(txrx, cntSize, ln)
-
-	if pktState == 1 {
-		switch txrx {
-		case directionRX:
-			elem.rxRetransmits++
-		case directionTX:
-			elem.txRetransmits++
-		}
-		return
-	}
-
-	if cntSize > 0 && elem.hState > 0 && !elem.hFinished {
-		switch txrx {
-		case directionRX:
-			elem.rxPkts++
-			elem.rxBytes += cntSize
-		case directionTX:
-			elem.txPkts++
-			elem.txBytes += cntSize
-		}
-	}
-}
 
 const (
 	DIncoming = "incoming"
@@ -151,10 +67,8 @@ type HTTPLogElem struct {
 	rxFirstByteTS int64
 
 	txNxtAckSeq uint32
-	txAcked     bool
 
 	rxNxtAckSeq uint32
-	rxAcked     bool
 	// 如果是 tx 则通过 rx 的 ack 或 tx 含 payload 的包的时间计算
 	txLastByteTS int64
 
@@ -200,8 +114,12 @@ type HTTPLogElem struct {
 	// response
 	StatusCode int `json:"status_code"`
 
-	hState    int8 // 1: req, 2: resp
-	hFinished bool
+	retention  l7Retention
+	hState     int8 // 1: req, 2: resp
+	hFinished  bool
+	reqDone    bool
+	respDone   bool
+	lastPacket [2]httpPacketIdentity
 
 	messageCache string
 	messageDirty bool
@@ -223,23 +141,19 @@ type httpParsedEvent struct {
 
 type httpHeaderAssembler struct {
 	pending    []byte
-	pendingSeq uint32
+	body       httpBodyFraming
 	pendingTS  int64
-	active     bool
 	maxPending int
-}
-
-type httpPacketObservation struct {
-	ln       PktTCPHdr
-	cntSize  int64
-	pktState int8
-	chunkid  int64
+	pendingSeq uint32
+	active     bool
+	failed     bool
+	started    bool
+	upgraded   bool
 }
 
 type httpHTTPStreamState struct {
-	header            httpHeaderAssembler
-	pendingPackets    []httpPacketObservation
-	maxPendingPackets int
+	header  httpHeaderAssembler
+	message *httpMessageState
 }
 
 func httpReqOrResp(cnt []byte) int8 { // 1: req, 2: resp
@@ -269,7 +183,7 @@ func (h *HTTPLog) DetectProto(cnt []byte) bool {
 }
 
 func (h *HTTPLog) ShouldHandle(cnt []byte) bool {
-	if h.isHTTP || h.activeElem() != nil || h.hasPendingState() {
+	if h.isHTTP || h.hasPendingState() {
 		return true
 	}
 
@@ -312,72 +226,27 @@ func (h *HTTPLog) ensureStreamState(txrx int8) *httpHTTPStreamState {
 	if st.header.maxPending == 0 {
 		st.header.maxPending = 16 * 1024
 	}
-	if st.maxPendingPackets == 0 {
-		st.maxPendingPackets = httpPendingPacketLimit()
-	}
 
 	return st
 }
 
-func (st *httpHTTPStreamState) resetPending() {
-	if st == nil {
-		return
-	}
-	st.header.reset()
-	st.pendingPackets = st.pendingPackets[:0]
-}
-
 func (h *HTTPLog) hasPendingState() bool {
-	return h.txState.header.active || h.rxState.header.active ||
-		len(h.txState.pendingPackets) > 0 || len(h.rxState.pendingPackets) > 0
-}
-
-func (h *HTTPLog) feedEvents(txrx int8, ln *PktTCPHdr, cnt []byte) []httpParsedEvent {
-	if len(cnt) == 0 {
-		return nil
-	}
-
-	st := h.ensureStreamState(txrx)
-	if st == nil {
-		return nil
-	}
-
-	res := h.flow.Push(txrx, ln.Seq, ln.Flags, cnt, ln.TS)
-	events := make([]httpParsedEvent, 0, len(res.Deliveries))
-	for _, delivery := range res.Deliveries {
-		events = append(events, st.header.Feed(delivery)...)
-	}
-	if len(events) > 0 {
-		h.isHTTP = true
-	} else if !st.header.active && len(st.pendingPackets) > 0 {
-		st.pendingPackets = st.pendingPackets[:0]
-	}
-
-	return events
-}
-
-func (h *HTTPLog) lastElem() *HTTPLogElem {
-	if len(h.elems) == 0 {
-		return nil
-	}
-	return h.elems[len(h.elems)-1]
-}
-
-func (h *HTTPLog) activeElem() *HTTPLogElem {
-	elem := h.lastElem()
-	if elem == nil || elem.hFinished {
-		return nil
-	}
-	return elem
+	return h.txState.header.active || h.rxState.header.active
 }
 
 func (h *HTTPLog) newElem() *HTTPLogElem {
 	if h.elemLimit <= 0 {
 		h.elemLimit = httpElemLimit()
 	}
-	if h.elemLimit > 0 && len(h.elems) >= h.elemLimit {
-		h.trimFinishedElems()
-		if len(h.elems) >= h.elemLimit {
+	count := len(h.elems)
+	if h.completionBudget != nil {
+		count -= h.completed
+	}
+	if h.elemLimit > 0 && count >= h.elemLimit {
+		if h.completionBudget == nil {
+			h.trimFinishedElems("before_flush_limit")
+		}
+		if len(h.elems)-h.completed >= h.elemLimit {
 			exporter.IncBPFEventDrop("l4log", "http_elem", "limit")
 			return nil
 		}
@@ -403,23 +272,7 @@ func httpElemLimit() int {
 	return limit
 }
 
-func httpPendingPacketLimit() int {
-	raw := strings.TrimSpace(os.Getenv(httpPendingPacketLimitEnv))
-	if raw == "" {
-		return defaultHTTPPendingPackets
-	}
-	limit, err := strconv.Atoi(raw)
-	if err != nil || limit <= 0 {
-		log.Warnf("invalid %s=%q, use default %d", httpPendingPacketLimitEnv, raw, defaultHTTPPendingPackets)
-		return defaultHTTPPendingPackets
-	}
-	if limit > maxHTTPPendingPackets {
-		return maxHTTPPendingPackets
-	}
-	return limit
-}
-
-func (h *HTTPLog) trimFinishedElems() {
+func (h *HTTPLog) trimFinishedElems(reason string) {
 	if h == nil || len(h.elems) == 0 {
 		return
 	}
@@ -428,69 +281,18 @@ func (h *HTTPLog) trimFinishedElems() {
 	for _, elem := range h.elems {
 		if elem != nil && !elem.hFinished {
 			keep = append(keep, elem)
+		} else if elem != nil {
+			elem.retention.release()
 		}
+	}
+	if lost := oldLen - len(keep); lost > 0 {
+		exporter.AddCacheEvictions("l4log", "http_completed", reason, lost)
 	}
 	for i := len(keep); i < oldLen; i++ {
 		h.elems[i] = nil
 	}
 	h.elems = keep
-}
-
-func (h *HTTPLog) applyEvent(txrx int8, ln *PktTCPHdr, evt httpParsedEvent) *HTTPLogElem {
-	switch evt.reqResp {
-	case 1:
-		elem := h.lastElem()
-		if elem != nil && elem.reqSeq != 0 && elem.reqSeq != evt.seq {
-			elem.recReqRespTS(txrx, 0, ln)
-			elem.finished(true)
-			elem = nil
-		}
-		if elem == nil || elem.hFinished {
-			elem = h.newElem()
-		}
-		if elem == nil {
-			return nil
-		}
-		elem.markMessageDirty()
-		switch txrx {
-		case directionRX:
-			elem.Direction = DIncoming
-		case directionTX:
-			elem.Direction = DOutging
-		}
-		elem.reqSeq = evt.seq
-		elem.hState = 1
-		elem.Method = evt.method
-		elem.Path = evt.path
-		elem.Host = evt.host
-		elem.TraceID = evt.traceID
-		elem.ParentID = evt.parentID
-		elem.TraceProvider = evt.provider
-		elem.setReqHeaders(evt.headers)
-		return elem
-	case 2:
-		elem := h.lastElem()
-		if elem == nil || elem.hFinished {
-			elem = h.newElem()
-		}
-		if elem == nil {
-			return nil
-		}
-		elem.markMessageDirty()
-		switch txrx {
-		case directionRX:
-			elem.Direction = DOutging
-		case directionTX:
-			elem.Direction = DIncoming
-		}
-		elem.respSeq = evt.seq
-		elem.hState = 2
-		elem.StatusCode = evt.status
-		elem.setRespHeaders(evt.headers)
-		return elem
-	}
-
-	return nil
+	h.completed = 0
 }
 
 func (h *HTTPLogElem) markMessageDirty() {
@@ -516,117 +318,149 @@ func (h *HTTPLogElem) updateHeaderSummary() {
 	h.HeaderCount, h.HeaderBytes = l7LogHeadersSummary(h.ReqHeaders, h.RespHeaders)
 }
 
-func (h *HTTPLogElem) recReqRespTS(txrx int8, cntSize int64, ln *PktTCPHdr) {
-	switch txrx {
-	case directionTX:
-		if cntSize > 0 {
-			if h.txFirstByteTS == 0 {
-				h.txFirstByteTS = ln.TS
-			}
-			h.txLastByteTS = ln.TS
-			h.txNxtAckSeq = ln.Seq + uint32(cntSize)
-			h.txAcked = false
-		} else if !h.rxAcked && h.rxNxtAckSeq == ln.AckSeq {
-			h.rxLastByteTS = ln.TS
-			h.rxAcked = true
-		}
-	case directionRX:
-		if cntSize > 0 {
-			if h.rxFirstByteTS == 0 {
-				h.rxFirstByteTS = ln.TS
-			}
-			h.rxNxtAckSeq = ln.Seq + uint32(cntSize)
-			h.rxLastByteTS = ln.TS
-			h.rxAcked = false
-		} else if !h.txAcked && h.txNxtAckSeq == ln.AckSeq {
-			h.txLastByteTS = ln.TS
-			h.txAcked = true
-		}
-	}
-}
-
-func (h *HTTPLogElem) finished(haveNxtReq bool) bool {
-	if haveNxtReq && h.hState != 0 {
-		h.hFinished = true
-		// todo: do some thing here
-	}
-
-	return h.hFinished
-}
-
 func (a *httpHeaderAssembler) Feed(delivery streamDelivery) []httpParsedEvent {
-	if len(delivery.Payload) == 0 {
-		return nil
-	}
+	return a.feed(delivery, nil)
+}
 
-	if !a.active {
-		if !maybeHTTPStart(delivery.Payload) {
-			return nil
+func (a *httpHeaderAssembler) feed(delivery streamDelivery, observer *httpMessageObserver) []httpParsedEvent {
+	var events []httpParsedEvent
+	payload := delivery.Payload
+	for len(payload) > 0 && !a.failed && !a.upgraded {
+		if a.body.mode != httpBodyHeader {
+			n, ok := a.body.consume(payload, &a.pending)
+			if !ok {
+				a.fail("invalid_body")
+				break
+			}
+			if observer != nil {
+				observer.consume(delivery, len(delivery.Payload)-len(payload), n)
+				if a.body.mode == httpBodyHeader {
+					observer.done()
+				}
+			}
+			payload = payload[n:]
+			continue
 		}
-		a.active = true
-		a.pendingSeq = delivery.Seq
-		a.pendingTS = delivery.TS
-	}
-
-	// A capture may contain a small header followed by a large body. Parse
-	// contiguous headers without copying the body into per-connection state.
-	block, complete := httpHeaderBlock(delivery.Payload)
-	if len(a.pending) != 0 || !complete {
-		limit := a.maxPending
-		if limit <= 0 {
-			limit = 16 << 10
+		if !a.active {
+			if !maybeHTTPStart(payload) {
+				if a.started {
+					a.fail("invalid_header")
+				}
+				break
+			}
+			a.active = true
+			a.pendingSeq = delivery.Seq + uint32(len(delivery.Payload)-len(payload))
+			a.pendingTS = delivery.TS
 		}
-		n := min(len(delivery.Payload), max(0, limit-len(a.pending)))
-		a.pending = append(a.pending, delivery.Payload[:n]...)
-		block, complete = httpHeaderBlock(a.pending)
+		block, n, complete, oversized := a.collectHeader(payload)
+		if observer != nil {
+			observer.consume(delivery, len(delivery.Payload)-len(payload), n)
+		}
+		payload = payload[n:]
+		if oversized {
+			a.fail("header_limit")
+			break
+		}
 		if !complete {
-			if len(a.pending) == limit {
-				a.reset()
-			}
-			return nil
+			break
 		}
-	}
-	if a.maxPending > 0 && len(block) > a.maxPending {
+		evt, ok := a.parseHeader(block)
+		if !ok {
+			a.fail("invalid_header")
+			break
+		}
+		method := ""
+		if observer != nil {
+			method = observer.method(evt)
+		}
+		body, upgraded, ok := parseHTTPBodyFraming(block, evt.reqResp == 1, method)
+		if !ok {
+			a.fail("invalid_framing")
+			break
+		}
+		if observer != nil && !observer.begin(evt) {
+			a.fail("transaction_limit")
+			break
+		}
 		a.reset()
-		return nil
+		a.body, a.upgraded, a.started = body, upgraded, true
+		if observer == nil || observer.collect != nil {
+			events = append(events, evt)
+		}
+		if observer != nil && body.mode == httpBodyHeader {
+			observer.done()
+		}
 	}
+	return events
+}
 
-	reqResp := httpReqOrResp(block)
-	switch reqResp {
+func (a *httpHeaderAssembler) parseHeader(block []byte) (httpParsedEvent, bool) {
+	evt := httpParsedEvent{seq: a.pendingSeq, ts: a.pendingTS}
+	switch httpReqOrResp(block) {
 	case 1:
-		method, path, host, traceID, parentID, provider, headers, ok := parseHTTPRequestMetaWithHeaders(block, enableNetlog)
-		if ok {
-			evt := httpParsedEvent{
-				reqResp:  1,
-				seq:      a.pendingSeq,
-				ts:       a.pendingTS,
-				method:   method,
-				path:     path,
-				host:     host,
-				traceID:  traceID,
-				parentID: parentID,
-				provider: provider,
-				headers:  headers,
-			}
-			a.reset()
-			return []httpParsedEvent{evt}
-		}
+		var ok bool
+		evt.method, evt.path, evt.host, evt.traceID, evt.parentID, evt.provider, evt.headers, ok =
+			parseHTTPRequestMetaWithHeaders(block, enableNetlog)
+		evt.reqResp = 1
+		return evt, ok
 	case 2:
-		if status, headers, ok := parseHTTPResponseMeta(block, enableNetlog); ok {
-			evt := httpParsedEvent{
-				reqResp: 2,
-				seq:     a.pendingSeq,
-				ts:      a.pendingTS,
-				status:  status,
-				headers: headers,
-			}
-			a.reset()
-			return []httpParsedEvent{evt}
+		var ok bool
+		evt.status, evt.headers, ok = parseHTTPResponseMeta(block, enableNetlog)
+		evt.reqResp = 2
+		return evt, ok
+	default:
+		return evt, false
+	}
+}
+
+func (a *httpHeaderAssembler) fail(reason string) {
+	a.reset()
+	a.body = httpBodyFraming{}
+	a.failed = true
+	exporter.IncBPFEventDrop("l4log", "http_stream", reason)
+}
+
+// Only split headers are copied. The body and following messages remain in the
+// caller's buffer; scanning a split boundary needs at most six bytes.
+func (a *httpHeaderAssembler) collectHeader(payload []byte) (block []byte, consumed int, complete, oversized bool) {
+	limit := a.maxPending
+	if limit <= 0 {
+		limit = 16 << 10
+	}
+	remaining := limit - len(a.pending)
+	if remaining < 0 {
+		return nil, 0, false, true
+	}
+	probe := payload[:min(len(payload), remaining+1)]
+	if len(a.pending) > 0 {
+		var boundary [6]byte
+		previous, fresh := min(len(a.pending), 3), min(len(probe), 3)
+		copy(boundary[:], a.pending[len(a.pending)-previous:])
+		copy(boundary[previous:], probe[:fresh])
+		if at := bytes.Index(boundary[:previous+fresh], []byte("\r\n\r\n")); at >= 0 {
+			consumed = at + 4 - previous
 		}
 	}
-
-	a.reset()
-	return nil
+	if consumed == 0 {
+		if at := bytes.Index(probe, []byte("\r\n\r\n")); at >= 0 {
+			consumed = at + 4
+		}
+	}
+	if consumed > 0 {
+		if consumed > remaining {
+			return nil, 0, false, true
+		}
+		if len(a.pending) == 0 {
+			return payload[:consumed], consumed, true, false
+		}
+		a.pending = append(a.pending, payload[:consumed]...)
+		return a.pending, consumed, true, false
+	}
+	if len(payload) > remaining {
+		return nil, 0, false, true
+	}
+	a.pending = append(a.pending, payload...)
+	return nil, len(payload), false, false
 }
 
 func (a *httpHeaderAssembler) reset() {
@@ -634,13 +468,6 @@ func (a *httpHeaderAssembler) reset() {
 	a.pendingSeq = 0
 	a.pendingTS = 0
 	a.active = false
-}
-
-func httpHeaderBlock(cnt []byte) ([]byte, bool) {
-	if idx := bytes.Index(cnt, []byte("\r\n\r\n")); idx >= 0 {
-		return cnt[:idx+4], true
-	}
-	return nil, false
 }
 
 func maybeHTTPStart(cnt []byte) bool {

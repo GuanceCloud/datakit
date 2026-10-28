@@ -7,12 +7,11 @@ package opentelemetry
 
 import (
 	"net/http"
+	"time"
 
-	"github.com/GuanceCloud/cliutils/point"
 	logs "github.com/GuanceCloud/tracing-protos/opentelemetry-gen-go/collector/logs/v1"
 	metrics "github.com/GuanceCloud/tracing-protos/opentelemetry-gen-go/collector/metrics/v1"
 	trace "github.com/GuanceCloud/tracing-protos/opentelemetry-gen-go/collector/trace/v1"
-	dkio "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/net"
 	itrace "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/trace"
 	"google.golang.org/protobuf/proto"
@@ -122,6 +121,7 @@ func (h *httpConfig) handleOTElMetrics(resp http.ResponseWriter, req *http.Reque
 }
 
 func (h *httpConfig) handleOTELLogging(resp http.ResponseWriter, req *http.Request) {
+	started := time.Now()
 	media, _, buf, err := itrace.ParseTracerRequest(req)
 	if err != nil {
 		log.Error(err.Error())
@@ -143,11 +143,29 @@ func (h *httpConfig) handleOTELLogging(resp http.ResponseWriter, req *http.Reque
 		return
 	}
 	remoteIP, _ := net.RemoteAddr(req)
-	pts := h.input.parseLogRequest(otelLogs.GetResourceLogs(), remoteIP)
-	if len(pts) > 0 {
-		if err = h.input.feeder.Feed(point.Logging, pts,
-			dkio.WithSource(inputName)); err != nil {
-			log.Errorf("feed logging to io err=%v", err)
-		}
+	rejected, message, feedErr := h.input.feedLogBatch(otelLogs.GetResourceLogs(), remoteIP, started)
+	if feedErr != nil {
+		log.Errorf("temporarily unable to accept SecurityContext logs: %v", feedErr)
+		resp.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	response := &logs.ExportLogsServiceResponse{PartialSuccess: &logs.ExportLogsPartialSuccess{
+		RejectedLogRecords: rejected,
+		ErrorMessage:       message,
+	}}
+	encoded, err := proto.Marshal(response)
+	if err != nil {
+		log.Errorf("marshal OTLP logs response failed: %v", err)
+		resp.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	resp.Header().Set("Content-Type", "application/x-protobuf")
+	statusCode := h.StatusCodeOK
+	if statusCode != http.StatusOK && statusCode != http.StatusAccepted {
+		statusCode = http.StatusOK
+	}
+	resp.WriteHeader(statusCode)
+	if _, err := resp.Write(encoded); err != nil {
+		log.Errorf("write OTLP logs response failed: %v", err)
 	}
 }

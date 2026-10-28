@@ -38,6 +38,22 @@ Traces, profiling data, and runtime/JMX metrics use different receivers:
 1. Explicitly configure the trace destination in the application, for example `DD_AGENT_HOST=<datakit-host>` and `DD_TRACE_AGENT_PORT=9529`. The common upstream Datadog Agent default is `8126`; do not rely on a default and do not confuse the trace port with the StatsD port `8125`.
 1. Set stable `DD_SERVICE`, `DD_ENV`, and `DD_VERSION` values. They determine the service, environment, and version shown in the tracing UI.
 
+## Receive OpenLineage {#openlineage}
+
+When the `ddtrace` collector is enabled, DataKit also serves `POST /openlineage/api/v1/lineage` on its HTTP port (normally `9529`). This endpoint is independent of the DDTrace trace endpoints list and needs no additional switch. An OpenLineage HTTP client can use `http://<datakit-host>:9529/openlineage` as its base URL and `/api/v1/lineage` as its endpoint.
+
+Send one OpenLineage JSON event per request with `Content-Type: application/json`. `Content-Encoding: gzip` is supported. See the [OpenLineage integration guide](https://docs.<<<custom_key.brand_main_domain>>>/en/integrations/openlineage/){:target="_blank"} for the event format and direct DataWay setup. For example:
+
+```shell
+curl -X POST 'http://127.0.0.1:9529/openlineage/api/v1/lineage' \
+  -H 'Content-Type: application/json' \
+  --data-binary @event.json
+```
+
+DataKit synchronously forwards the original bytes to DataWay `/v1/write/openlineage` without parsing or modifying the event. It uses the token already configured for DataWay. Clients need no token in the URL, `Authorization`, or `X-Token`; client supplied credentials in those locations are not forwarded. Restrict access to DataKit's HTTP port as needed.
+
+`max_lineage_body_mb` limits the received body to `64` MiB by default, measured before decompression; DataWay and downstream services may impose their own limits. DataKit returns the DataWay HTTP status, preserves successful response bodies (including a cache acknowledgement with `error_code` set to `dataway.cached`), and passes through the `Retry-After` response header. A `503` means the request could not be safely acknowledged and the client should retry according to `Retry-After`. A `2xx` means DataWay accepted or cached the event; Kodo's asynchronous validation and lineage ingestion may still be pending. DataKit has no local cache for this path.
+
 ## Language-Specific Setup {#doc-example}
 
 <!-- markdownlint-disable MD046 MD032 MD030 -->
@@ -144,6 +160,22 @@ This section configures the **DataKit receiver**. Configure the SDK's destinatio
 `sampling_priority_drop_excludes` lists rejected upstream sampling priorities that bypass DDTrace's early drop decision. Supported values are `-3`, `-1`, and `0`. The default empty list preserves the existing behavior of dropping all three values. For example, with `[0]`, a priority=0 trace continues through DataKit's normal filters and sampler; it is not force-kept. This setting cannot restore spans that the upstream did not send and may significantly increase the volume sent downstream.
 
 The DataKit self-monitoring metrics `datakit_input_ddtrace_sampling_priority_trace_total` and `datakit_input_ddtrace_sampling_priority_span_total` record these decisions with `priority`, `action` (`drop` or `bypass`), and `service` labels. They prove how much data DataKit received and then dropped or bypassed, but cannot prove that a priority=0 value originated from W3C `traceparent`.
+
+### Client Stats Receiver (Preview) {#client-stats}
+
+Set `client_stats_enable = true` to register `POST /v0.6/stats` for dd-trace-java MessagePack stats. It is disabled by default. `GET /v0.6/stats` still returns 404. The request limit is 2 MiB: oversized bodies return 413, invalid MessagePack or DDSketch data returns 400, and metric feed failures return 503. Accepted payloads are deduplicated in memory by `RuntimeID + Sequence` (up to 4096 entries for two hours). This does not guarantee exactly-once behavior across DataKit restarts.
+
+```toml
+[[inputs.ddtrace]]
+client_stats_enable = true
+client_stats_tag_whitelist = ["db.system"]
+```
+
+The matching environment variables are `ENV_INPUT_DDTRACE_CLIENT_STATS_ENABLE=true` and `ENV_INPUT_DDTRACE_CLIENT_STATS_TAG_WHITELIST='["db.system"]'`. The whitelist controls which payload `PeerTags` and `AdditionalMetricTags` become metric tags; these tags receive an `extra_` prefix. By default, none are copied. A payload may contain at most 32 buckets and 256 aggregate entries, and an entry at most 16 extra tags. These counts and the 512-byte string limit are checked before allocating typed arrays; repeated fields consume the same cumulative budget. Up to four requests are processed concurrently. DataKit also caps unique stats series at 4096; new series over this limit receive 429 rather than being silently discarded.
+
+`ddtrace_client_stats` contains the per-bucket delta fields `hits`, `errors`, `top_level_hits`, `duration_ns`, and `bucket_duration_ns`. Point time is the payload `Start` in nanoseconds. `ddtrace_client_stats_latency` has cumulative `latency_bucket` counts tagged by `status=ok/error` and `le` in microseconds, including `+Inf`. Mapping DDSketch bins to fixed boundaries is approximate near a threshold. For server request rates, select `span_kind=server` and sum `hits`; calculate error rate as `sum(errors)/sum(hits)`. Do not average per-process P99 values or add these stats to the span-derived `tracing_metrics`.
+
+When enabled, `/info` advertises `/v0.6/stats`, Agent version `7.65.0`, and `client_drop_p0s=true`, allowing an unchanged dd-trace-java Agent with stats computation enabled to send stats automatically. This version is a compatibility value for Java Agent capability discovery, not the DataKit release version. The Java Agent can stop uploading sampler/user-dropped (P0) traces, reducing DataKit's received/dropped-trace counters. Java can still force error traces into its writer without changing their rejected priority; DataKit applies its usual priority filter to those traces. Explicitly kept traces remain accepted. While client stats are enabled, individually sampled spans marked with `_dd.span_sampling.mechanism=8` are retained through DataKit's priority filter and sampler, even when the rest of their trace is rejected. Disable this option if those counters must include P0 traces. When `sampling_priority_drop_excludes` is nonempty or `tracing_metric_qps_enable=true`, DataKit keeps the stats receiver available but does not advertise the higher version or client-side dropping, so Java will not auto-report stats. Java's `DD_TRACE_STATS_COMPUTATION_ENABLED=false` also disables automatic reporting.
 
 ### Metric Intervals {#tracing-metric-interval}
 

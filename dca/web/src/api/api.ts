@@ -2,6 +2,7 @@ import { NETWORK_TIMEOUT_CODE, ResonseError, type IDatakit } from "../store/type
 import logger from "./logger"
 import { getMsg } from 'src/store/baseApi';
 import i18n from "../i18n"
+import { notifySessionExpired } from './session'
 
 export const FETCH_ABORT_ERROR = "fetch aborted"
 
@@ -110,6 +111,9 @@ function datakitApi(datakit: IDatakit) {
         }
 
         return r.json().then(async (res: DatakitApiResponse<T>) => {
+          if (notifySessionExpired(res, r.status)) {
+            return [{ errorCode: 'session.expired', message: '' }, null]
+          }
           if (res.code === 200) {
             return [null, res.content]
           } else if (res.code === 401) {
@@ -163,6 +167,55 @@ type DatakitApiResponse<T> = {
   errorCode: string
   message: string
   success: boolean
+}
+
+export type SNMPProfile = {
+  fileName: string
+  category: 'custom' | 'builtin'
+  path: string
+}
+
+export type SNMPProfileDetail = {
+  content: string
+  path: string
+  revision: string
+}
+
+export type SNMPProfileChange = {
+  fileName: string
+  category: 'custom'
+  content?: string
+  revision?: string
+  isNew?: boolean
+}
+
+const snmpProfilesPath = '/api/datakit/snmp/profiles'
+type SNMPProfileResponse<T> = [string | null, T | null | undefined, string?]
+
+export async function getSNMPProfiles(datakit: IDatakit): Promise<SNMPProfileResponse<SNMPProfile[]>> {
+  const [err, data] = await datakitApi(datakit).get<SNMPProfile[]>(snmpProfilesPath)
+  return err ? [getMsg(err), null, err.errorCode] : [null, data]
+}
+
+export async function getSNMPProfile(datakit: IDatakit, profile: SNMPProfile): Promise<SNMPProfileResponse<SNMPProfileDetail>> {
+  const [err, data] = await datakitApi(datakit).get<SNMPProfileDetail>(`${snmpProfilesPath}/detail`, {
+    fileName: profile.fileName, category: profile.category,
+  })
+  return err ? [getMsg(err), null, err.errorCode] : [null, data]
+}
+
+export async function changeSNMPProfile(datakit: IDatakit, change: SNMPProfileChange,
+  operation: 'save' | 'validate' | 'delete'): Promise<SNMPProfileResponse<SNMPProfileDetail>> {
+  const api = datakitApi(datakit)
+  const [err, data] = await (operation === 'delete'
+    ? api.delete<SNMPProfileDetail>(snmpProfilesPath, change)
+    : api.post<SNMPProfileDetail>(operation === 'validate' ? `${snmpProfilesPath}/validate` : snmpProfilesPath, change))
+  return err ? [getMsg(err), null, err.errorCode] : [null, data]
+}
+
+export async function reloadSNMPDatakit(datakit: IDatakit): Promise<SNMPProfileResponse<unknown>> {
+  const [err, data] = await datakitApi(datakit).put(apiPath.datakit.reload)
+  return err ? [getMsg(err), null, err.errorCode] : [null, data]
 }
 
 export async function saveDatakitConfig(datakit: IDatakit, { path, config, isNew, inputName, isForce }): Promise<DatakitResponse<any>> {

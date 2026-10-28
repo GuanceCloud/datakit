@@ -89,25 +89,29 @@ func TestNewSummaryDuplicateOutOfOrderAndGeneration(t *testing.T) {
 func TestPersistentEvidenceIsBoundedAndStaleQueuesCannotTrigger(t *testing.T) {
 	m := networkdiag.New(networkdiag.DefaultConfig(), nil)
 	tracer := &NetFlowTracer{diagnostics: m}
-	mono := monotonicNS()
+	mono := uint64(2 * time.Minute)
+	now := time.Now()
+	observe := func(old, cur flowLedger) flowLedger {
+		return tracer.observeNetworkFlowAt(func() string { return "generation" }, old, cur, mono, now)
+	}
 	_, info := testFlow(10, 100, 40000, 80)
 	f := flowLedger{Info: info, Birth: mono - uint64(20*time.Second), Outcome: 1, Diagnostics: flowTCPDiagnostics{State: TCP_ESTABLISHED}, Last: ConnFullStats{Stats: ConnectionStats{Direction: ConnDirectionOutgoing}}, Faults: flowFaults{SampledAt: mono - uint64(time.Minute), ACKProgressAt: mono - uint64(20*time.Second), Flags: 1, UnackedBytes: 20}}
-	f = tracer.observeNetworkFlow("generation", flowLedger{}, f)
+	f = observe(flowLedger{}, f)
 	require.Zero(t, f.EvidenceMask&8, "stale snapshots cannot diagnose an ACK stall")
-	f.Faults.SampledAt = monotonicNS()
-	updated := tracer.observeNetworkFlow("generation", f, f)
+	f.Faults.SampledAt = mono - uint64(time.Millisecond)
+	updated := observe(f, f)
 	require.Zero(t, updated.EvidenceMask&8, "a repeated snapshot is not fresh evidence")
 	newer := f
 	newer.Faults.SampledAt++
-	updated = tracer.observeNetworkFlow("generation", f, newer)
+	updated = observe(f, newer)
 	require.NotZero(t, updated.EvidenceMask&8)
-	again := tracer.observeNetworkFlow("generation", updated, updated)
+	again := observe(updated, updated)
 	require.Equal(t, updated.EvidenceMask, again.EvidenceMask)
 	terminal := updated
 	terminal.Diagnostics.State = TCP_CLOSE
-	terminal.Faults.SampledAt = monotonicNS()
+	terminal.Faults.SampledAt = mono
 	terminal.Faults.UnreadBytes = 65536
-	closed := tracer.observeNetworkFlow("generation", updated, terminal)
+	closed := observe(updated, terminal)
 	require.Zero(t, closed.EvidenceMask&16, "a late queue sample cannot diagnose receive backlog on a closed socket")
 }
 
@@ -180,7 +184,7 @@ func TestListenerIdleRetirementReleasesWatermarkAndReusedEndpoint(t *testing.T) 
 func TestTerminalStateCannotPresentAnEarlierQueueAsCurrent(t *testing.T) {
 	for _, state := range []uint32{TCP_CLOSE, TCP_TIME_WAIT, TCP_LISTEN, TCP_NEW_SYN_RECV, TCP_ESTABLISHED, TCP_CLOSE_WAIT} {
 		f := flowLedger{Diagnostics: flowTCPDiagnostics{State: state}, Faults: flowFaults{Flags: 9, UnackedBytes: 12, UnsentBytes: 65485, UnreadBytes: 65536, SendWindow: 1024}}
-		sample := networkSample("generation", f, 100, time.Now())
+		sample := networkSample("generation", f, 100, time.Now(), true)
 		require.True(t, sample.FaultValuesAvailable, "terminal errors remain observable")
 		if state == TCP_ESTABLISHED || state == TCP_CLOSE_WAIT {
 			require.True(t, sample.QueueValuesAvailable)
@@ -252,4 +256,56 @@ func TestNamespaceCounterTotalBudgetRotatesInsteadOfUnboundedIO(t *testing.T) {
 	require.Positive(t, evidence.CounterReadBudgetExceeded)
 	require.Less(t, evidence.NamespacesSampled, evidence.NamespacesExpected)
 	require.Equal(t, 8, tracer.namespaceCursor)
+}
+
+func TestTerminalSampleRetainsObservedRetransmitsAndSocketTimeout(t *testing.T) {
+	now := time.Now()
+	mono := uint64(time.Minute)
+	f := flowLedger{Final: true, Outcome: 1, Diagnostics: flowTCPDiagnostics{State: TCP_CLOSE, RTOFires: 7},
+		Last:   ConnFullStats{TCPStats: ConnectionTCPStats{Retransmits: 7}},
+		Faults: flowFaults{Flags: 9, SampledAt: mono, SocketError: -110, SocketErrorAt: mono - uint64(time.Millisecond), UnackedBytes: 20}}
+	sample := networkSample("generation", f, mono, now, true)
+	require.True(t, sample.RetransmitCounterAvailable)
+	require.Equal(t, uint64(7), sample.RetransmitsSinceObserved)
+	require.Equal(t, int32(-110), sample.SocketErrno)
+	require.Equal(t, now.Add(-time.Millisecond).UnixNano(), sample.SocketErrorAtNS)
+	require.Equal(t, uint32(7), sample.RTOFires)
+	require.False(t, sample.QueueValuesAvailable, "closed sockets cannot expose an old queue as current")
+	require.Zero(t, sample.UnackedBytes)
+	unavailable := networkSample("generation", f, mono, now, false)
+	require.Equal(t, sample.ID, unavailable.ID)
+	require.False(t, unavailable.RetransmitCounterAvailable)
+	require.Zero(t, unavailable.RetransmitsSinceObserved, "an unavailable counter cannot look authoritative")
+}
+
+func TestSevereConnectionTrackingUsesExistingFlagsAndKeepsOrdinaryTrafficAggregated(t *testing.T) {
+	tracer := &NetFlowTracer{diagnostics: networkdiag.New(networkdiag.DefaultConfig(), nil)}
+	mono := uint64(2 * time.Minute)
+	now := time.Now()
+	_, info := testFlow(10, 100, 40000, 4000)
+	f := flowLedger{Info: info, Outcome: 1, Last: ConnFullStats{Stats: ConnectionStats{Direction: ConnDirectionOutgoing}}, Diagnostics: flowTCPDiagnostics{State: TCP_ESTABLISHED}, Faults: flowFaults{SampledAt: mono, Flags: 9, ACKProgressAt: mono - uint64(20*time.Second), UnackedBytes: 20}}
+	// A single retransmit with no sustained outstanding data stays aggregated.
+	ordinary := f
+	ordinary.Faults.UnackedBytes = 0
+	ordinary.Last.TCPStats.Retransmits = 1
+	ordinary = tracer.observeNetworkFlowAt(func() string { return "ordinary" }, flowLedger{}, ordinary, mono, now)
+	require.Zero(t, ordinary.EvidenceMask&connectionIssueActive)
+	f = tracer.observeNetworkFlowAt(func() string { return "stalled" }, flowLedger{}, f, mono, now)
+	require.NotZero(t, f.EvidenceMask&connectionIssueActive)
+	later := f
+	later.EvidencePeriod++
+	later.Faults.SampledAt += uint64(time.Minute)
+	later.Diagnostics.RTOFires = 3
+	later = tracer.observeNetworkFlowAt(func() string { return "stalled" }, f, later, mono+uint64(time.Minute), now.Add(time.Minute))
+	require.NotZero(t, later.EvidenceMask&connectionIssueActive, "a reporting minute cannot forget an active issue")
+	// Even a normal close must finish a previously severe connection, without
+	// requiring another errno or retransmission to enter the observation path.
+	closed := later
+	closed.Final = true
+	closed.Diagnostics.State = TCP_CLOSE
+	closed = tracer.observeNetworkFlowAt(func() string { return "stalled" }, later, closed, mono+uint64(2*time.Minute), now.Add(2*time.Minute))
+	require.Zero(t, closed.EvidenceMask&connectionIssueActive)
+	require.NotZero(t, closed.EvidenceMask&connectionIssueClosed)
+	repeated := tracer.observeNetworkFlowAt(func() string { t.Fatal("duplicate final evidence"); return "" }, closed, closed, mono+uint64(3*time.Minute), now.Add(3*time.Minute))
+	require.NotZero(t, repeated.EvidenceMask&connectionIssueClosed)
 }

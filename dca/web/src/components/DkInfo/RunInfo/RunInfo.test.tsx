@@ -1,7 +1,14 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
+let mockLanguage = 'enUS';
+beforeEach(() => { mockLanguage = 'enUS'; });
 
 jest.mock('antd', () => ({
+  Button: ({ children, ...props }: any) => <button aria-label={props['aria-label']}>{children}</button>,
+  Popover: ({ children, content }: any) => {
+    const [open, setOpen] = require('react').useState(false)
+    return <div><span onClick={() => setOpen(!open)}>{children}</span>{open && content}</div>
+  },
   Space: ({ children }: any) => <div>{children}</div>,
   Table: ({ dataSource = [] }: any) => (
     <div>
@@ -14,6 +21,7 @@ jest.mock('antd', () => ({
 
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({
+    i18n: { resolvedLanguage: mockLanguage },
     t: (key: string, params?: Record<string, unknown>) => {
       const translations: Record<string, string> = {
         no: 'No',
@@ -73,7 +81,7 @@ describe('RunInfo', () => {
       datakitStat: undefined,
     });
 
-    expect(screen.getByText('no data')).toBeInTheDocument();
+    expect(screen.getByText('no_data')).toBeInTheDocument();
   });
 
   it('renders transformed datakit runtime information', () => {
@@ -166,7 +174,7 @@ describe('RunInfo', () => {
     expect(screen.getByText('2.00KB')).toBeInTheDocument();
     expect(screen.getByText('1024.00B')).toBeInTheDocument();
     expect(screen.getByText('1.23s')).toBeInTheDocument();
-    expect(screen.getByText('true')).toBeInTheDocument();
+    expect(screen.getByText('run_info.election_status.success')).toBeInTheDocument();
     expect(screen.getByText('Enabled collectors')).toBeInTheDocument();
     expect(screen.getByText('Collector runtime metrics')).toBeInTheDocument();
     expect(screen.getByText('1 crashes in total')).toBeInTheDocument();
@@ -270,4 +278,57 @@ describe('RunInfo', () => {
     expect(screen.getByText(/"p90_lat":"-"/)).toBeInTheDocument();
     expect(screen.getByText(/"p90_pts":"-"/)).toBeInTheDocument();
   });
+
+  it.each([
+    [' NaN ', '-'], ['\tNaN\n', '-'], ['   ', '-'], ['', '-'],
+    ['Infinity', '-'], [' -Infinity ', '-'], [Infinity, '-'], [-Infinity, '-'],
+    [0, 0], ['0', '0'], ['12ms', '12ms'],
+  ])('normalizes P90 display value %s without hiding valid zeroes', (value, expected) => {
+    renderRunInfo({ datakit: { version: '2.0.0' }, datakitStat: {
+      enabled_input_list: {}, inputs_status: { 'sqlserver.DBM': { p90_lat: value, p90_pts: value } },
+    } });
+    const row = JSON.parse(screen.getByText(/"name":"sqlserver.DBM"/).textContent!);
+    expect(row.p90_pts).toBe(expected);
+    expect(row.p90_lat).toBe(expected);
+  });
+
+  it('updates relative times immediately when the page language changes', () => {
+    const context = { datakit: { version: '2.0.0' }, datakitStat: { enabled_input_list: {},
+      inputs_status: { cpu: { first: new Date().toISOString(), last: new Date().toISOString() } },
+    } };
+    const view = renderRunInfo(context);
+    expect(screen.getByText(/"name":"cpu"/)).toHaveTextContent('a few seconds ago');
+    mockLanguage = 'zhCN';
+    view.rerender(<DkInfoContext.Provider value={context}><RunInfo /></DkInfoContext.Provider>);
+    expect(screen.getByText(/"name":"cpu"/)).toHaveTextContent('几秒前');
+    expect(screen.getByText(/"name":"cpu"/)).not.toHaveTextContent('seconds ago');
+  });
 });
+
+describe('Election status presentation', () => {
+  const ElectionStatus = require('./ElectionStatus').default
+  it('separates the disabled status and namespace from the raw protocol value', () => {
+    const raw = 'default::disabled|<not elected>'
+    render(<ElectionStatus value={raw} />)
+    expect(screen.getByText('run_info.election_status.disabled')).toBeInTheDocument()
+    expect(screen.getByText('default')).toBeInTheDocument()
+    expect(screen.queryByText(raw)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'run_info.election_details' }))
+    expect(screen.getByText(raw)).toBeInTheDocument()
+  })
+  it('retains the full elected node and update time in details', () => {
+    const holder = 'sbc-production-node-with-a-very-long-hostname'
+    render(<ElectionStatus value={'production::success|' + holder + '(2026-10-19 03:00:00 +0000 UTC)'} />)
+    fireEvent.click(screen.getByRole('button', { name: 'run_info.election_details' }))
+    expect(screen.getByText(holder)).toBeInTheDocument()
+    expect(screen.getByText('2026-10-19 03:00:00 +0000 UTC')).toBeInTheDocument()
+  })
+  it('keeps unfamiliar values as plain text without inferring a healthy state', () => {
+    const raw = '<img src=x onerror=alert(1)>'
+    render(<ElectionStatus value={raw} />)
+    expect(screen.getByText('run_info.election_status.unknown')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'run_info.election_details' }))
+    expect(screen.getByText(raw)).toBeInTheDocument()
+    expect(screen.queryByRole('img')).not.toBeInTheDocument()
+  })
+})

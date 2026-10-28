@@ -459,7 +459,8 @@ func (ipt *Input) getDatabaseTables(databaseName string) ([]*mysqlTable, error) 
 			l.Warnf("getDatabaseTables cost too long: %s, stop to collect more databases ", cost)
 			break
 		}
-		var name, engine, rowFormat, createTime string
+		var name, engine, rowFormat string
+		var createTime sql.NullString
 
 		if err := rows.Scan(&name, &engine, &rowFormat, &createTime); err != nil {
 			return nil, fmt.Errorf("scan error: %w", err)
@@ -471,7 +472,7 @@ func (ipt *Input) getDatabaseTables(databaseName string) ([]*mysqlTable, error) 
 			Name:       name,
 			Engine:     engine,
 			RowFormat:  rowFormat,
-			CreateTime: createTime,
+			CreateTime: createTime.String,
 		})
 
 		endIndex++

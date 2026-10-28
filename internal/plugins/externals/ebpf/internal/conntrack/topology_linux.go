@@ -12,12 +12,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cilium/ebpf"
@@ -125,10 +127,17 @@ func verifiedPeer(host, peer netlink.Link, hostID, peerID int) bool {
 		host.Attrs().NetNsID == peerID && peer.Attrs().NetNsID == hostID &&
 		host.Attrs().ParentIndex == peer.Attrs().Index && peer.Attrs().ParentIndex == host.Attrs().Index
 }
-func discoverPeers(ctx context.Context, files []namespaceFile) (map[[16]byte]natPeer, error) {
-	result := map[[16]byte]natPeer{}
+
+type peerSnapshot struct {
+	peers   map[[16]byte]natPeer
+	version uint64
+}
+
+func discoverTopology(ctx context.Context, files []namespaceFile) (*peerSnapshot, error) {
+	snapshot := &peerSnapshot{peers: map[[16]byte]natPeer{}}
+	result := snapshot.peers
 	if len(files) == 0 {
-		return result, nil
+		return snapshot, nil
 	}
 	host := files[0]
 	h, err := routeHandle(host)
@@ -180,6 +189,10 @@ func discoverPeers(ctx context.Context, files []namespaceFile) (map[[16]byte]nat
 			continue
 		}
 		for _, peer := range peers {
+			if peer.Attrs().Flags&net.FlagLoopback != 0 {
+				continue
+			}
+
 			link := byIndex[peer.Attrs().ParentIndex]
 			if link == nil || !verifiedPeer(link, peer, hostID, peerID) {
 				continue
@@ -200,12 +213,12 @@ func discoverPeers(ctx context.Context, files []namespaceFile) (map[[16]byte]nat
 			result[key] = value
 		}
 	}
-	return result, nil
+	return snapshot, nil
 }
 
 type peerTopology struct {
-	signature   string
-	refreshedAt time.Time
+	version uint64
+	mapped  *ebpf.Map
 }
 
 // Interface identities change when peers move, disappear or are replaced. The
@@ -235,48 +248,88 @@ func hostPeerSignature(ctx context.Context) (string, error) {
 		}
 		if link.Type() == "veth" {
 			a := link.Attrs()
-			rows = append(rows, fmt.Sprintf("%d/%d/%d/%s", a.Index, a.ParentIndex, a.NetNsID, a.Name))
+			rows = append(rows, fmt.Sprintf("%d/%d/%d/%s/%s", a.Index, a.ParentIndex, a.NetNsID, a.Name, a.HardwareAddr))
 		}
 	}
 	sort.Strings(rows)
 	return strings.Join(rows, "\n"), nil
 }
-func (topology *peerTopology) refresh(ctx context.Context, mp *ebpf.Map) error {
-	signature, err := hostPeerSignature(ctx)
-	if err == nil && signature == topology.signature && time.Since(topology.refreshedAt) < 10*time.Second {
-		return nil
+
+var sharedPeers struct {
+	sync.Mutex
+	checked, refreshed time.Time
+	signature          string
+	snapshot           *peerSnapshot
+	err                error
+	version            uint64
+}
+
+// readPeerTopology caches verified NAT peers. Host link checks run at most once
+// per second; full namespace discovery refreshes at least every ten seconds.
+func readPeerTopology(ctx context.Context) (*peerSnapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	peers := map[[16]byte]natPeer{}
+	sharedPeers.Lock()
+	defer sharedPeers.Unlock()
+	now := time.Now()
+	if now.Sub(sharedPeers.checked) < time.Second {
+		return sharedPeers.snapshot, sharedPeers.err
+	}
+	sharedPeers.checked = now
+	signature, err := hostPeerSignature(ctx)
+	if err == nil && signature == sharedPeers.signature && now.Sub(sharedPeers.refreshed) < 10*time.Second {
+		return sharedPeers.snapshot, sharedPeers.err
+	}
+	var snapshot *peerSnapshot
 	if err == nil {
-		files, discoveryErr := namespaceFiles(ctx)
-		if discoveryErr == nil {
-			peers, discoveryErr = discoverPeers(ctx, files)
+		var files []namespaceFile
+		files, err = namespaceFiles(ctx)
+		if err == nil {
+			snapshot, err = discoverTopology(ctx, files)
 			closeNamespaces(files)
 		}
-		if discoveryErr == nil {
+		if err == nil {
 			confirmed, confirmErr := hostPeerSignature(ctx)
 			if confirmErr != nil {
-				discoveryErr = confirmErr
+				err = confirmErr
 			} else if signature != confirmed {
-				discoveryErr = fmt.Errorf("NAT topology changed during discovery")
+				err = fmt.Errorf("NAT topology changed during discovery")
 			}
 		}
-		err = discoveryErr
 	}
+	// A consumer stopping must not invalidate the shared cache used by another
+	// live plugin. Genuine discovery failures still clear unverified topology.
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		sharedPeers.checked = time.Time{}
+		return nil, err
+	}
+	sharedPeers.version++
 	if err != nil {
-		peers = map[[16]byte]natPeer{}
-		topology.signature = ""
+		snapshot = &peerSnapshot{version: sharedPeers.version}
+		sharedPeers.signature = ""
+	} else {
+		snapshot.version = sharedPeers.version
+		sharedPeers.signature, sharedPeers.refreshed = signature, now
 	}
-	if updateErr := applyPeers(mp, peers); updateErr != nil {
-		topology.signature = ""
-		return updateErr
+	sharedPeers.snapshot, sharedPeers.err = snapshot, err
+	return snapshot, err
+}
+
+func (topology *peerTopology) refresh(ctx context.Context, mp *ebpf.Map) error {
+	snapshot, err := readPeerTopology(ctx)
+	if snapshot == nil {
+		return err
 	}
-	if err == nil {
-		topology.signature = signature
-		topology.refreshedAt = time.Now()
+	if topology.version != snapshot.version || topology.mapped != mp {
+		if updateErr := applyPeers(mp, snapshot.peers); updateErr != nil {
+			return updateErr
+		}
+		topology.version, topology.mapped = snapshot.version, mp
 	}
 	return err
 }
+
 func refreshPeers(ctx context.Context, mp *ebpf.Map) error { return (&peerTopology{}).refresh(ctx, mp) }
 func applyPeers(mp *ebpf.Map, peers map[[16]byte]natPeer) error {
 	var key [16]byte

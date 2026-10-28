@@ -53,6 +53,10 @@ const (
   ## NOTE: DO NOT EDIT.
   endpoints = ["/v0.3/traces", "/v0.4/traces", "/v0.5/traces"]
 
+  ## OpenLineage is available at POST /openlineage/api/v1/lineage whenever this input is enabled.
+  ## Maximum received OpenLineage body size in MiB, before decompression. Default: 64.
+  # max_lineage_body_mb = 64
+
   ## customer_tags selects span meta and metrics keys to promote.
   ## String meta values are added as tags, while numeric metrics values are added as fields.
   ## All . will replace to _ ,like this : "project.name" to send to center is "project_name"
@@ -102,6 +106,15 @@ const (
   ## tracing_metric_enable: trace_hits trace_hits_by_http_status trace_latency trace_errors trace_errors_by_http_status trace_apdex.
   ## Extract the above metrics from the collection traces.
   # tracing_metric_enable = true
+
+  ## Receive client stats at POST /v0.6/stats. Disabled by default.
+  ## When enabled without priority-drop exclusions or tracing_metric_qps_enable,
+  ## /info advertises Agent 7.65.0 and client_drop_p0s=true so Java computes stats.
+  ## Java may drop P0 traces client-side; error traces can still be sent.
+  # client_stats_enable = false
+
+  ## Optional PeerTags and AdditionalMetricTags copied to client stats metrics.
+  # client_stats_tag_whitelist = []
 
   ## Metric aggregation window, from 1s to 60s. Default is 60s.
   ## Metrics are reported every max(10s, tracing_metric_interval).
@@ -200,6 +213,8 @@ type Input struct {
 	CompatibleOTEL                  bool                             `toml:"compatible_otel"`
 	TraceID64BitHex                 bool                             `toml:"trace_id_64_bit_hex"`
 	Trace128BitID                   bool                             `toml:"trace_128_bit_id"`
+	ClientStatsEnable               bool                             `toml:"client_stats_enable"`
+	ClientStatsTagWhitelist         []string                         `toml:"client_stats_tag_whitelist"`
 	TracingMetricEnable             bool                             `toml:"tracing_metric_enable"` // 开关，默认false。
 	TracingMetricInterval           datakit.Duration                 `toml:"tracing_metric_interval"`
 	ApmTelemetryRouteEnable         bool                             `toml:"apmtelemetry_route_enable"`    // 是否接收 api/apmtelemetry 的JVM 数据。
@@ -221,6 +236,7 @@ type Input struct {
 	LocalCacheConfig                *storage.StorageConfig           `toml:"storage"`
 	TraceMaxSpans                   int                              `toml:"trace_max_spans"`
 	MaxTraceBodyMB                  int64                            `toml:"max_trace_body_mb"`
+	MaxLineageBodyMB                int64                            `toml:"max_lineage_body_mb"`
 	SamplingPriorityDropExcludes    []int                            `toml:"sampling_priority_drop_excludes"`
 	NoStreaming                     bool                             `toml:"no_streaming,omitempty"`
 
@@ -237,6 +253,9 @@ type Input struct {
 	metricMu            sync.RWMutex
 	metricRules         map[metricRuleKey]*ruleMetrics
 	metricKinds         map[string]struct{}
+	clientStatsDeduper  *statsDeduper
+	clientStatsSlots    chan struct{}
+	clientStatsOnce     sync.Once
 }
 
 func (*Input) Catalog() string { return inputName }
@@ -250,12 +269,17 @@ func (*Input) SampleMeasurement() []inputs.Measurement {
 		&itrace.TraceMeasurement{Name: inputName},
 		&jvmTelemetry{},
 		&itrace.TracingMetricMeasurement{Source: "ddtrace", Name: "DDTrace", EnableQPS: true},
+		clientStatsMeasurement{},
+		clientStatsMeasurement{latency: true},
 	}
 }
 
 func (ipt *Input) RegHTTPHandler() {
 	log = logger.SLogger(inputName)
 	ipt.normalizeSamplingPriorityDropExcludes()
+	if ipt.ClientStatsEnable && !ipt.clientStatsAutoReport() {
+		log.Warnf("ddtrace client stats receiver enabled without automatic Java reporting: sampling_priority_drop_excludes and tracing_metric_qps_enable must both be disabled")
+	}
 	log.Infof("DdTrace start init and register HTTP. Input=%s", ipt.string())
 	if ipt.CompatibleOTEL {
 		ipt.spanBase = 16
@@ -402,9 +426,13 @@ func (ipt *Input) RegHTTPHandler() {
 			log.Debugf("### unrecognized pattern %s for %s agent", endpoint, inputName)
 		}
 	}
+	httpapi.RegHTTPHandler(http.MethodPost, openLineageRoute, ipt.handleOpenLineage)
 	if isReg {
 		httpapi.RegHTTPHandler(http.MethodGet, info, ipt.handleDDInfo)
 		httpapi.RegHTTPHandler(http.MethodGet, stats, handleDDStats)
+		if ipt.ClientStatsEnable {
+			httpapi.RegHTTPHandler(http.MethodPost, stats, ipt.handleDDStats)
+		}
 		ipt.OMInitAndRunning()
 		httpapi.RegHTTPHandler(http.MethodPost, apmTelemetry, ipt.handleDDProxy)
 	}
@@ -515,8 +543,12 @@ func (ipt *Input) Terminate() {
 			log.Debugf("### unrecognized pattern %s for %s agent", endpoint, inputName)
 		}
 	}
+	httpapi.RemoveHTTPRoute(http.MethodPost, openLineageRoute)
 	if isReg {
 		httpapi.RemoveHTTPRoute(http.MethodGet, stats)
+		if ipt.ClientStatsEnable {
+			httpapi.RemoveHTTPRoute(http.MethodPost, stats)
+		}
 		httpapi.RemoveHTTPRoute(http.MethodGet, info)
 		httpapi.RemoveHTTPRoute(http.MethodPost, apmTelemetry)
 	}
@@ -585,11 +617,14 @@ func defaultInput() *Input {
 		traceBase:                 10,
 		spanBase:                  10,
 		ApmTelemetryRouteEnable:   true,
+		MaxLineageBodyMB:          64,
 		TracingMetricTagBlacklist: []string{"resource", "operation"},
 		TracingMetricInterval:     datakit.Duration{Duration: defaultTracingMetricInterval},
 		TracingMetricQPSTags:      defaultQPSTagNames(),
 		TracingMetricQPSMaxSeries: defaultQPSMaxSeries,
 		lambdaDeduper:             newLambdaSpanDeduper(1024),
+		clientStatsDeduper:        newStatsDeduper(),
+		clientStatsSlots:          make(chan struct{}, maxStatsConcurrent),
 	}
 }
 
@@ -600,11 +635,19 @@ func init() { //nolint:gochecknoinits
 			if method == http.MethodPost || method == http.MethodPut {
 				return inputName, true
 			}
-		case info, stats:
+		case info:
 			if method == http.MethodGet {
 				return inputName, true
 			}
+		case stats:
+			if method == http.MethodGet || method == http.MethodPost {
+				return inputName, true
+			}
 		case apmTelemetry:
+			if method == http.MethodPost {
+				return inputName, true
+			}
+		case openLineageRoute:
 			if method == http.MethodPost {
 				return inputName, true
 			}

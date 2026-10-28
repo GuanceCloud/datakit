@@ -20,16 +20,10 @@ func tpacketStatsDelta(last *tpacketStatsSnapshot, packets, drops, freezes uint6
 		}
 	}
 
-	delta := tpacketStatsSnapshot{}
-
-	if packets >= last.packets {
-		delta.packets = packets - last.packets
-	}
-	if drops >= last.drops {
-		delta.drops = drops - last.drops
-	}
-	if freezes >= last.freezes {
-		delta.freezes = freezes - last.freezes
+	delta := tpacketStatsSnapshot{
+		packets: uint64(uint32(packets) - uint32(last.packets)),
+		drops:   uint64(uint32(drops) - uint32(last.drops)),
+		freezes: uint64(uint32(freezes) - uint32(last.freezes)),
 	}
 
 	last.packets = packets
@@ -42,4 +36,12 @@ func tpacketStatsDelta(last *tpacketStatsSnapshot, packets, drops, freezes uint6
 func observeTPacketStatsDelta(component string, last *tpacketStatsSnapshot, packets, drops, freezes uint64) {
 	delta := tpacketStatsDelta(last, packets, drops, freezes)
 	exporter.AddTPacketStats(component, delta.packets, delta.drops, delta.freezes)
+}
+
+func finalTPacketStats(component string, last *tpacketStatsSnapshot, socket captureSocket) {
+	if _, stats, err := socket.SocketStats(); err == nil {
+		observeTPacketStatsDelta(component, last, uint64(stats.Packets()), uint64(stats.Drops()), uint64(stats.QueueFreezes()))
+	} else {
+		exporter.IncBPFMapObserveError(component, "packet_socket", "final_stats")
+	}
 }

@@ -203,14 +203,31 @@ func summaryDelta(old, cur flowLedger) networkSummary {
 	}
 	return s
 }
+func connectionRole(f flowLedger) (string, string) {
+	switch f.Last.Stats.Direction {
+	case ConnDirectionOutgoing:
+		return "client", "connect"
+	case ConnDirectionIncoming:
+		return "server", "accept"
+	default:
+		if f.Info.listenerRole {
+			return "server", "listener"
+		}
+		return "unknown", "unknown"
+	}
+}
 func networkEntity(f flowLedger) networkdiag.Entity {
-	role, source := "unknown", "unknown"
+	role, source := connectionRole(f)
 	port := f.Info.Dport
 	switch f.Last.Stats.Direction {
 	case ConnDirectionOutgoing:
 		role, source, port = "client", "connect", f.Info.Dport
 	case ConnDirectionIncoming:
 		role, source, port = "server", "accept", f.Info.Sport
+	default:
+		if f.Info.listenerRole {
+			port = f.Info.Sport
+		}
 	}
 	e := networkdiag.Entity{Scope: "connection", NetNS: strconv.FormatUint(uint64(f.Info.Netns), 10),
 		PID: f.Info.Pid, Process: f.Info.ProcessName, Service: f.Info.ServiceName,
@@ -231,7 +248,7 @@ func tcpQueueStateAvailable(state uint32) bool {
 	}
 }
 
-func networkSample(id string, f flowLedger, mono uint64, now time.Time) networkdiag.Sample {
+func networkSample(id string, f flowLedger, mono uint64, now time.Time, retransmitAvailable bool) networkdiag.Sample {
 	wall := func(v uint64) int64 {
 		if v == 0 {
 			return 0
@@ -247,6 +264,11 @@ func networkSample(id string, f flowLedger, mono uint64, now time.Time) networkd
 		FaultValuesAvailable: f.Faults.Flags&8 != 0, QueueValuesAvailable: f.Faults.Flags&1 != 0, RTOFires: f.Diagnostics.RTOFires, Probe0Calls: f.Diagnostics.Probe0Calls,
 		ReceivedResets: f.Diagnostics.ReceivedResets, ActiveResetCalls: f.Diagnostics.ActiveResetCalls,
 		LifecycleIncomplete: f.LifecycleIncomplete, Final: f.Final}
+	sample.RetransmitCounterAvailable = retransmitAvailable
+	if retransmitAvailable {
+		sample.RetransmitsSinceObserved = uint64(max(f.Last.TCPStats.Retransmits, 0))
+	}
+	sample.SocketErrno, sample.SocketErrorAtNS = f.Faults.SocketError, wall(f.Faults.SocketErrorAt)
 	// Lifecycle notifications can precede the final accounting snapshot. A
 	// terminal state cannot present its old sequence sample as a current queue.
 	if !sample.QueueValuesAvailable || !tcpQueueStateAvailable(f.Diagnostics.State) {
@@ -304,17 +326,67 @@ func (tracer *NetFlowTracer) observeNetworkFlow(id string, old, cur flowLedger) 
 }
 
 func (tracer *NetFlowTracer) observeNetworkFlowID(id func() string, old, cur flowLedger) flowLedger {
-	m := tracer.diagnostics
-	if !m.Enabled() {
+	if !tracer.diagnostics.Enabled() {
 		return cur
 	}
-	mono, now := monotonicNS(), time.Now()
+	return tracer.observeNetworkFlowAt(id, old, cur, monotonicNS(), time.Now())
+}
+
+// These two bits survive the per-minute clue deduplication. No extra connection
+// table is needed: only sockets with a severe observation enter the log groups.
+const (
+	connectionIssueActive uint16 = 1 << 15
+	connectionIssueClosed uint16 = 1 << 14
+)
+
+func connectionIssueChange(old, cur flowLedger, extra networkSummary, retrans uint64, stall, fresh bool) (string, bool) {
+	if !ConnProtocolIsTCP(cur.Info.Meta) || cur.EvidenceMask&connectionIssueClosed != 0 {
+		return "", false
+	}
+	active := cur.EvidenceMask&connectionIssueActive != 0
+	established := cur.Outcome == 1 || cur.Last.TotalEstablished > 0 || cur.Diagnostics.Established != 0 || cur.Diagnostics.State == TCP_ESTABLISHED || cur.Diagnostics.State == TCP_CLOSE_WAIT
+	reason := ""
+	if established {
+		switch {
+		case extra.SocketErrors > 0:
+			reason = "socket_error"
+		case extra.SendErrors > 0 || extra.RecvErrors > 0:
+			reason = "io_error"
+		case stall && !active:
+			reason = "ack_stall"
+		}
+	}
+	if active && reason == "" {
+		switch {
+		case cur.Diagnostics.State != old.Diagnostics.State:
+			reason = "state_change"
+		case extra.ReceivedResets > 0:
+			reason = "received_reset"
+		case extra.ActiveResetCalls > 0:
+			reason = "active_reset_call"
+		case extra.RTOFires > 0:
+			reason = "rto"
+		case retrans > 0:
+			reason = "retransmit"
+		case fresh && old.Faults.Flags&1 != 0 && cur.Faults.Flags&1 != 0 && old.Faults.UnackedBytes > 0 && cur.Faults.UnackedBytes == 0 && cur.Faults.SndUna != old.Faults.SndUna:
+			reason = "ack_progress"
+		}
+	}
+	closed := (active || reason != "") && (cur.Final || cur.Diagnostics.State == TCP_CLOSE)
+	if closed && reason == "" {
+		reason = "socket_closed"
+	}
+	return reason, closed
+}
+
+func (tracer *NetFlowTracer) observeNetworkFlowAt(id func() string, old, cur flowLedger, mono uint64, now time.Time) flowLedger {
+	m := tracer.diagnostics
 	// Healthy unchanged connections take the allocation-free path. Endpoints,
 	// process strings, hashes and samples are built only for actual evidence.
 	period := mono / uint64(time.Minute)
 	cur.EvidencePeriod = period
 	if old.EvidencePeriod != period {
-		cur.EvidenceMask = 0
+		cur.EvidenceMask &= connectionIssueActive | connectionIssueClosed
 	}
 	extra := summaryDelta(old, cur)
 	retrans := counterDelta(uint64(max(cur.Last.TCPStats.Retransmits, 0)), uint64(max(old.Last.TCPStats.Retransmits, 0)))
@@ -324,13 +396,42 @@ func (tracer *NetFlowTracer) observeNetworkFlowID(id func() string, old, cur flo
 	elevated := fresh && cur.Faults.Flags&4 != 0 && cur.Last.TCPStats.Rtt >= 200000
 	stall := fresh && (cur.Diagnostics.State == TCP_ESTABLISHED || cur.Diagnostics.State == TCP_CLOSE_WAIT) && cur.Faults.Flags&1 != 0 && cur.Faults.UnackedBytes > 0 && cur.Faults.ACKProgressAt != 0 && mono >= cur.Faults.ACKProgressAt+uint64(10*time.Second)
 	backlog := fresh && tcpQueueStateAvailable(cur.Diagnostics.State) && cur.Faults.Flags&1 != 0 && cur.Faults.UnreadBytes >= 65536
+	issueReason, issueClosed := connectionIssueChange(old, cur, extra, retrans, stall, fresh)
 	persistent := (pending && cur.EvidenceMask&1 == 0) || (closeWait && cur.EvidenceMask&2 == 0) || (elevated && cur.EvidenceMask&4 == 0) || (stall && cur.EvidenceMask&8 == 0) || (backlog && cur.EvidenceMask&16 == 0)
-	if !persistent && !(old.Outcome == 0 && cur.Outcome > 0) && retrans == 0 && extra.SocketErrors == 0 && extra.SendErrors == 0 && extra.RecvErrors == 0 && extra.RTOFires == 0 && extra.Probe0Calls == 0 && extra.ActiveResetCalls == 0 && extra.ReceivedResets == 0 {
+	if issueReason == "" && !persistent && !(old.Outcome == 0 && cur.Outcome > 0) && retrans == 0 && extra.SocketErrors == 0 && extra.SendErrors == 0 && extra.RecvErrors == 0 && extra.RTOFires == 0 && extra.Probe0Calls == 0 && extra.ActiveResetCalls == 0 && extra.ReceivedResets == 0 {
 		return cur
 	}
 	entity := networkEntity(cur)
-	sample := networkSample(id(), cur, mono, now)
+	sample := networkSample(id(), cur, mono, now, tracer.retransmitOffset)
+	if issueReason != "" {
+		issue := sample
+		issue.Reason, issue.Phase = issueReason, "updated"
+		firstIssue := cur.EvidenceMask&connectionIssueActive == 0
+		if firstIssue {
+			issue.Phase = "started"
+		}
+		cur.EvidenceMask |= connectionIssueActive
+		if issueClosed {
+			issue.Phase = "closed"
+			cur.EvidenceMask = (cur.EvidenceMask &^ connectionIssueActive) | connectionIssueClosed
+		}
+		issueEntity := entity
+		if firstIssue && k8sNetInfo != nil && cur.Info.Pid != 0 {
+			// Cached PID ownership only: a later Pod reusing the local IP must
+			// not become the owner of an old socket. This performs no I/O.
+			if pod, ok := k8sNetInfo.QueryPodInfo(int(cur.Info.Pid), "", int(cur.Info.Sport), transportTCP); ok && pod != nil {
+				issueEntity.K8sPodName, issueEntity.K8sNamespace, issueEntity.K8sWorkloadName = pod.PodName, pod.NS, pod.WorkloadName
+			}
+		}
+		m.Observe(networkdiag.Observation{Entity: issueEntity, Type: networkdiag.ConnectionIssue, Level: "warn", Count: 1, Sample: issue, Partial: cur.LifecycleIncomplete || cur.Faults.Flags&8 == 0})
+	}
 	observe := func(typ, level string, count uint64) {
+		// The per-connection issue carries these samples. Preserve its aggregate
+		// counter without emitting a second, rotating sample log for the same stall.
+		if typ == "tcp_ack_stall" {
+			m.Count(typ, count)
+			return
+		}
 		m.Observe(networkdiag.Observation{Entity: entity, Type: typ, Level: level, Count: count, Sample: sample, Partial: cur.LifecycleIncomplete || cur.Faults.Flags&8 == 0})
 	}
 	if old.Outcome == 0 {

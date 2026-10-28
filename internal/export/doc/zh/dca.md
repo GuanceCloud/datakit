@@ -132,6 +132,7 @@ docker run -d --name dca -p 8000:80 -e DCA_LOG_PATH=stdout -e DCA_LOG_LEVEL=info
 | SaaS 部署 | 海外区 1（俄勒冈）  | `https://us1-console-api.<<<custom_key.brand_main_domain>>>`| `https://us1-console.<<<custom_key.brand_main_domain>>>` |
 | SaaS 部署 | 欧洲区 1（法兰克福）| `https://eu1-console-api.<<<custom_key.brand_main_domain>>>`| `https://eu1-console.<<<custom_key.brand_main_domain>>>` |
 | SaaS 部署 | 亚太区 1（新加坡）  | `https://ap1-console-api.<<<custom_key.brand_main_domain>>>`| `https://ap1-console.<<<custom_key.brand_main_domain>>>` |
+| SaaS 部署 | 亚太区 2（新加坡）  | `https://ap2-console-api.<<<custom_key.brand_main_domain>>>`| `https://ap2-console.<<<custom_key.brand_main_domain>>>` |
 | 私有部署版 | 私有部署版     |实际部署地址|实际部署地址 |
 <<<% else %>>>
 | Deploy Type | Node Name           | `DCA_CONSOLE_API_URL`                                        | `DCA_CONSOLE_WEB_URL`                                    |
@@ -208,6 +209,8 @@ DCA 开启和安装以后，您可在浏览器输入 DCA web 服务地址进行�
 
 登录到 DCA 后，可在左上角选择工作空间管理其对应 DataKit 及采集器，支持通过搜索关键字快速筛选需要查看和管理的主机名称。
 
+主机列表支持按主机名、最后更新时间、注册顺序进行升序或降序排列，默认按注册记录 ID 升序。排序应用于全部搜索和筛选结果，再按页返回；相同排序值以注册记录 ID 确定先后。切换排序会回到第一页并清空批量选择，手动刷新和自动刷新保留当前页与排序方式。
+
 通过 DCA 远程管理的主机分成三种状态：
 
 - running：说明数据上报正常，可通过 DCA 查看 DataKit 的运行情况和配置采集器；
@@ -230,6 +233,20 @@ DCA 开启和安装以后，您可在浏览器输入 DCA web 服务地址进行�
 - Sample 列表：可查看和编辑其下所有的 sample 文件。
 - 帮助：可查看对应的采集器帮助文档
 
+#### SNMP Profile 管理 {#snmp-profiles}
+
+在「采集器配置」中点击「SNMP Profiles」，可查看内置 Profile，并新建、导入、编辑、校验或删除原生 SNMP `.yaml` Profile。修改操作需要 **DCA 配置管理**权限；容器模式仅支持查看。
+
+- 内置文件位于 `conf.d/snmp/profiles/`，在 DCA 中只读，可通过「复制为自定义」创建副本。
+- 自定义文件保存到 `conf.d/snmp/extra_profiles/`。同名自定义文件优先于内置文件加载；删除自定义覆盖文件并重新加载后，会恢复使用内置内容。
+- 文件名以字母、数字或下划线开头，仅支持英文字母、数字、下划线、短横线和点，必须以 `.yaml` 结尾，最多 128 个字符；文件内容不得超过 1 MiB。以下划线开头的文件作为继承模板。
+- 保存时会校验 YAML、继承关系和指标定义。文件被其他用户修改后，需要刷新并重新编辑，不能直接覆盖；仍被引用且无内置替代的模板不能删除。
+- 保存仅写入文件，不会自动生效。保存后，点击「重新加载 DataKit」使配置生效。此操作会重新加载该主机全部采集器，采集会短暂中断；请通过运行状态和日志确认 SNMP 采集结果。
+
+使用 SNMP Profile 管理功能，请将 DCA 更新至 `0.3.0` 或更高版本，并配套更新受管主机上的 DataKit 和 `dk_upgrader`。若页面提示当前版本不支持文件管理或重新加载，请更新相应组件后重试。
+
+当前仅支持原生 SNMP Profile，不包含 Zabbix 或 Prometheus 格式的 Profile。Profile 编写方式参考 [SNMP 采集器](inputs/snmp.md#profile-add)。
+
 ### Pipelines 管理 {#view-pipeline}
 
 远程连接到 DataKit 以后，点击「Pipelines」，即可查看，编辑和测试 DataKit 默认自带的 Pipeline 文件。关于 Pipeline 可参考文档 [文本数据处理](../pipeline/use-pipeline/index.md) 。
@@ -244,7 +261,25 @@ DCA 开启和安装以后，您可在浏览器输入 DCA web 服务地址进行�
 
 远程连接到 DataKit 以后，点击「日志」，即可实时查看 DataKit 的日志，并且可以导出相应的日志到本地。
 
+日志源分为「DataKit 运行日志」和「HTTP 访问日志」。首次打开读取最近 1,000 行，点击「加载更早日志」可每次向前读取最多 1,000 行。日志文件变化后，可能需要重新加载；历史日志查询需配套升级 DCA 和 DataKit。
+
+关键词搜索仅覆盖已加载内容。展示缓存与暂停缓冲区分别默认保留 10,000 行，可选择 5,000 / 10,000 / 50,000 行，每个缓冲区同时受 20 MiB（UTF-8 文本）限制；超过上限时显示淘汰计数。加载历史时优先保留较早内容，可能淘汰较新的缓存行。
+
+默认开启自动换行，关闭后可横向查看长行。筛选命中时会保留同条日志的异常堆栈，点击行号可查看缓存中的前后文。
+
+向上阅读时自动停止跟随，并缓冲新增日志；点击「回到最新」恢复展示。暂停展示期间日志连接继续接收数据。普通断线会有限次自动重试并保留已有内容；重连重新读取文件尾部，可能出现重复或缺口。登录失效时重新登录后继续。
+
+支持自动换行、字号调整、专注查看、复制单行/前后文，以及导出当前筛选结果。具有管理权限的账号还可下载日志文件。清空显示只清除浏览器缓存，不会删除主机上的日志文件。输出到 stdout 的日志暂不支持文件查看。
+
 ## 更新日志 {#change-log}
+
+### 0.3.0(2026/10/28) {#cl-0.3.0}
+
+- 重构主机管理页面，支持采集器和标签组合筛选、全局排序、分页、版本展示及批量操作；修复多值正则匹配和无效正则提示。
+- 单台和批量升级、重启在提交后继续核验主机状态及版本或启动时间，区分已提交、已验证和超时待确认状态。
+- 新增 SNMP Profile 管理，支持新建、导入、编辑、校验、复制和删除自定义文件，内置文件只读；支持能力检测及重载生效提示。
+- 统一配置、Pipeline 和 Profile 编辑体验，完善快捷键、查找替换、样本测试及未保存内容保护，修复 Pipeline 测试错误提示。
+- 优化日志历史分页、自动换行、筛选和导出，补充路径 Token 脱敏；修复登录恢复后空间及账号信息不刷新、部分控件和运行时间未随语言切换的问题。
 
 ### 0.1.9(2026/08/19) {#cl-0.1.9}
 

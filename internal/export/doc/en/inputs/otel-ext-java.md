@@ -4,7 +4,6 @@ summary    : '<<<custom_key.brand_name>>> adds extra plugins for OpenTelemetry'
 __int_icon : 'icon/opentelemetry'
 tagsGroup: 'Observability Tools'
 tags:
-  - 'LANGUAGE'
   - 'TRACING'
 ---
 

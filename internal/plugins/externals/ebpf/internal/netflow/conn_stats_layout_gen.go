@@ -110,7 +110,7 @@ var (
 type ConnectionTCPStatsC struct {
 	state_transitions uint16
 	_pad0             [2]byte
-	retransmits       int32
+	retransmits       uint32
 	rtt               uint32
 	rtt_var           uint32
 	connect_attempts  uint32
@@ -450,13 +450,29 @@ var (
 	_ [unsafe.Offsetof(listenerStats{}.QueueAvailable) - 48]byte
 )
 
+type socketErrorKey struct {
+	At   uint64
+	Task uint64
+}
+
+// Both directions must be non-negative: Go and the BPF LP64 layout must match
+// even when the collector itself is built for a 32-bit architecture.
+var (
+	_ [16 - unsafe.Sizeof(socketErrorKey{})]byte
+	_ [unsafe.Sizeof(socketErrorKey{}) - 16]byte
+	_ [0 - unsafe.Offsetof(socketErrorKey{}.At)]byte
+	_ [unsafe.Offsetof(socketErrorKey{}.At) - 0]byte
+	_ [8 - unsafe.Offsetof(socketErrorKey{}.Task)]byte
+	_ [unsafe.Offsetof(socketErrorKey{}.Task) - 8]byte
+)
+
 type socketIdentity struct {
-	Birth          uint64
-	Conn           ConnectionInfoC
-	Direction      uint32
-	PacketsInBase  uint32
-	PacketsOutBase uint32
-	_pad0          [4]byte
+	Birth           uint64
+	Conn            ConnectionInfoC
+	Direction       uint32
+	PacketsInBase   uint32
+	PacketsOutBase  uint32
+	RetransmitsBase uint32
 }
 
 // Both directions must be non-negative: Go and the BPF LP64 layout must match
@@ -474,4 +490,6 @@ var (
 	_ [unsafe.Offsetof(socketIdentity{}.PacketsInBase) - 60]byte
 	_ [64 - unsafe.Offsetof(socketIdentity{}.PacketsOutBase)]byte
 	_ [unsafe.Offsetof(socketIdentity{}.PacketsOutBase) - 64]byte
+	_ [68 - unsafe.Offsetof(socketIdentity{}.RetransmitsBase)]byte
+	_ [unsafe.Offsetof(socketIdentity{}.RetransmitsBase) - 68]byte
 )

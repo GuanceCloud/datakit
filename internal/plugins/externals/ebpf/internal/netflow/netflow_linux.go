@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unsafe"
 
@@ -36,6 +37,7 @@ func SetEnableUDP(on bool) { enableUDP = on }
 
 type NetFlowTracer struct {
 	diagnostics           *networkdiag.Monitor
+	retransmitOffset      bool
 	queueOffsets          bool
 	socketErrorOffset     bool
 	listenerQueueOffsets  bool
@@ -47,6 +49,7 @@ type NetFlowTracer struct {
 	namespaceCursor       int
 	lastHealth            map[string]uint64
 	lifecycle             *tcpTraceSource
+	socketFailures        *socketFailureSource
 	processLookup         procwatch.GenerationLookup
 	mapUsageAt            time.Time
 	mapCounters           map[string]*bpfutil.MapEntryCounter
@@ -55,6 +58,8 @@ type NetFlowTracer struct {
 	done                  chan struct{}
 	cancel                context.CancelFunc
 	quiesce               func() error
+	natRuntime            *bpfutil.Runtime
+	stopNAT               func()
 	catalog               *procwatch.Catalog
 	pathScheduler         PathScheduler
 }
@@ -82,7 +87,7 @@ func fillConntrackNATFallback(conn *ConnectionInfo, windows ...dkct.ObservationW
 
 // Start the native lifecycle consumers before data probes can create a flow.
 // Attach retries stop their own consumer before discarding the associated maps.
-func (tracer *NetFlowTracer) StartRuntime(patches []bpfutil.ConstantPatch, ctMap map[string]*ebpf.Map, ipv6Disabled bool) (*bpfutil.Runtime, error) {
+func (tracer *NetFlowTracer) StartRuntime(patches []bpfutil.ConstantPatch, ctMap map[string]*ebpf.Map, ipv6Disabled bool, prepareNAT ...func(*bpfutil.Runtime) (*bpfutil.Runtime, func(), error)) (*bpfutil.Runtime, error) {
 	available := map[string]bool{}
 	for _, patch := range patches {
 		if value, ok := patch.Value.(uint64); ok && value > 0 {
@@ -91,6 +96,7 @@ func (tracer *NetFlowTracer) StartRuntime(patches []bpfutil.ConstantPatch, ctMap
 	}
 	tracer.listenerQueueOffsets = available["offset_sk_ack_backlog"] && available["offset_sk_max_ack_backlog"]
 	tracer.socketErrorOffset = available["offset_sk_err"]
+	tracer.retransmitOffset = available["offset_tcp_total_retrans"]
 	tracer.queueOffsets = available["offset_tcp_snd_una"] && available["offset_tcp_snd_nxt"] && available["offset_tcp_rcv_nxt"] && available["offset_tcp_snd_wnd"] && available["offset_copied_seq"] && available["offset_write_seq"]
 	return startNetFlowRuntime(patches, ctMap, tracer.ClosedEventHandler, ipv6Disabled,
 		func(runtime *bpfutil.Runtime) (func(), error) {
@@ -103,7 +109,33 @@ func (tracer *NetFlowTracer) StartRuntime(patches []bpfutil.ConstantPatch, ctMap
 				return nil, fmt.Errorf("start TCP lifecycle source: %w", err)
 			}
 			tracer.lifecycle = source
-			return source.Close, nil
+			tracer.socketFailures = nil
+			if err := tracer.startSocketFailures(runtime); err != nil {
+				source.Close()
+				return nil, err
+			}
+			failures := tracer.socketFailures
+			var stopNAT func()
+			if len(prepareNAT) > 0 && prepareNAT[0] != nil {
+				var nat *bpfutil.Runtime
+				nat, stopNAT, err = prepareNAT[0](runtime)
+				if err != nil {
+					failures.Close()
+					source.Close()
+					return nil, err
+				}
+				if stopNAT != nil {
+					stopNAT = sync.OnceFunc(stopNAT)
+				}
+				tracer.natRuntime, tracer.stopNAT = nat, stopNAT
+			}
+			return func() {
+				if stopNAT != nil {
+					stopNAT()
+				}
+				failures.Close()
+				source.Close()
+			}, nil
 		})
 }
 
@@ -132,23 +164,39 @@ func (tracer *NetFlowTracer) Run(ctx context.Context, runtime *bpfutil.Runtime,
 			return fmt.Errorf("start TCP lifecycle source: %w", err)
 		}
 	}
+	if err := tracer.startSocketFailures(runtime); err != nil {
+		return err
+	}
 	updateDiagnosticTCPHooks(runtime, tracer.lifecycle)
 	ctx, tracer.cancel = context.WithCancel(ctx)
 	tracer.done = make(chan struct{})
 	tracer.runtime = runtime
-	tracer.quiesce = runtime.DetachProbes
+	nat := tracer.natRuntime
+	tracer.quiesce = func() error {
+		var natErr error
+		if nat != nil {
+			natErr = nat.DetachProbes()
+		}
+		return errors.Join(natErr, runtime.DetachProbes())
+	}
 	go tracer.collectFlows(ctx, core, flows, sockets, failures, interval, gTags)
 	return nil
 }
 
 // Close waits for final collection and a bounded output flush while maps are open.
 func (tracer *NetFlowTracer) Close() {
+	defer func() {
+		if tracer.stopNAT != nil {
+			tracer.stopNAT()
+		}
+	}()
 	if tracer.cancel != nil {
 		tracer.cancel()
 		<-tracer.done
 	} else {
 		tracer.lifecycle.Close()
 	}
+	tracer.socketFailures.Close()
 }
 
 // The event is only a wakeup hint. Losing or duplicating it cannot change

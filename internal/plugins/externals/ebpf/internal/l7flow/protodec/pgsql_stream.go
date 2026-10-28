@@ -59,8 +59,7 @@ func (dec *pgsqlDecPipe) Decode(txRx comm.NICDirection, data *comm.NetwrkData, t
 		dec.resetStream("buffer_limit")
 		return
 	}
-	stream.buf = append(stream.buf, data.Payload...)
-	backing := stream.buf
+	backing := stream.startBatch(data.Payload)
 	defer stream.finishBatch(backing)
 	for len(stream.buf) >= 5 {
 		raw := binary.BigEndian.Uint32(stream.buf[1:5])

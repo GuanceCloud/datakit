@@ -1,8 +1,26 @@
 # DataKit 安全说明
 
-DataKit 的部分采集功能需要读取主机文件、访问主机网络或加载 eBPF 程序。所需权限取决于启用的采集器和部署方式。本文说明 Kubernetes 节点部署中的常见权限及调整方法。
+本文说明 DataKit 的 CA 信任库更新，以及 Kubernetes 节点部署中的常见权限及调整方法。
+
+## eMudhra 证书事件处理说明 {#emudhra}
+
+2026 年 10 月，eMudhra 的 8 张中间 CA 证书被发现使用弱密钥，攻击者可利用这些密钥伪造证书并冒充服务端，影响仍信任相关证书链的客户端。详情参见 [Cloudflare 事件说明](https://blog.cloudflare.com/emudhra-certificate-compromise/){:target="_blank"}。
+
+**DataKit v2** 已在 [2.16.1](changelog-2026.md#cl-2.16.1) 升级至 Go 1.26.10，在证书验证时拒绝受影响的证书链。建议升级至该版本或更高版本。
+
+**DataKit v1** 因兼容性要求锁定 Go 1.19.12，需按部署方式更新 CA 信任库：
+
+1. **容器镜像**：1.94.3 已纳入 CA 信任库更新。目前该版本尚未发布，待 UOS 基础镜像更新后统一发布；届时请拉取新镜像并重新部署。
+2. **Linux 主机**：用户需自行更新系统 CA 并重启 DataKit。Ubuntu 按 [USN-8944-1](https://ubuntu.com/security/notices/USN-8944-1){:target="_blank"} 安装对应系统版本的修复包，例如 Ubuntu 22.04 的 `ca-certificates` 至少为 `20260816ubuntu0.22.04.1`。其他发行版或离线环境按各自供应商方案处理；仅升级 DataKit 安装包不会更新系统 CA。
+3. **Windows 主机**：确认已收到 Microsoft 针对此事件的证书信任列表（CTL）更新，已收到者无需额外导入 CA。禁用自动更新或离线的主机，由管理员按 [Microsoft 指南](https://learn.microsoft.com/en-us/windows-server/identity/ad-cs/configure-trusted-roots-disallowed-certificates){:target="_blank"} 补齐更新，再重启 DataKit。
+
+若配置了 `ca_certs`，或在 Linux 上为 DataKit 设置了 `SSL_CERT_FILE` / `SSL_CERT_DIR`，请同时检查并更新对应的 CA 文件或目录。
+
+更新后，以管理员权限执行 `datakit service -R` 重启 DataKit v1，检查运行日志中是否有证书验证错误，并确认平台持续收到新采集的数据。
 
 ## 权限详解 {#permission-details}
+
+DataKit 的部分采集功能需要读取主机文件、访问主机网络或加载 eBPF 程序。所需权限取决于启用的采集器和部署方式。
 
 ### Pod 级权限 {#pod-permissions}
 

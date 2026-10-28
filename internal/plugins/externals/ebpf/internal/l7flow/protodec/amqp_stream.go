@@ -99,8 +99,7 @@ func (dec *amqpDecPipe) Decode(txRx comm.NICDirection, data *comm.NetwrkData, ts
 		dec.resetStream("buffer_limit")
 		return
 	}
-	stream.buf = append(stream.buf, data.Payload...)
-	backing := stream.buf
+	backing := stream.startBatch(data.Payload)
 	defer stream.finishBatch(backing)
 	for len(stream.buf) >= 8 {
 		if bytes.Equal(stream.buf[:8], []byte(AMQPHeader)) {

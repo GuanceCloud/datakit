@@ -10,6 +10,7 @@ package l4log
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/GuanceCloud/cliutils/point"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/netflow"
@@ -37,7 +38,7 @@ func TestGatherShutdownFlushesBothAggregates(t *testing.T) {
 		} else {
 			conns.signalStop()
 		}
-		conns.Gather(ctx, nil)
+		conns.Gather(ctx, nil, time.Minute)
 		cancel()
 		if submitted["bpf-netlog/netflow"] != 101 || submitted["bpf-netlog/httpflow"] != 102 {
 			t.Fatalf("incomplete final submission: %v", submitted)
@@ -54,7 +55,7 @@ func TestNamespaceStopJoinsGather(t *testing.T) {
 	gatherDone := make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { <-ctx.Done(); close(captureDone) }()
-	go func() { defer close(gatherDone); conns.Gather(context.Background(), nil) }()
+	go func() { defer close(gatherDone); conns.Gather(context.Background(), nil, time.Minute) }()
 	rt := newNamespaceCaptureRuntime()
 	key := [2]string{"test", "00"}
 	rt.attachCapture(key, &ifaceInfomation{conns: conns, cacel: cancel, captureDone: captureDone, gatherDone: gatherDone})
@@ -66,5 +67,40 @@ func TestNamespaceStopJoinsGather(t *testing.T) {
 	}
 	if !conns.packetsStopped {
 		t.Fatal("late shared packets can reopen stopped capture")
+	}
+}
+
+func TestGatherUsesOneConfiguredReportingWindow(t *testing.T) {
+	old := enabledNetMetric
+	enabledNetMetric = true
+	defer func() { enabledNetMetric = old }()
+	conns := NewTCPConns(nil, "", "42", [2]string{}, nil, nil, nil)
+	conns.agg.data = map[aggKey]*aggValue{{BaseKey: netflow.BaseKey{SAddr: "10.0.0.1", DAddr: "10.0.0.2", DPort: 80, Transport: "tcp"}, family: "IPv4", direction: "outgoing"}: {bytesWritten: 101, count: 1}}
+	conns.aggHTTP.data = map[aggHTTPKey]*aggHTTPValue{{BaseKey: netflow.BaseKey{SAddr: "10.0.0.1", DAddr: "10.0.0.2", DPort: 80, Transport: "tcp"}, method: "GET", path: "/test", statusCode: 200, family: "IPv4", direction: "outgoing"}: {sendBytes: 102, count: 1}}
+	submitted := make(chan string, 4)
+	conns.feed = func(name string, _ point.Category, _ []*point.Point) error { submitted <- name; return nil }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	const interval = 100 * time.Millisecond
+	started := time.Now()
+	go func() { defer close(done); conns.Gather(ctx, nil, interval) }()
+	defer func() { cancel(); <-done }()
+	want := []string{"bpf-netlog/netflow", "bpf-netlog/httpflow"}
+	for _, name := range want {
+		select {
+		case got := <-submitted:
+			if got != name || time.Since(started) < interval {
+				t.Fatal("incorrect reporting boundary", got)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("reporting ignored configured interval", name)
+		}
+	}
+	cancel()
+	<-done
+	select {
+	case name := <-submitted:
+		t.Fatal("exported window replayed on shutdown", name)
+	default:
 	}
 }

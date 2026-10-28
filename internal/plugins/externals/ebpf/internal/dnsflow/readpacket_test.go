@@ -1,5 +1,4 @@
 //go:build linux
-// +build linux
 
 package dnsflow
 
@@ -13,70 +12,77 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestReadPacketInfoFromDNSParser_QueryMeta(t *testing.T) {
-	cases := []struct {
+func serializeDNSPacket(t *testing.T, message *layers.DNS) []byte {
+	t.Helper()
+	ip := &layers.IPv4{Version: 4, TTL: 64, SrcIP: net.IPv4(10, 0, 0, 10),
+		DstIP: net.IPv4(8, 8, 8, 8), Protocol: layers.IPProtocolUDP}
+	udp := &layers.UDP{SrcPort: 43210, DstPort: 53}
+	require.NoError(t, udp.SetNetworkLayerForChecksum(ip))
+	if message.QR {
+		ip.SrcIP, ip.DstIP = ip.DstIP, ip.SrcIP
+		udp.SrcPort, udp.DstPort = udp.DstPort, udp.SrcPort
+	}
+	buf := gopacket.NewSerializeBuffer()
+	require.NoError(t, gopacket.SerializeLayers(buf,
+		gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true},
+		&layers.Ethernet{SrcMAC: net.HardwareAddr{0, 1, 2, 3, 4, 5},
+			DstMAC: net.HardwareAddr{0, 1, 2, 3, 4, 6}, EthernetType: layers.EthernetTypeIPv4},
+		ip, udp, message))
+	return buf.Bytes()
+}
+
+func TestDNSPacketReaderQueryMeta(t *testing.T) {
+	for _, tc := range []struct {
 		name      string
 		queryType layers.DNSType
 		wantType  string
 	}{
-		{name: "a", queryType: layers.DNSTypeA, wantType: "A"},
-		{name: "ns", queryType: layers.DNSTypeNS, wantType: "NS"},
-	}
-
-	for _, tc := range cases {
+		{"a", layers.DNSTypeA, "A"}, {"ns", layers.DNSTypeNS, "NS"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			parser := NewDNSParse()
-			parser.layers = []gopacket.LayerType{
-				layers.LayerTypeIPv4,
-				layers.LayerTypeUDP,
-				layers.LayerTypeDNS,
-			}
-
-			parser.ipv4.SrcIP = []byte{10, 0, 0, 10}
-			parser.ipv4.DstIP = []byte{8, 8, 8, 8}
-			parser.udp.SrcPort = 43210
-			parser.udp.DstPort = 53
-			parser.dns.ID = 123
-			parser.dns.QR = false
-			parser.dns.Questions = []layers.DNSQuestion{
-				{
-					Name:  []byte("Example.COM."),
-					Type:  tc.queryType,
-					Class: layers.DNSClassIN,
-				},
-			}
-
-			info, err := ReadPacketInfoFromDNSParser(time.Now(), &parser)
-			require.NoError(t, err)
+			reader := newDNSPacketReader()
+			reader.netns = "fixture"
+			stamp := time.Now()
+			message := &layers.DNS{ID: 123, Questions: []layers.DNSQuestion{
+				{Name: []byte("Example.COM"), Type: tc.queryType, Class: layers.DNSClassIN},
+			}}
+			decoded := reader.Decode(serializeDNSPacket(t, message), stamp)
+			require.Len(t, decoded, 1)
+			info := decoded[0]
 			require.Equal(t, "example.com", info.QueryDomain)
 			require.Equal(t, tc.wantType, info.QueryType)
 			require.Equal(t, uint16(43210), info.Key.ClientPort)
 			require.Equal(t, uint16(53), info.Key.ServerPort)
+			require.Equal(t, uint16(123), info.Key.TransactionID)
+			require.Equal(t, uint16(layers.DNSClassIN), info.Key.QuestionClass)
+			require.Equal(t, "fixture", info.Key.NetNS)
+			require.Equal(t, stamp, info.TS)
+			require.True(t, info.Key.IsUDP)
+			require.True(t, info.Key.IsV4)
 		})
 	}
 }
 
-func TestReadPacketInfoFromDNSParser_ClonesAnswers(t *testing.T) {
-	parser := NewDNSParse()
-	parser.layers = []gopacket.LayerType{layers.LayerTypeDNS}
-	parser.dns.Answers = []layers.DNSResourceRecord{
-		{
-			Name: []byte("mysql.default.svc.cluster.local"),
-			Type: layers.DNSTypeA, Class: layers.DNSClassIN,
-			IP: net.IPv4(172, 16, 162, 15),
-		},
-	}
-
-	info, err := ReadPacketInfoFromDNSParser(time.Now(), &parser)
-	require.NoError(t, err)
+func TestDNSPacketReaderOwnsAnswers(t *testing.T) {
+	reader := newDNSPacketReader()
+	stamp := time.Now()
+	message := &layers.DNS{ID: 123, QR: true, Answers: []layers.DNSResourceRecord{
+		{Name: []byte("mysql.default.svc.cluster.local"), Type: layers.DNSTypeA,
+			Class: layers.DNSClassIN, IP: net.IPv4(172, 16, 162, 15)},
+	}}
+	data := serializeDNSPacket(t, message)
+	decoded := reader.Decode(data, stamp)
+	require.Len(t, decoded, 1)
+	info := decoded[0]
 	require.Len(t, info.Answers, 1)
+	require.True(t, info.QR)
+	require.Equal(t, uint16(43210), info.Key.ClientPort)
+	require.Equal(t, uint16(53), info.Key.ServerPort)
+	require.Equal(t, conv2arr(net.IP{10, 0, 0, 10}), info.Key.ClientIP)
 
-	// The parser reuses both the answer slice and its DNS decode buffer for the
-	// next packet. Mutating them here simulates that reuse.
-	parser.dns.Answers[0].Type = layers.DNSTypeAAAA
-	copy(parser.dns.Answers[0].Name, ".local.cluster.local.ns.dns.clust")
-	copy(parser.dns.Answers[0].IP, net.IPv4(10, 0, 0, 1))
-
+	// AF_PACKET reuses borrowed packet bytes after Decode returns.
+	clear(data)
+	reader.Decode(serializeDNSPacket(t, &layers.DNS{ID: 124, QR: true}), stamp)
 	answer := info.Answers[0]
 	require.Equal(t, layers.DNSTypeA, answer.recordType)
 	require.Equal(t, "mysql.default.svc.cluster.local", answer.name)

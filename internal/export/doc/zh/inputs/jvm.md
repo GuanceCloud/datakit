@@ -3,7 +3,6 @@ title     : 'JVM'
 summary   : '采集 JVM 的指标数据'
 tagsGroup: '软件交付'
 tags:
-  - '语言'
   - '指标'
 __int_icon      : 'icon/jvm'
 dashboard :

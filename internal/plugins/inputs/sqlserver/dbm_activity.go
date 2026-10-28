@@ -91,6 +91,30 @@ func (m *dbmActivityMeasurement) Info() *inputs.MeasurementInfo {
 				Unit:     inputs.NCount,
 				Desc:     "The ID of the blocking session. 0 means not blocked.",
 			},
+			"is_blocking": &inputs.FieldInfo{
+				DataType: inputs.Bool,
+				Type:     inputs.Bool,
+				Unit:     inputs.NoUnit,
+				Desc:     "Whether this session directly blocks other sampled sessions.",
+			},
+			"is_waiting": &inputs.FieldInfo{
+				DataType: inputs.Bool,
+				Type:     inputs.Bool,
+				Unit:     inputs.NoUnit,
+				Desc:     "Whether a blocking session is reported for this request.",
+			},
+			"blockers_count": &inputs.FieldInfo{
+				DataType: inputs.Int,
+				Type:     inputs.Gauge,
+				Unit:     inputs.NCount,
+				Desc:     "Number of distinct sampled sessions directly blocked by this session.",
+			},
+			"exec_id": &inputs.FieldInfo{
+				DataType: inputs.String,
+				Type:     inputs.String,
+				Unit:     inputs.NoUnit,
+				Desc:     "Execution identifier derived from session, request start time, and SQL text.",
+			},
 			"last_wait_type": &inputs.FieldInfo{
 				DataType: inputs.String,
 				Type:     inputs.String,
@@ -144,6 +168,12 @@ func (m *dbmActivityMeasurement) Info() *inputs.MeasurementInfo {
 				Type:     inputs.Gauge,
 				Unit:     inputs.DurationMS,
 				Desc:     "The total elapsed time in milliseconds",
+			},
+			"duration": &inputs.FieldInfo{
+				DataType: inputs.Int,
+				Type:     inputs.Gauge,
+				Unit:     inputs.DurationUS,
+				Desc:     "Elapsed time from request start to database sampling, in microseconds.",
 			},
 			"reads": &inputs.FieldInfo{
 				DataType: inputs.Int,
@@ -239,6 +269,7 @@ func (m *dbmActivityMeasurement) Info() *inputs.MeasurementInfo {
 type dbmActivityRow struct {
 	querySignature      string
 	normalizedQueryHash string
+	execID              string
 
 	// Identifiers
 	sessionID     int64
@@ -266,6 +297,7 @@ type dbmActivityRow struct {
 	waitTime          int64
 	waitResource      string
 	blockingSessionID int64
+	blockersCount     int64
 	lastWaitType      string
 
 	// Transaction information
@@ -297,6 +329,7 @@ type dbmActivityRow struct {
 	// Timestamps
 	queryStart           string
 	lastRequestStartTime time.Time
+	duration             sql.NullInt64
 
 	// Additional metadata
 	contextInfo string
@@ -366,12 +399,19 @@ func (ipt *Input) collectDbmActivity(duration time.Duration, ptsTime time.Time) 
 	// Note: blocking_session_id = 0 means "not blocked" in SQL Server, so we exclude 0
 	sessionIDs := make(map[int64]struct{})
 	blockingSessionIDs := make(map[int64]struct{})
+	blockedSessions := make(map[int64]map[int64]struct{})
 	for _, row := range activeRows {
 		if row.sessionID > 0 {
 			sessionIDs[row.sessionID] = struct{}{}
 		}
 		if row.blockingSessionID > 0 {
 			blockingSessionIDs[row.blockingSessionID] = struct{}{}
+			if row.sessionID > 0 && row.sessionID != row.blockingSessionID {
+				if blockedSessions[row.blockingSessionID] == nil {
+					blockedSessions[row.blockingSessionID] = make(map[int64]struct{})
+				}
+				blockedSessions[row.blockingSessionID][row.sessionID] = struct{}{}
+			}
 		}
 	}
 
@@ -382,6 +422,9 @@ func (ipt *Input) collectDbmActivity(duration time.Duration, ptsTime time.Time) 
 		}
 	}
 
+	for _, row := range activeRows {
+		row.blockersCount = int64(len(blockedSessions[row.sessionID]))
+	}
 	// Build points for active sessions
 	pts := ipt.buildActivityPoints(activeRows, ptsTime)
 
@@ -395,6 +438,9 @@ func (ipt *Input) collectDbmActivity(duration time.Duration, ptsTime time.Time) 
 		if err != nil {
 			l.Warnf("failed to get idle blocking sessions: %v", err)
 		} else {
+			for _, row := range idleRows {
+				row.blockersCount = int64(len(blockedSessions[row.sessionID]))
+			}
 			idlePts := ipt.buildActivityPoints(idleRows, ptsTime)
 			if len(idlePts) > 0 {
 				pts = append(pts, idlePts...)
@@ -437,8 +483,8 @@ func buildDbmActivityRow(columnMap map[string]*interface{}, normalizer *util.SQL
 	obfuscateTime := time.Since(obfStart)
 	dbmObfuscateDuration.WithLabelValues("activity", "statement").Observe(obfuscateTime.Seconds())
 	if err != nil {
-		l.Warnf("failed to obfuscate SQL statement: %v", err)
-		row.obfuscatedText = statementText
+		l.Debugf("failed to obfuscate SQL statement: %v", err)
+		row.obfuscatedText = "ERROR: failed to obfuscate"
 	} else {
 		row.obfuscatedText = normalized.Text
 		row.normalizedQueryHash = normalized.Hash
@@ -509,6 +555,15 @@ func buildDbmActivityRow(columnMap map[string]*interface{}, normalizer *util.SQL
 		}
 	}
 	row.querySignature = generateQuerySignature(row.databaseName, row.procedureName, row.queryHash)
+	start, startErr := time.Parse(time.RFC3339Nano, row.queryStart)
+	now, nowErr := time.Parse(time.RFC3339Nano, getStringField(columnMap, "now"))
+	if nowErr == nil && startErr == nil && !start.IsZero() && !now.Before(start) {
+		row.duration = sql.NullInt64{Int64: now.Sub(start).Microseconds(), Valid: true}
+	}
+	if row.sessionID > 0 && startErr == nil && !start.IsZero() && row.obfuscatedText != "" {
+		identity := fmt.Sprintf("%d:%s:%s", row.sessionID, start.UTC().Format(time.RFC3339Nano), row.obfuscatedText)
+		row.execID = generateQuerySignature(row.databaseName, row.procedureName, identity)
+	}
 
 	// Extract and obfuscate stored procedure text if available
 	// The 'text' field contains the full stored procedure text (limited by stored_procedure_characters_limit)
@@ -520,7 +575,7 @@ func buildDbmActivityRow(columnMap map[string]*interface{}, normalizer *util.SQL
 		procObfuscateTime := time.Since(procObfStart)
 		dbmObfuscateDuration.WithLabelValues("activity", "procedure").Observe(procObfuscateTime.Seconds())
 		if err != nil {
-			l.Warnf("failed to obfuscate stored procedure text: %v", err)
+			l.Debugf("failed to obfuscate stored procedure text: %v", err)
 			// Continue even if obfuscation fails
 		} else {
 			row.procedureText = normalizedProcedure.Text
@@ -635,8 +690,8 @@ func buildIdleBlockingActivityRow(rawRow *rawIdleBlockingSessionRow, normalizer 
 	obfuscateTime := time.Since(obfStart)
 	dbmObfuscateDuration.WithLabelValues("activity", "statement").Observe(obfuscateTime.Seconds())
 	if err != nil {
-		l.Warnf("failed to obfuscate SQL statement: %v", err)
-		row.obfuscatedText = statementText
+		l.Debugf("failed to obfuscate SQL statement: %v", err)
+		row.obfuscatedText = "ERROR: failed to obfuscate"
 	} else {
 		row.obfuscatedText = normalized.Text
 		row.normalizedQueryHash = normalized.Hash
@@ -674,6 +729,20 @@ func buildIdleBlockingActivityRow(rawRow *rawIdleBlockingSessionRow, normalizer 
 
 	// Timestamps
 	row.lastRequestStartTime = rawRow.LastRequestStartTime.Time
+	now, nowErr := time.Parse(time.RFC3339Nano, rawRow.Now.String)
+	if nowErr == nil && rawRow.LastRequestStartTime.Valid && !row.lastRequestStartTime.IsZero() {
+		// SQL datetime has no timezone; the driver labels its wall-clock components as UTC.
+		// Interpret them using the database offset, as the active query does for query_start.
+		last := row.lastRequestStartTime
+		start := time.Date(last.Year(), last.Month(), last.Day(), last.Hour(), last.Minute(), last.Second(), last.Nanosecond(), now.Location())
+		if !now.Before(start) {
+			row.duration = sql.NullInt64{Int64: now.Sub(start).Microseconds(), Valid: true}
+		}
+		if row.sessionID > 0 && row.obfuscatedText != "" {
+			identity := fmt.Sprintf("%d:%s:%s", row.sessionID, start.UTC().Format(time.RFC3339Nano), row.obfuscatedText)
+			row.execID = generateQuerySignature(row.databaseName, row.procedureName, identity)
+		}
+	}
 
 	return row, nil
 }
@@ -735,6 +804,16 @@ func (ipt *Input) buildActivityPoints(rows []*dbmActivityRow, ptsTime time.Time)
 		kvs = kvs.Set("message", row.obfuscatedText)
 		kvs = kvs.Set("procedure_text", row.procedureText)
 		kvs = kvs.Set("session_id", row.sessionID)
+		kvs = kvs.Set("is_blocking", row.blockersCount > 0)
+		// Negative blocker IDs describe special owners, not identifiable sessions.
+		kvs = kvs.Set("is_waiting", row.blockingSessionID > 0)
+		kvs = kvs.Set("blockers_count", row.blockersCount)
+		if row.execID != "" {
+			kvs = kvs.Set("exec_id", row.execID)
+		}
+		if row.duration.Valid {
+			kvs = kvs.Set("duration", row.duration.Int64)
+		}
 		kvs = kvs.Set("client_address", row.clientAddress)
 		kvs = kvs.Set("client_port", row.clientPort)
 		kvs = kvs.Set("is_user_process", row.isUserProcess)

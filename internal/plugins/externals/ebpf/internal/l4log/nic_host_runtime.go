@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/afpacket"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
 )
 
 type hostNICInventory struct {
@@ -359,6 +360,12 @@ func (c *hostPeerSharedCapture) run() {
 		return
 	}
 
+	c.readPackets(c.h)
+}
+
+func (c *hostPeerSharedCapture) readPackets(h captureSocket) {
+	defer h.Close()
+	defer finalTPacketStats("l4log_host_peer_shared", &c.lastTPacketStats, h)
 	ticker := time.NewTicker(time.Minute * 5)
 	defer ticker.Stop()
 
@@ -369,7 +376,7 @@ func (c *hostPeerSharedCapture) run() {
 	for {
 		select {
 		case <-ticker.C:
-			if _, s3, err := c.h.SocketStats(); err != nil {
+			if _, s3, err := h.SocketStats(); err != nil {
 				log.Error(err)
 			} else {
 				observeTPacketStatsDelta("l4log_host_peer_shared", &c.lastTPacketStats,
@@ -378,19 +385,18 @@ func (c *hostPeerSharedCapture) run() {
 					c.summary(), s3.Drops(), s3.Packets(), s3.QueueFreezes())
 			}
 		case <-c.ctx.Done():
-			c.h.Close()
 			return
 		default:
 		}
 
-		buf, ci, err := c.h.ZeroCopyReadPacketData()
+		buf, ci, err := h.ZeroCopyReadPacketData()
 		if err != nil {
 			if isPacketReadTimeout(err) {
 				continue
 			}
-			log.Error(err)
-			time.Sleep(time.Millisecond * 300)
-			continue
+			exporter.IncBPFEventDrop("l4log_host_peer_shared", "packet", "read_error")
+			log.Errorf("stop failed shared packet reader ns=%s err=%v", c.ns, err)
+			return
 		}
 
 		conns := c.routeFor(ci.InterfaceIndex)

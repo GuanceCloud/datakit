@@ -3,7 +3,6 @@ title     : 'Flameshot'
 summary   : '自动收集 profiling 工具'
 tagsGroup: '可观测工具'
 tags:
-  - '语言'
   - '性能分析'
 ---
 

@@ -3,7 +3,6 @@ title     : 'Profiling Golang'
 summary   : 'Profling Golang applications'
 tagsGroup: 'Observability Tools'
 tags:
-  - 'LANGUAGE'
   - 'METRICS'
   - 'PROFILE'
 __int_icon: 'icon/profiling'

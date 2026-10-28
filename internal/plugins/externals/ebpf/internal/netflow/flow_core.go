@@ -18,15 +18,16 @@ const (
 // Kernel records are released only after their deltas belong to this bounded
 // in-memory state. Notifications never change counters, and restarts start fresh.
 type flowCore struct {
+	clockMono              uint64
+	clockWall              time.Time
 	state                  coreState
 	maxFlows               int
 	maxOutboxBytes         int
 	maxOutboxBatches       int
 	scanRows               []flowObservation
 	scanSeen               map[flowKey]bool
-	scanNewFlows           map[flowKey]struct{}
-	scanNewFrames          map[frameKey]struct{}
-	scanRemovedFrames      map[frameKey]struct{}
+	scanNewFlows           int
+	scanFrameDelta         map[frameKey]int64
 	diagnosticDirty        []flowKey
 	diagnosticRetired      []flowKey
 	diagnosticsInitialized bool
@@ -34,12 +35,13 @@ type flowCore struct {
 
 // Counts of explicitly discarded output, visible through local diagnostics.
 type outputDropCounts struct {
-	RejectedBatches  uint64 `json:"rejected_batches"`
-	RejectedPoints   uint64 `json:"rejected_points"`
-	QueueFullBatches uint64 `json:"queue_full_batches"`
-	QueueFullPoints  uint64 `json:"queue_full_points"`
-	ShutdownPoints   uint64 `json:"shutdown_points"`
-	ShutdownFrames   uint64 `json:"shutdown_frames"`
+	RejectedBatches   uint64 `json:"rejected_batches"`
+	RejectedPoints    uint64 `json:"rejected_points"`
+	QueueFullBatches  uint64 `json:"queue_full_batches"`
+	QueueFullPoints   uint64 `json:"queue_full_points"`
+	EncodeErrorPoints uint64 `json:"encode_error_points"`
+	ShutdownPoints    uint64 `json:"shutdown_points"`
+	ShutdownFrames    uint64 `json:"shutdown_frames"`
 }
 
 type flowContribution struct {
@@ -91,6 +93,7 @@ type coreState struct {
 	NextID      uint64
 	NextFrameID uint64
 	Flows       map[flowKey]flowLedger
+	Finals      []flowKey // Only these identities can retire; idle live flows need no sweep.
 	Frames      map[frameKey]flowFrame
 	Outbox      []encodedOutput
 	OutboxBytes int
@@ -105,14 +108,14 @@ func newCoreState() coreState {
 		Flows: map[flowKey]flowLedger{}, Frames: map[frameKey]flowFrame{}}
 }
 func newFlowCore(maxFlows int) *flowCore {
-	return &flowCore{state: newCoreState(), maxFlows: maxFlows,
+	return &flowCore{state: newCoreState(), maxFlows: maxFlows, clockMono: monotonicNS(), clockWall: time.Now(),
 		maxOutboxBytes: defaultOutputQueueBytes, maxOutboxBatches: defaultOutputQueueBatches}
 }
 
 // Keep the oldest immutable payloads during an outage. New batches that exceed
 // either queue limit are counted and discarded; they must not be replayed later.
 func (c *flowCore) enqueue(s *coreState, payload []byte, points int) bool {
-	if len(s.Outbox) >= c.maxOutboxBatches || len(payload) > c.maxOutboxBytes-s.OutboxBytes {
+	if !c.canEnqueue(s, len(payload)) {
 		s.Dropped.QueueFullBatches++
 		s.Dropped.QueueFullPoints += uint64(points)
 		return false
@@ -122,12 +125,16 @@ func (c *flowCore) enqueue(s *coreState, payload []byte, points int) bool {
 	s.OutboxBytes += len(payload)
 	return true
 }
+func (c *flowCore) canEnqueue(s *coreState, bytes int) bool {
+	return len(s.Outbox) < c.maxOutboxBatches && bytes <= c.maxOutboxBytes-s.OutboxBytes
+}
+
 func (c *flowCore) acknowledge(id uint64) bool {
 	if len(c.state.Outbox) == 0 || c.state.Outbox[0].ID != id {
 		return false
 	}
 	c.state.OutboxBytes -= len(c.state.Outbox[0].Payload)
-	c.state.Outbox[0] = encodedOutput{} // release the acknowledged payload
+	c.state.Outbox[0] = encodedOutput{}
 	c.state.Outbox = c.state.Outbox[1:]
 	return true
 }
@@ -193,21 +200,28 @@ func cumulativeSnapshot(raw flowSnapshot) ConnFullStats {
 		SentPackets: raw.Stats.sent_packets, RecvPackets: raw.Stats.recv_packets,
 		Timestamp: raw.Stats.timestamp, Direction: raw.Stats.direction, Flags: raw.Stats.flags,
 	}, TCPStats: ConnectionTCPStats{
-		StateTransitions: raw.TCP.state_transitions, Retransmits: raw.TCP.retransmits,
+		StateTransitions: raw.TCP.state_transitions, Retransmits: int64(raw.TCP.retransmits),
 		Rtt: raw.TCP.rtt, RttVar: raw.TCP.rtt_var, ConnectAttempts: raw.TCP.connect_attempts,
 		ConnectFailures: raw.TCP.connect_failures, CloseWait: raw.TCP.close_wait,
 		LastAck: raw.TCP.last_ack, TimeWait: raw.TCP.time_wait,
 	}}
 }
-func legacyFlowDirection(raw uint8, info ConnectionInfo) uint8 {
+func projectedFlowDirection(raw uint8, info ConnectionInfo) uint8 {
 	if raw == ConnDirectionIncoming || raw == ConnDirectionOutgoing {
 		return raw
 	}
-	inferred := NormalizeDirectionByPorts(DirectionUnknown, info.Sport, info.Dport)
-	if inferred == DirectionIncoming {
+	if ConnProtocolIsTCP(info.Meta) && info.listenerRole {
 		return ConnDirectionIncoming
 	}
-	return ConnDirectionOutgoing // existing netflow fallback, confined to projection
+	if !ConnProtocolIsTCP(info.Meta) {
+		switch NormalizeDirectionByPorts(DirectionUnknown, info.Sport, info.Dport) {
+		case DirectionIncoming:
+			return ConnDirectionIncoming
+		case DirectionOutgoing:
+			return ConnDirectionOutgoing
+		}
+	}
+	return ConnDirectionUnknown
 }
 
 type frameKey struct {
@@ -237,9 +251,11 @@ func (c *flowCore) observeWithLimits(s *coreState, key flowKey, raw flowSnapshot
 	// A proven DNAT destination belongs to this TCP socket generation. Losing
 	// a conntrack lookup later must not erase it or split the reporting bucket.
 	// UDP remains observation-scoped because its peer/backend may change.
-	if exists && ConnProtocolIsTCP(info.Meta) && info.NATDport == 0 && prev.Info.NATDport != 0 {
-		info.NATDaddr, info.NATDport = prev.Info.NATDaddr, prev.Info.NATDport
+	if exists {
+		retainSocketNAT(&info, prev.Info)
+		retainSocketDNS(&info, prev.Info)
 	}
+
 	current := cumulativeSnapshot(raw)
 	// Counters merge independently, while actor/errno/latency belong to the
 	// newest observation. A delayed copy must not rewind local evidence.
@@ -256,9 +272,10 @@ func (c *flowCore) observeWithLimits(s *coreState, key flowKey, raw flowSnapshot
 	current.Stats.RecvBytes = maxCounter(current.Stats.RecvBytes, prev.Last.Stats.RecvBytes)
 	current.Stats.SentPackets = packetCounter(current.Stats.SentPackets, prev.Last.Stats.SentPackets, tcp)
 	current.Stats.RecvPackets = packetCounter(current.Stats.RecvPackets, prev.Last.Stats.RecvPackets, tcp)
+	current.TCPStats.Retransmits = int64(packetCounter(uint64(raw.TCP.retransmits), uint64(prev.Last.TCPStats.Retransmits), true))
 	delta := StatsTCPOp("-", prev.Last, current.Stats, current.TCPStats)
 	current.TCPStats.StateTransitions |= prev.Last.TCPStats.StateTransitions
-	current.TCPStats.Retransmits = int32(maxCounter(uint64(max(current.TCPStats.Retransmits, 0)), uint64(max(prev.Last.TCPStats.Retransmits, 0))))
+	current.Stats.Flags |= prev.Last.Stats.Flags & connFlagEstablishedEvent
 	current.TCPStats.ConnectAttempts = max(current.TCPStats.ConnectAttempts, prev.Last.TCPStats.ConnectAttempts)
 	current.TCPStats.ConnectFailures = max(current.TCPStats.ConnectFailures, prev.Last.TCPStats.ConnectFailures)
 	current.TCPStats.CloseWait = max(current.TCPStats.CloseWait, prev.Last.TCPStats.CloseWait)
@@ -272,7 +289,18 @@ func (c *flowCore) observeWithLimits(s *coreState, key flowKey, raw flowSnapshot
 	}
 	current.TotalEstablished = prev.Last.TotalEstablished + delta.TotalEstablished
 	current.TotalClosed = prev.Last.TotalClosed + delta.TotalClosed
-	delta.Stats.Direction = legacyFlowDirection(current.Stats.Direction, info)
+	delta.Stats.Direction = projectedFlowDirection(current.Stats.Direction, info)
+	if tcp && exists && projectedFlowDirection(prev.Last.Stats.Direction, prev.Info) != delta.Stats.Direction {
+		info.dnsDomain, info.dnsBound = "", false
+	}
+	if tcp && (delta.Stats.Direction == ConnDirectionIncoming || delta.Stats.Direction == ConnDirectionOutgoing) && dnsRecord != nil && (!info.dnsBound || (info.dnsDomain == "" && prev.Period != s.Period)) {
+		at := time.Time{}
+		if c.clockMono != 0 && key.Birth != 0 {
+			at = c.clockWall.Add(time.Duration(int64(key.Birth) - int64(c.clockMono)))
+		}
+		info.dnsDomain, info.dnsBound = socketDNSDomain(info, delta.Stats.Direction, at), true
+	}
+
 	fID, display := frameID(info, delta.Stats.Direction)
 	if _, ok := s.Frames[fID]; checkLimits && !ok && len(s.Frames) >= c.maxFlows && !replaceableFrame(s, key, info, delta.Stats.Direction) {
 		return errors.New("netflow projection budget full")
@@ -288,6 +316,11 @@ func (c *flowCore) observeWithLimits(s *coreState, key flowKey, raw flowSnapshot
 	if display.ServiceName == "" {
 		display.ServiceName = frame.Info.ServiceName
 	}
+	// Keep the existing aggregation key. Mixed DNS candidates make this bucket
+	// unknown rather than splitting output or assigning one connection's name to all.
+	if frame.Samples > 0 && (frame.Info.dnsDomain != display.dnsDomain || frame.Info.dnsBound != display.dnsBound) {
+		display.dnsDomain, display.dnsBound = "", true
+	}
 	frame.Info = display
 	contribution := prev.Contribution
 	if tcp && contribution == nil {
@@ -298,7 +331,7 @@ func (c *flowCore) observeWithLimits(s *coreState, key flowKey, raw flowSnapshot
 	transferred := networkSummary{}
 	moved := false
 	if tcp && exists && prev.Period == s.Period && prev.Frame != frame.ID {
-		oldKey, _ := frameID(prev.Info, legacyFlowDirection(prev.Last.Stats.Direction, prev.Info))
+		oldKey, _ := frameID(prev.Info, projectedFlowDirection(prev.Last.Stats.Direction, prev.Info))
 		oldFrame, ok := s.Frames[oldKey]
 		if ok && oldFrame.ID == prev.Frame {
 			oldFrame.Stats = subtractFrameStats(oldFrame.Stats, contribution.Stats)
@@ -328,8 +361,7 @@ func (c *flowCore) observeWithLimits(s *coreState, key flowKey, raw flowSnapshot
 	frame.RTT += uint64(current.TCPStats.Rtt)
 	frame.RTTVar += uint64(current.TCPStats.RttVar)
 	frame.Stats = addFrameStats(frame.Stats, delta)
-	s.Flows[id] = flowLedger{Contribution: contribution, LifecycleIncomplete: prev.LifecycleIncomplete, Diagnostics: mergeTCPDiagnostics(prev.Diagnostics, raw.Diagnostics), Birth: key.Birth, AppClose: max(raw.AppClose, prev.AppClose), Destroy: max(raw.Destroy, prev.Destroy), LastActor: raw.LastActor, LastError: raw.LastError, SendErrors: max(raw.SendErrors, prev.SendErrors), RecvErrors: max(raw.RecvErrors, prev.RecvErrors), Last: current, Info: info, Closed: prev.Closed || closed, Final: prev.Final || final, Period: s.Period, Frame: frame.ID, Faults: mergeFaults(prev.Faults, raw.Faults), Outcome: prev.Outcome, EvidencePeriod: prev.EvidencePeriod, EvidenceMask: prev.EvidenceMask}
-	ledger := s.Flows[id]
+	ledger := flowLedger{Contribution: contribution, LifecycleIncomplete: prev.LifecycleIncomplete, Diagnostics: mergeTCPDiagnostics(prev.Diagnostics, raw.Diagnostics), Birth: key.Birth, AppClose: max(raw.AppClose, prev.AppClose), Destroy: max(raw.Destroy, prev.Destroy), LastActor: raw.LastActor, LastError: raw.LastError, SendErrors: max(raw.SendErrors, prev.SendErrors), RecvErrors: max(raw.RecvErrors, prev.RecvErrors), Last: current, Info: info, Closed: prev.Closed || closed, Final: prev.Final || final, Period: s.Period, Frame: frame.ID, Faults: mergeFaults(prev.Faults, raw.Faults), Outcome: prev.Outcome, EvidencePeriod: prev.EvidencePeriod, EvidenceMask: prev.EvidenceMask}
 	if ledger.Outcome == 0 {
 		ledger.Outcome = connectOutcome(ledger)
 	}
@@ -346,6 +378,9 @@ func (c *flowCore) observeWithLimits(s *coreState, key flowKey, raw flowSnapshot
 		contribution.Extra.add(extra)
 	}
 
+	if ledger.Final && !prev.Final {
+		s.Finals = append(s.Finals, id)
+	}
 	s.Flows[id] = ledger
 	s.Frames[fID] = frame
 	return nil
@@ -357,14 +392,16 @@ func udpWindowFinal(key flowKey, now uint64) bool {
 // A final kernel record may disappear before an initially busy NAT read
 // succeeds. Refine its retained reporting contribution once before retirement,
 // with a fixed lookup budget and the original socket's observation window.
-func (c *flowCore) stageRetiredNAT(lookup func(*ConnectionInfo, uint64, uint64)) error {
+func (c *flowCore) stageRetiredNAT(lookup func(*ConnectionInfo, uint64, uint64)) {
 	budget := 1024
-	for key, prev := range c.state.Flows {
-		if _, seen := c.scanSeen[key]; seen || !prev.Final || prev.Period != c.state.Period || !ConnProtocolIsTCP(prev.Info.Meta) || prev.Info.NATDport != 0 {
+	for _, key := range c.state.Finals {
+		prev, exists := c.state.Flows[key]
+		if _, seen := c.scanSeen[key]; seen || !exists || !prev.Final {
 			continue
 		}
-		if budget == 0 {
-			break
+		c.diagnosticRetired = append(c.diagnosticRetired, key)
+		if budget == 0 || prev.Period != c.state.Period || !ConnProtocolIsTCP(prev.Info.Meta) || prev.Info.NATDport != 0 || prev.Info.natConflict {
+			continue
 		}
 		budget--
 		info := prev.Info
@@ -372,22 +409,46 @@ func (c *flowCore) stageRetiredNAT(lookup func(*ConnectionInfo, uint64, uint64))
 		if info.NATDport == 0 {
 			continue
 		}
-		direction := legacyFlowDirection(prev.Last.Stats.Direction, info)
-		frame, _ := frameID(info, direction)
-		if replaceableFrame(&c.state, key, info, direction) {
-			oldKey, _ := frameID(prev.Info, legacyFlowDirection(prev.Last.Stats.Direction, prev.Info))
-			c.scanRemovedFrames[oldKey] = struct{}{}
+		c.scanRows = append(c.scanRows, flowObservation{Key: key, Raw: snapshotOfLedger(prev), Info: info, Final: true})
+	}
+}
+
+// Count the whole scan before committing. A migration frees its old bucket only
+// when every contributor leaves and no arrival refills it. Scratch deltas cover
+// changed buckets only; neither the ledger nor reporting frames are copied.
+func (c *flowCore) validateProjection() error {
+	for i := range c.scanRows {
+		row := &c.scanRows[i]
+		prev := c.state.Flows[row.Key]
+		direction := row.Raw.Stats.direction
+		if prev.Last.Stats.Direction == ConnDirectionIncoming || prev.Last.Stats.Direction == ConnDirectionOutgoing {
+			direction = prev.Last.Stats.Direction
 		}
-		if _, exists := c.state.Frames[frame]; !exists {
-			if _, pending := c.scanNewFrames[frame]; !pending {
-				if len(c.state.Frames)+len(c.scanNewFrames)-len(c.scanRemovedFrames) >= c.maxFlows {
-					return errors.New("netflow projection budget full")
-				}
-				c.scanNewFrames[frame] = struct{}{}
+		nextKey, _ := frameID(row.Info, projectedFlowDirection(direction, row.Info))
+		next := c.state.Frames[nextKey]
+		if prev.Period == c.state.Period && prev.Frame == next.ID {
+			continue
+		}
+		c.scanFrameDelta[nextKey]++
+		if ConnProtocolIsTCP(row.Info.Meta) && prev.Period == c.state.Period && prev.Contribution != nil {
+			oldKey, _ := frameID(prev.Info, projectedFlowDirection(prev.Last.Stats.Direction, prev.Info))
+			if old, exists := c.state.Frames[oldKey]; exists && old.ID == prev.Frame {
+				c.scanFrameDelta[oldKey]--
 			}
 		}
-		c.scanRows = append(c.scanRows, flowObservation{Key: key, Raw: snapshotOfLedger(prev), Info: info, Final: true})
-		c.scanSeen[key] = false
+	}
+	frames := len(c.state.Frames)
+	for key, delta := range c.scanFrameDelta {
+		if frame, exists := c.state.Frames[key]; exists {
+			if delta < 0 && uint64(-delta) == frame.Samples {
+				frames--
+			}
+		} else if delta > 0 {
+			frames++
+		}
+	}
+	if frames > c.maxFlows {
+		return errors.New("netflow projection budget full")
 	}
 	return nil
 }
@@ -396,7 +457,7 @@ func snapshotOfLedger(f flowLedger) flowSnapshot {
 	s, t := f.Last.Stats, f.Last.TCPStats
 	return flowSnapshot{
 		Stats:       ConnectionStatsC{sent_bytes: s.SentBytes, recv_bytes: s.RecvBytes, sent_packets: s.SentPackets, recv_packets: s.RecvPackets, timestamp: s.Timestamp, direction: s.Direction, flags: s.Flags},
-		TCP:         ConnectionTCPStatsC{state_transitions: t.StateTransitions, retransmits: t.Retransmits, rtt: t.Rtt, rtt_var: t.RttVar, connect_attempts: t.ConnectAttempts, connect_failures: t.ConnectFailures, close_wait: t.CloseWait, last_ack: t.LastAck, time_wait: t.TimeWait},
+		TCP:         ConnectionTCPStatsC{state_transitions: t.StateTransitions, retransmits: uint32(t.Retransmits), rtt: t.Rtt, rtt_var: t.RttVar, connect_attempts: t.ConnectAttempts, connect_failures: t.ConnectFailures, close_wait: t.CloseWait, last_ack: t.LastAck, time_wait: t.TimeWait},
 		Diagnostics: f.Diagnostics, Faults: f.Faults, Lifecycle: 3, AppClose: f.AppClose, Destroy: f.Destroy, LastActor: f.LastActor, LastError: f.LastError, SendErrors: f.SendErrors, RecvErrors: f.RecvErrors,
 	}
 }
@@ -406,7 +467,7 @@ func replaceableFrame(s *coreState, key flowKey, info ConnectionInfo, direction 
 	if !exists || !ConnProtocolIsTCP(info.Meta) || prev.Period != s.Period || prev.Contribution == nil {
 		return false
 	}
-	oldKey, _ := frameID(prev.Info, legacyFlowDirection(prev.Last.Stats.Direction, prev.Info))
+	oldKey, _ := frameID(prev.Info, projectedFlowDirection(prev.Last.Stats.Direction, prev.Info))
 	nextKey, _ := frameID(info, direction)
 	old, ok := s.Frames[oldKey]
 	return ok && old.ID == prev.Frame && old.Samples == 1 && oldKey != nextKey
@@ -432,7 +493,7 @@ func foldFinalContribution(s *coreState, ledger flowLedger) {
 	if ledger.Period != s.Period || ledger.Contribution == nil {
 		return
 	}
-	key, _ := frameID(ledger.Info, legacyFlowDirection(ledger.Last.Stats.Direction, ledger.Info))
+	key, _ := frameID(ledger.Info, projectedFlowDirection(ledger.Last.Stats.Direction, ledger.Info))
 	frame, ok := s.Frames[key]
 	if !ok || frame.ID != ledger.Frame {
 		return
@@ -459,7 +520,7 @@ func refreshFrameMaxima(s *coreState) {
 		if ledger.Period != s.Period || ledger.Contribution == nil {
 			continue
 		}
-		key, _ := frameID(ledger.Info, legacyFlowDirection(ledger.Last.Stats.Direction, ledger.Info))
+		key, _ := frameID(ledger.Info, projectedFlowDirection(ledger.Last.Stats.Direction, ledger.Info))
 		frame := s.Frames[key]
 		if !frame.MaxDirty || frame.ID != ledger.Frame {
 			continue

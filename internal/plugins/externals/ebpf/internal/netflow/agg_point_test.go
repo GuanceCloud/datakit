@@ -246,3 +246,51 @@ func TestRTTProjectionUsesConnectionWeights(t *testing.T) {
 		}
 	}
 }
+
+func TestNetflowAggregateExportsPIDIdentity(t *testing.T) {
+	oldUDP := enableUDP
+	enableUDP = true
+	defer func() { enableUDP = oldUDP }()
+	for _, protocol := range []uint32{ConnL4TCP, ConnL4UDP} {
+		var agg FlowAgg
+		for _, pid := range []uint32{42, 43} {
+			for _, port := range []uint32{40000, 50000} {
+				info := ConnectionInfo{
+					Saddr: [4]uint32{0, 0, 0, 0x0100170a}, Daddr: [4]uint32{0, 0, 0, 0x0200170a},
+					Sport: port, Dport: 4000, Pid: pid, Netns: 9, Meta: protocol | ConnL3IPv4, ProcessName: "worker",
+				}
+				stats := ConnFullStats{Stats: ConnectionStats{
+					Direction: ConnDirectionOutgoing, SentBytes: uint64(pid), RecvBytes: 100,
+				}}
+				if err := agg.Append(info, stats); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		points := agg.ToPoint(map[string]string{"pid": "must-not-override-owner"}, nil)
+		if len(points) != 2 {
+			t.Fatalf("protocol %d: got %d process aggregates, want 2", protocol, len(points))
+		}
+		seen := make(map[string]bool)
+		for _, pt := range points {
+			pid := pt.GetTag("pid")
+			if pid != "42" && pid != "43" {
+				t.Fatalf("aggregate lost its process identity: pid=%q", pid)
+			}
+			if seen[pid] {
+				t.Fatalf("duplicate exported process identity %s", pid)
+			}
+			seen[pid] = true
+			n, err := strconv.Atoi(pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pt.Get("bytes_written") != int64(2*n) || pt.Get("bytes_read") != int64(200) {
+				t.Fatalf("pid %s: per-process bytes changed", pid)
+			}
+			if pt.GetTag("src_port") != "*" || pt.GetTag("dst_port") != "4000" {
+				t.Fatalf("pid %s: ephemeral-port aggregation changed", pid)
+			}
+		}
+	}
+}

@@ -4,6 +4,7 @@
 #define KEEPPACKET -1
 #define DROPPACKET 0
 
+#include <linux/errno.h>
 #include <linux/fdtable.h>
 #include <linux/socket.h>
 #include <uapi/linux/if_ether.h>
@@ -318,7 +319,7 @@ static __always_inline void read_netwrk_data(net_data_t *dst, __u8 *buf, __s64 s
     if (copy_user_prefix(dst->payload, 0, buf, length, BOUNDED_L7_CAPTURE_SIZE) < 0)
     {
         api_count_failure(API_USER_READ);
-        dst->meta.flags |= 8; /* completed I/O; packet recovery may supply payload */
+        dst->meta.flags |= 8; /* completed I/O; preserve byte count despite unreadable memory */
         return;
     }
     dst->meta.capture_size = length;
@@ -342,7 +343,7 @@ static __always_inline void read_network_data_from_vec(net_data_t *dst, struct d
         if (bpf_probe_read(&part, sizeof(part), vec + i) < 0)
         {
             api_count_failure(API_USER_READ);
-            dst->meta.flags |= 8; /* completed I/O; packet recovery may supply payload */
+            dst->meta.flags |= 8; /* completed I/O; preserve byte count despite unreadable memory */
             return;
         }
         __u32 n = part.iov_len > wanted - at ? wanted - at : part.iov_len;
@@ -350,7 +351,7 @@ static __always_inline void read_network_data_from_vec(net_data_t *dst, struct d
             copy_user_prefix(dst->payload, at, (void *)(unsigned long)part.iov_base, n, 256) < 0)
         {
             api_count_failure(API_USER_READ);
-            dst->meta.flags |= 8; /* completed I/O; packet recovery may supply payload */
+            dst->meta.flags |= 8; /* completed I/O; preserve byte count despite unreadable memory */
             return;
         }
         at += n;
@@ -528,6 +529,70 @@ static __always_inline net_data_t *get_net_data_percpu()
     return data;
 }
 
+static __always_inline bool buffer_api_event(net_upload_t *upload, __u32 cpu, __u64 *tail)
+{
+    api_recovery_key_t owner = {.sequence = upload->data.meta.source_seq, .cpu = cpu};
+    __u32 first = ((__u32)owner.sequence * 2654435761U) ^ (cpu * 2246822519U);
+#pragma unroll
+    for (__u32 attempt = 0; attempt < 8; attempt++)
+    {
+        __u32 slot = (first + attempt) & 2047U;
+        if (bpf_map_update_elem(&mp_apiflow_recovery_claims, &slot, &owner, BPF_NOEXIST) != 0)
+            continue;
+        net_upload_t *stored = bpf_map_lookup_elem(&mp_apiflow_recovery, &slot);
+        if (tail && stored && bpf_probe_read(stored, sizeof(*stored), upload) == 0)
+        {
+            owner.pad = 1; // publish only after the complete envelope is copied
+            if (bpf_map_update_elem(&mp_apiflow_recovery_claims, &slot, &owner, BPF_EXIST) == 0)
+            {
+                *tail = owner.sequence;
+                api_count_failure(API_RECOVERY_BUFFERED);
+                return true;
+            }
+        }
+        bpf_map_delete_elem(&mp_apiflow_recovery_claims, &slot);
+        break;
+    }
+    api_count_failure(API_RECOVERY_ADMISSION);
+    api_failure_data(API_OUTPUT_FAILED, &upload->data);
+    return false;
+}
+
+/* The active I/O and its API identity pin this socket allocation. Copy its
+ * existing packet-proven NAT binding before conntrack/flow cleanup can retire
+ * it; userspace must not re-identify this allocation by a reused tuple. */
+static __always_inline void read_socket_nat(net_data_t *data)
+{
+    __u64 socket = data->meta.sk_inf.skptr;
+    struct socket_identity *id = bpf_map_lookup_elem(&bpfmap_sockets, &socket);
+    conn_inf_t *conn = &data->meta.sk_inf.conn;
+    if (!id || !id->birth || id->birth > data->meta.ts ||
+        id->conn.netns != conn->netns || id->conn.meta != conn->meta ||
+        id->conn.sport != conn->sport || id->conn.dport != conn->dport)
+        return;
+#pragma unroll
+    for (int i = 0; i < 4; i++)
+        if (id->conn.saddr[i] != conn->saddr[i] || id->conn.daddr[i] != conn->daddr[i])
+            return;
+    /* A delayed return must never take proof from a newer allocation at sk. */
+    struct flow_key key = {.socket = socket, .birth = id->birth, .conn = id->conn};
+    struct flow_snapshot *flow = bpf_map_lookup_elem(&bpfmap_flows, &key);
+    if (!flow || flow->writers)
+        return;
+    __u64 version = flow->version;
+    __u32 flags = flow->stats.flags;
+    __builtin_memcpy(data->meta.nat_daddr, flow->stats.nat_daddr, sizeof(data->meta.nat_daddr));
+    data->meta.nat_dport = flow->stats.nat_dport;
+    __asm__ __volatile__("" ::: "memory");
+    if (flow->writers || flow->version != version)
+        return;
+    if ((flags & NAT_SOCKET_COUNT_MASK) > NAT_SOCKET_CLAIM)
+        data->meta.nat_state = 2;
+    else if ((flags & (NAT_SOCKET_COUNT_MASK | NAT_SOCKET_READY)) ==
+             (NAT_SOCKET_CLAIM | NAT_SOCKET_READY) && data->meta.nat_dport)
+        data->meta.nat_state = 1;
+}
+
 static __always_inline void try_upload_net_events(void *ctx, net_data_t *data)
 {
     __u32 zero = 0;
@@ -553,7 +618,10 @@ static __always_inline void try_upload_net_events(void *ctx, net_data_t *data)
     sk_inf_t *inf = bpf_map_lookup_elem(&mp_sk_inf, &sk);
     if (inf && inf->uni_id.ktime == data->meta.sk_inf.uni_id.ktime &&
         inf->uni_id.id == data->meta.sk_inf.uni_id.id)
+    {
         data->meta.sk_inf.index = inf->index;
+        read_socket_nat(data);
+    }
     // data is the embedded scratch value returned by get_net_data_percpu.
     // Preserve that owned map-value pointer instead of looking it up again.
     net_upload_t *upload = (net_upload_t *)((char *)data - __builtin_offsetof(net_upload_t, data));
@@ -572,6 +640,20 @@ static __always_inline void try_upload_net_events(void *ctx, net_data_t *data)
     // scalar bounds through a stack spill across this helper call.
     __u64 cpu = bpf_get_smp_processor_id();
     __u64 output_size = sizeof(event_rec_t) + sizeof(net_event_comm_t) + size;
+
+    __u64 *tail = bpf_map_lookup_elem(&mp_apiflow_recovery_tail, &zero);
+    if (tail && *tail != 0)
+    {
+        __u32 cpu_key = cpu;
+        __u64 *ack = bpf_map_lookup_elem(&mp_apiflow_recovery_ack, &cpu_key);
+        // ACK is published only after userspace delivered the recovered event.
+        // Keep new events in this channel until all earlier events are consumed.
+        if (!ack || *ack < *tail)
+        {
+            buffer_api_event(upload, cpu, tail);
+            return;
+        }
+    }
 #ifdef DK_LEGACY_CONST_IMM
     // The legacy prefix is at most 256 bytes (464 including the headers).
     // __volatile__ bypasses the kernel-header volatile(...) workaround, and
@@ -579,7 +661,17 @@ static __always_inline void try_upload_net_events(void *ctx, net_data_t *data)
     __asm__ __volatile__("%0 &= 511" : "+r"(output_size) : : "memory");
 #endif
     long result = bpf_perf_event_output(ctx, &mp_upload_netwrk_events, cpu, upload, output_size);
-    if (result < 0)
+    if (result == -ENOENT || result == -EOPNOTSUPP || result == -ENOSPC)
+    {
+        if (result == -ENOENT)
+            api_count_failure(API_PERF_NO_ENTRY);
+        else if (result == -EOPNOTSUPP)
+            api_count_failure(API_PERF_DETACHED);
+        // Overflow uses the same ordered, bounded channel as an offline CPU.
+        // Its ACK gate prevents newer perf records overtaking the saved event.
+        buffer_api_event(upload, cpu, tail);
+    }
+    else if (result < 0)
         api_failure_data(API_OUTPUT_FAILED, data);
 }
 

@@ -117,7 +117,10 @@ func parseFlags(opt *Flag) (*Flag, map[string]string, error) {
 		case pluginNameConntrack:
 			enableEbpfConntrack = true
 		case inputNameNetlog:
-			enableBpfNetlog = true
+			enableBpfNetlog = opt.BPFNetLog.EnableLog || opt.BPFNetLog.EnableMetric
+			if !enableBpfNetlog {
+				log.Info("skip bpf-netlog: both log and metric outputs are disabled")
+			}
 		}
 	}
 
@@ -235,7 +238,12 @@ func NewRunCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return runCmd(&cfgFilePath, newOpt)
+			if err := runCmd(&cfgFilePath, newOpt); err != nil {
+				// stderr is redirected; keep startup failures in the configured log too.
+				log.Errorf("datakit-ebpf run failed: %v", err)
+				return err
+			}
+			return nil
 		},
 	}
 
@@ -418,6 +426,9 @@ func runCmd(cfgFile *string, fl *Flag) error {
 		exporter.WithSamplingRatePtsPerMin(fl.Sampling.RatePtsPerMinute),
 	)
 
+	if strings.TrimSpace(fl.ResourceLimit.LimitMem) == "" {
+		applyAutomaticGoMemoryLimit()
+	}
 	limitCh := initResLimiter(ctx, fl, cancel)
 
 	interval := time.Minute
@@ -498,6 +509,10 @@ func runCmd(cfgFile *string, fl *Flag) error {
 		l4log.SetK8sNetInfo(k8sinfo)
 	}
 
+	if enableEbpfNet || enableBpfNetlog {
+		stopListeners := l4log.StartListenerMonitor(ctx)
+		defer stopListeners()
+	}
 	if enableEbpfNet {
 		traceAttachEnabled := enableTrace && fl.EBPFTrace.EnableUprobe && fl.EBPFTrace.TraceServer != ""
 
@@ -607,57 +622,75 @@ func runCmd(cfgFile *string, fl *Flag) error {
 			log.Warn(err)
 		}
 
-		constEditor := append(offsetPlan.Patches, dkoffset.NetworkDiagnosticPatches(offsetPlan.Patches, !fl.EBPFNet.DiagnosticsDisabled)...)
+		constEditor := append(offsetPlan.Patches, dkoffset.NetflowOffsetPatches(offsetPlan.Patches, !fl.EBPFNet.DiagnosticsDisabled)...)
 
-		// start conntrack
-		var ctMap *ebpf.Map
-		var ctOwnerMap, ctRevisionMap *ebpf.Map
-		var startConntrackObserver func(*networkdiag.Monitor) func()
+		var ctPatches []bpfutil.ConstantPatch
 		if enableEbpfConntrack {
 			ctPlan, err := dkoffset.ResolveConntrackOffsets(dkoffset.ConntrackGuessFromOffset(offset))
 			if err != nil {
 				log.Warnf("skip conntrack offsets: %v", err)
-			} else {
-				log.Debugf("%v", ctPlan.Guess)
-			}
-
-			if ctPlan != nil {
+			} else if ctPlan != nil {
 				dkoffset.ApplyConstantPatches(offset, ctPlan.Patches)
 				if err := dkoffset.DumpOffset(InstallDir, offset); err != nil {
 					log.Warn(err)
 				}
-				ctRuntime, err := dkct.NewConntrackRuntime(ctPlan.Patches)
-				if err != nil {
-					log.Warnf("skip conntrack runtime: %v", err)
-				} else if err := ctRuntime.StartRuntime(); err != nil {
-					log.Warnf("start conntrack runtime failed, continue without conntrack: %v", err)
-					_ = ctRuntime.Shutdown()
-				} else {
-					defer ctRuntime.Shutdown() //nolint:errcheck
-					ctmap, tupleErr := ctRuntime.LookupMap("bpfmap_conntrack_tuple")
-					var guardErr, controlErr error
-					ctOwnerMap, guardErr = ctRuntime.LookupMap("bpfmap_conntrack_owners")
-					ctRevisionMap, controlErr = ctRuntime.LookupMap("bpfmap_conntrack_revisions")
-					if err := errors.Join(tupleErr, guardErr, controlErr); err != nil {
-						log.Warnf("conntrack maps unavailable; continue without DNAT association: %v", err)
-					} else {
-						ctMap = ctmap
-						dkct.SetTupleMap(ctmap, ctOwnerMap, ctRevisionMap)
-						defer dkct.SetTupleMap(nil)
-					}
-					startConntrackObserver = func(m *networkdiag.Monitor) func() { return dkct.StartMapObserver(ctx, ctRuntime, time.Minute, m) }
-				}
+				ctPatches = ctPlan.Patches
 			}
 		}
-
-		var bmaps map[string]*ebpf.Map
-
 		diagnostics := networkdiag.New(networkdiag.Config{Enabled: !fl.EBPFNet.DiagnosticsDisabled, FullMetrics: fl.EBPFNet.DiagnosticFullMetrics, MaxGroups: fl.EBPFNet.DiagnosticMaxGroups, LogBytesPerMinute: fl.EBPFNet.DiagnosticLogBytesPerMinute, LogPointsPerMinute: fl.EBPFNet.DiagnosticLogPointsPerMinute}, gTags)
 		diagnostics.Start()
 		defer diagnostics.Close()
-		diagnostics.Health(nil, map[string]bool{"dns_capture": false, "conntrack_dnat": ctMap != nil})
-		if startConntrackObserver != nil {
-			defer startConntrackObserver(diagnostics)()
+		diagnostics.Health(nil, map[string]bool{"dns_capture": false, "conntrack_dnat": false})
+		// Load authoritative flow maps first, then attach NAT before any data
+		// probe can publish a socket. Failed attach retries discard both sets.
+		prepareConntrack := func(flows *bpfutil.Runtime) (*bpfutil.Runtime, func(), error) {
+			if len(ctPatches) == 0 {
+				return nil, nil, nil
+			}
+			var shared map[string]*ebpf.Map
+			if flows != nil {
+				shared = map[string]*ebpf.Map{}
+				for _, name := range []string{"bpfmap_sockets", "bpfmap_flows"} {
+					mp, err := flows.LookupMap(name)
+					if err != nil {
+						return nil, nil, fmt.Errorf("NAT socket generation map: %w", err)
+					}
+					shared[name] = mp
+				}
+			}
+			rt, err := dkct.NewConntrackRuntime(ctPatches, shared)
+			if err != nil {
+				log.Warnf("skip conntrack runtime: %v", err)
+				return nil, nil, nil
+			}
+			release := func() {
+				if err := rt.Shutdown(); err != nil {
+					log.Warnf("release conntrack runtime: %v", err)
+				}
+			}
+			if err := rt.StartRuntime(); err != nil {
+				log.Warnf("start conntrack runtime failed, continue without conntrack: %v", err)
+				release()
+				return nil, nil, nil
+			}
+			ipvsReady := dkct.AttachIPVSEvidence(rt)
+			tuple, tupleErr := rt.LookupMap("bpfmap_conntrack_tuple")
+			owners, ownerErr := rt.LookupMap("bpfmap_conntrack_owners")
+			revisions, revisionErr := rt.LookupMap("bpfmap_conntrack_revisions")
+			if err := errors.Join(tupleErr, ownerErr, revisionErr); err != nil {
+				log.Warnf("conntrack maps unavailable: %v", err)
+				release()
+				return nil, nil, nil
+			}
+			dkct.SetTupleMap(tuple, owners, revisions)
+			stopObserver := dkct.StartMapObserver(ctx, rt, time.Minute, diagnostics)
+			diagnostics.Health(nil, map[string]bool{"conntrack_dnat": true, "conntrack_ipvs": ipvsReady})
+			return rt, func() {
+				stopObserver()
+				dkct.SetTupleMap(nil)
+				diagnostics.Health(nil, map[string]bool{"conntrack_dnat": false, "conntrack_ipvs": false})
+				release()
+			}, nil
 		}
 		netflowTracer := netflow.NewNetFlowTracer(catalog)
 		netflowTracer.SetDiagnostics(diagnostics)
@@ -668,7 +701,7 @@ func runCmd(cfgFile *string, fl *Flag) error {
 			netflowTracer.SetPathScheduler(pathScheduler)
 			log.Infof("netpath candidate reporting enabled, api=%s", pathConfig.API)
 		}
-		ebpfNetRuntime, err := netflowTracer.StartRuntime(constEditor, bmaps, ipv6Disabled)
+		ebpfNetRuntime, err := netflowTracer.StartRuntime(constEditor, nil, ipv6Disabled, prepareConntrack)
 		netflowReady := err == nil
 		if err != nil {
 			if enableEbpfBash || enableBpfNetlog {
@@ -693,7 +726,7 @@ func runCmd(cfgFile *string, fl *Flag) error {
 				dnsTracer := dnsflow.NewDNSFlowTracer()
 				dnsTracer.SetDiagnostics(diagnostics)
 				dnsDone := make(chan struct{})
-				go func() { defer close(dnsDone); dnsTracer.Run(ctx, tp, gTags, dnsRecord) }()
+				go func() { defer close(dnsDone); dnsTracer.Run(ctx, tp, gTags, dnsRecord, interval) }()
 				defer func() { cancel(); <-dnsDone }()
 			}
 
@@ -712,6 +745,18 @@ func runCmd(cfgFile *string, fl *Flag) error {
 				}
 			} else {
 				defer netflowTracer.Close()
+			}
+		}
+
+		// Packet logging can remain available when netflow cannot start. Keep
+		// its original conservative tuple-based NAT fallback in that case.
+		if !netflowReady && len(ctPatches) > 0 {
+			_, stop, err := prepareConntrack(nil)
+			if err != nil {
+				log.Warnf("standalone conntrack runtime: %v", err)
+			}
+			if stop != nil {
+				defer stop()
 			}
 		}
 
@@ -734,7 +779,18 @@ func runCmd(cfgFile *string, fl *Flag) error {
 				if err := dkoffset.DumpOffset(InstallDir, offset); err != nil {
 					log.Warn(err)
 				}
-				bmaps, _ := probeWatcher.SharedMaps()
+				shared, _ := probeWatcher.SharedMaps()
+				bmaps := make(map[string]*ebpf.Map, len(shared)+2)
+				for name, mp := range shared {
+					bmaps[name] = mp
+				}
+				for _, name := range []string{"bpfmap_sockets", "bpfmap_flows"} {
+					mp, err := ebpfNetRuntime.LookupMap(name)
+					if err != nil {
+						return nil, fmt.Errorf("L7 socket NAT map: %w", err)
+					}
+					bmaps[name] = mp
+				}
 				tracer := l7flow.NewAPIFlowTracer(ctx,
 					l7flow.WithSelfPid(os.Getpid()), l7flow.WithTags(gTags), l7flow.WithConv2dd(conv2ddID),
 					l7flow.WithEnableTrace(traceAttachEnabled), l7flow.WithCatalog(catalog),
@@ -791,6 +847,7 @@ func runCmd(cfgFile *string, fl *Flag) error {
 			defer close(netlogDone)
 			l4log.NetLog(ctx,
 				l4log.WithGlobalTags(gTags),
+				l4log.WithAggregationInterval(interval),
 				l4log.WithBlacklist(blacklist),
 				l4log.WithCaptureLimits(fl.BPFNetLog.FallbackSockets, fl.BPFNetLog.FallbackBlocks, fl.BPFNetLog.SharedRingBlocks),
 				fnSetEndpoints,

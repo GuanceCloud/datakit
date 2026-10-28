@@ -3,7 +3,6 @@ title     : 'Profiling Java'
 summary   : 'Profling Java applications'
 tagsGroup: 'Observability Tools'
 tags:
-  - 'LANGUAGE'
   - 'METRICS'
   - 'PROFILE'
 __int_icon: 'icon/profiling'

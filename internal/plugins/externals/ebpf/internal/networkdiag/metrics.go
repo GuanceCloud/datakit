@@ -11,10 +11,10 @@ import "strings"
 // Keep the default schema fixed; per-source counters remain available to logs
 // and the explicitly enabled full metric mode.
 func nodeMetricFields(values map[string]any) map[string]any {
-	fields := make(map[string]any, 40)
+	fields := make(map[string]any, 41)
 	for _, name := range []string{
 		"diagnostics_enabled", "connection_evidence_complete",
-		"tcp_socket_errno_available", "tcp_queue_snapshots_available", "listener_queue_snapshots_available",
+		"tcp_socket_errno_available", "tcp_queue_snapshots_available", "tcp_retransmit_counter_available", "listener_queue_snapshots_available",
 		"dns_capture_available", "udp_collection_available", "namespace_full_scan_available",
 		"namespace_counter_sample_at_ns", "namespace_candidates", "namespace_samples",
 		"namespace_counter_limit_total", "diagnostic_queue_bytes", "diagnostic_queue_oldest_age_seconds",

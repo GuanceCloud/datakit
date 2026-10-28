@@ -15,8 +15,8 @@ type CNetEventComm struct {
 // Both directions must be non-negative: Go and the BPF LP64 layout must match
 // even when the collector itself is built for a 32-bit architecture.
 var (
-	_ [208 - unsafe.Sizeof(CNetEventComm{})]byte
-	_ [unsafe.Sizeof(CNetEventComm{}) - 208]byte
+	_ [232 - unsafe.Sizeof(CNetEventComm{})]byte
+	_ [unsafe.Sizeof(CNetEventComm{}) - 232]byte
 	_ [0 - unsafe.Offsetof(CNetEventComm{}.rec)]byte
 	_ [unsafe.Offsetof(CNetEventComm{}.rec) - 0]byte
 	_ [8 - unsafe.Offsetof(CNetEventComm{}.meta)]byte
@@ -126,13 +126,17 @@ type cNetdataMeta struct {
 	func_id       uint16
 	original_size int32
 	capture_size  int32
+	nat_daddr     [4]uint32
+	nat_dport     uint16
+	nat_state     uint16
+	_pad1         [4]byte
 }
 
 // Both directions must be non-negative: Go and the BPF LP64 layout must match
 // even when the collector itself is built for a 32-bit architecture.
 var (
-	_ [200 - unsafe.Sizeof(cNetdataMeta{})]byte
-	_ [unsafe.Sizeof(cNetdataMeta{}) - 200]byte
+	_ [224 - unsafe.Sizeof(cNetdataMeta{})]byte
+	_ [unsafe.Sizeof(cNetdataMeta{}) - 224]byte
 	_ [0 - unsafe.Offsetof(cNetdataMeta{}.ts)]byte
 	_ [unsafe.Offsetof(cNetdataMeta{}.ts) - 0]byte
 	_ [8 - unsafe.Offsetof(cNetdataMeta{}.ts_tail)]byte
@@ -159,6 +163,12 @@ var (
 	_ [unsafe.Offsetof(cNetdataMeta{}.original_size) - 192]byte
 	_ [196 - unsafe.Offsetof(cNetdataMeta{}.capture_size)]byte
 	_ [unsafe.Offsetof(cNetdataMeta{}.capture_size) - 196]byte
+	_ [200 - unsafe.Offsetof(cNetdataMeta{}.nat_daddr)]byte
+	_ [unsafe.Offsetof(cNetdataMeta{}.nat_daddr) - 200]byte
+	_ [216 - unsafe.Offsetof(cNetdataMeta{}.nat_dport)]byte
+	_ [unsafe.Offsetof(cNetdataMeta{}.nat_dport) - 216]byte
+	_ [218 - unsafe.Offsetof(cNetdataMeta{}.nat_state)]byte
+	_ [unsafe.Offsetof(cNetdataMeta{}.nat_state) - 218]byte
 )
 
 type cSkInf struct {

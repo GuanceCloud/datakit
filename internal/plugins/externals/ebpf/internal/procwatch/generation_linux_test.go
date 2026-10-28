@@ -114,3 +114,17 @@ func BenchmarkGenerationLookup(b *testing.B) {
 		}
 	}
 }
+
+func TestGenerationScopeRejectsCachedMetadataAfterExecCoverageLoss(t *testing.T) {
+	catalog, pid, _ := generationFixture(t)
+	var lookup GenerationLookup
+	lookup.Reset(catalog, time.Now())
+	lookup.mono, lookup.offset, lookup.clockOK = 200000000000, 0, true
+	if _, ok := lookup.LookupBorn(pid, 150000000000); !ok {
+		t.Fatal("initial generation was not validated")
+	}
+	catalog.invalidateMetadataOnLoss()
+	if _, ok := lookup.LookupBorn(pid, 150000000000); ok {
+		t.Fatal("cached proc validation bypassed metadata coverage loss")
+	}
+}

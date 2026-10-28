@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 )
 
 func natCommand(args ...string) error {
@@ -31,7 +32,12 @@ func natCommand(args ...string) error {
 	return nil
 }
 func bootstrapNATTraffic() error {
-	if err := natCommand("/usr/sbin/iptables-legacy", "-t", "nat", "-A", "OUTPUT", "-d", "10.23.0.2", "-p", "tcp", "--dport", "19088", "-j", "DNAT", "--to-destination", "10.23.0.1:18288"); err != nil {
+	if os.Getenv("SOAK_IPVS") == "1" {
+		if err := addIPVSService(unix.IPPROTO_TCP, 19088, 18288); err != nil {
+			return err
+		}
+		fmt.Fprintln(os.Stdout, "IPVS_PREEXISTING_SERVICE")
+	} else if err := natCommand("/usr/sbin/iptables-legacy", "-t", "nat", "-A", "OUTPUT", "-d", "10.23.0.2", "-p", "tcp", "--dport", "19088", "-j", "DNAT", "--to-destination", "10.23.0.1:18288"); err != nil {
 		return err
 	}
 	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.ParseIP("10.23.0.1"), Port: 18288})
@@ -60,6 +66,11 @@ func bootstrapNATTraffic() error {
 	}
 	fmt.Fprintln(os.Stdout, "NAT_PREEXISTING_CONNECTED")
 	time.Sleep(40 * time.Second)
+	if os.Getenv("SOAK_IPVS") == "1" {
+		if err := warmIPVSSkbLayout(); err != nil {
+			return err
+		}
+	}
 	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		return err
 	}
@@ -147,9 +158,21 @@ func crossNamespaceNATTraffic() error {
 		{"/usr/sbin/iptables-legacy", "-t", "nat", "-A", "PREROUTING", "-i", "dknat0", "-d", "10.23.0.2", "-p", "udp", "--dport", "19091", "-j", "DNAT", "--to-destination", "10.23.0.1:18389"},
 	}
 	for _, args := range commands {
+		if os.Getenv("SOAK_IPVS") == "1" && args[0] == "/usr/sbin/iptables-legacy" {
+			continue
+		}
 		if err := natCommand(args...); err != nil {
 			return err
 		}
+	}
+	if os.Getenv("SOAK_IPVS") == "1" {
+		if err := addIPVSService(unix.IPPROTO_TCP, 19091, 18289); err != nil {
+			return err
+		}
+		if err := addIPVSService(unix.IPPROTO_UDP, 19091, 18389); err != nil {
+			return err
+		}
+		fmt.Fprintln(os.Stdout, "IPVS_CROSS_SERVICES")
 	}
 	if err := os.WriteFile("/tmp/nat-cross-ready", []byte("ready"), 0600); err != nil {
 		return err

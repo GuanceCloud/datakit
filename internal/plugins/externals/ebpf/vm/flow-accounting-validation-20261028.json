@@ -1,0 +1,175 @@
+{
+  "recorded_at": "2026-10-28T21:09:20.785296+08:00",
+  "issue": 3313,
+  "base_commit": "0327b0d3de7f222a276f4c54a3daebd66a6a318b",
+  "branch": "3313-fix-ebpf-flow-accounting",
+  "scope": "Go userspace TCP payload accounting and restoration of the ebpf-net/netflow PID tag; no BPF source/object changes.",
+  "environment": {
+    "kernel": "6.18.54.1-microsoft-standard-WSL2",
+    "architecture": "amd64",
+    "network": "isolated WSL network namespace, loopback; not target ARM/CNI acceptance",
+    "go": "go1.26.10 linux/amd64"
+  },
+  "production_and_test_source_sha256": {
+    "internal/plugins/externals/ebpf/internal/l4log/capture.go": "727fcab4e3e55a72d56d5c5382e9a66a6b4afd81645c256c814ab8490e02364f",
+    "internal/plugins/externals/ebpf/internal/l4log/l4_tcp.go": "eae6810e99dc419254b6808a9bf070a16bf0bdbafd5da2599f8896f4c64f87e1",
+    "internal/plugins/externals/ebpf/internal/l4log/tcp_byte_tracker.go": "a4863e9ba919d2b093beb86ba44e4df80cc0d0865cd868d614c9736f0aa31995",
+    "internal/plugins/externals/ebpf/internal/l4log/tcp_byte_tracker_test.go": "4a3ef8acedc906c550385b6bc98688ca67a14c6a0d3bbb1649dc4b37c327c430",
+    "internal/plugins/externals/ebpf/internal/l4log/tcp_flow_tracker_test.go": "85888eead5c2893f0d8a4c0e3b37964f10475ed3c3ddd8a896a234b45cf8f930",
+    "internal/plugins/externals/ebpf/internal/netflow/agg.go": "64f6c90842f74ef536697b8109585cf04a54c0bbc65fb1b3ac937fda9e69db87",
+    "internal/plugins/externals/ebpf/internal/netflow/agg_point_test.go": "8ba1c9d446ac87d656a4a1578836dc834be62745a4e2b7642bf6a3bebb0f4a94",
+    "internal/plugins/externals/ebpf/internal/netflow/output_compat_test.go": "f0d5a22f275bf152c1f8fdd1f1f96d50dc39dd1ce3196c87daa0bd4481234a20",
+    "internal/plugins/externals/ebpf/internal/l4log/capture_byte_accounting_test.go": "6c5eed6b703452261b241b0d2e2a0570fb94d4e77ddde744584d80747994af08"
+  },
+  "binary": {
+    "kind": "l4log Go test executable, not datakit-ebpf release binary",
+    "path": "/home/vico/labs/dk-ebpf-accounting-followup-20261028/l4log.test",
+    "sha256": "9ed7f4b01b5fa220122e655304b3b8405b6adb69e18c26bf087345327ab18b48"
+  },
+  "commands": [
+    "go test -mod=vendor -race ./internal/plugins/externals/ebpf/internal/l4log ./internal/plugins/externals/ebpf/internal/netflow -count=1",
+    "go vet -mod=vendor ./internal/plugins/externals/ebpf/internal/l4log ./internal/plugins/externals/ebpf/internal/netflow",
+    "go test -mod=vendor -c -o /home/vico/labs/dk-ebpf-accounting-followup-20261028/l4log.test ./internal/plugins/externals/ebpf/internal/l4log",
+    "unshare -n sh -c 'ip link set lo up; DK_EBPF_L4_CAPTURE_INTEGRATION=1 /home/vico/labs/dk-ebpf-accounting-followup-20261028/l4log.test -test.run \"TestNativeTCPByteAccountingWithSnaplen|TestNativeHTTPTransactionRoundtrip|TestNativeHTTP2BidirectionalCancellation\" -test.v -test.count=1 -test.timeout=90s'",
+    "go test -mod=vendor ./internal/plugins/externals/ebpf/internal/l4log -run ^$ -bench BenchmarkTCPByteAccounting -benchmem -count=1"
+  ],
+  "results": {
+    "before_fix": "IPv4/IPv6 and TX/RX truncation regression reproduces 192 counted versus 64766 declared TCP payload bytes; PID output regression fails.",
+    "race_packages": "pass",
+    "vet": "pass",
+    "independent_packet_oracle": "IPv4/IPv6, TX/RX, sequence wrap, full/partial/zero captured body, differently truncated retransmission, partial overlap, short frames and full-frame fast path pass.",
+    "native_application_oracle": {
+      "snaplen_bytes": 2048,
+      "request_bytes": 1048699,
+      "response_bytes": 262215,
+      "both_endpoints_exported_read_bytes": 1310914,
+      "both_endpoints_exported_written_bytes": 1310914,
+      "passes_with_final_source": 1,
+      "prior_byte_runs": 3
+    },
+    "native_http": {
+      "transactions": 2048,
+      "request_bytes": 123818,
+      "response_bytes": 86016,
+      "capture_drops": 0,
+      "pending": 0
+    },
+    "native_http2": {
+      "streams": 2048,
+      "canceled": 1024,
+      "successful": 1024,
+      "encoded_endpoint_logs": 4096,
+      "capture_drops": 0,
+      "pending": 0
+    },
+    "byte_tracker_microbenchmark": {
+      "ns_per_op": 17.43,
+      "B_per_op": 0,
+      "allocs_per_op": 0,
+      "scope": "byte range tracker only; not a baseline/candidate collector resource comparison"
+    }
+  },
+  "artifacts": {
+    "/home/vico/labs/dk-ebpf-accounting-followup-20261028/regression-before.log": "9317cea3a469f557d28f4e8abc7a432abee27ec0225aa7aff808d5e50f679a8f",
+    "/home/vico/labs/dk-ebpf-accounting-followup-20261028/race-final.log": "3af3c791fa27de63112981cb34782d812ad9db77d893352af4b6e33cafd54d47",
+    "/home/vico/labs/dk-ebpf-accounting-followup-20261028/vet-final.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "/home/vico/labs/dk-ebpf-accounting-followup-20261028/native-final.log": "1675b786a681eaa07b7137c39f2feafbb75a28e20929e0f384d1244c77f027c6",
+    "/home/vico/labs/dk-ebpf-accounting-followup-20261028/native-byte-accounting.log": "d25179b502b671ce7ea269339fde117f2143a8a9d65414ceb512e3330279bf2a",
+    "/home/vico/labs/dk-ebpf-accounting-followup-20261028/byte-benchmark.log": "5bb820ca98330c6f1c37aeee1c1f7fa3b64a8bbe8415b9fb1c2f101a0c62c780"
+  },
+  "acceptance_not_completed_here": [
+    "final candidate 600-second NAT/L7/concurrency/CPU-hotplug strict accounting",
+    "same-load baseline/candidate collector and container/BPF/CPU/disk/loss/output comparison",
+    "representative ARM/kernel/CNI matrix acceptance",
+    "repeated i386 shutdown/CPU-hotplug soft-lockup investigation"
+  ],
+  "http_pid_followup": {
+    "decision": "User explicitly requested restoring ebpf-net/httpflow PID tagging and per-process aggregation after the initial netflow-only change.",
+    "files_sha256": {
+      "internal/plugins/externals/ebpf/internal/l7flow/protodec/agg.go": "bd60a0907396d3d9d1c2206864955e0ada0ea011ebccf9d2552e67301a1a77ef",
+      "internal/plugins/externals/ebpf/internal/l7flow/protodec/agg_test.go": "1f37f0b4580803e1af6d854e5aa13419455db02a653060cb0ecacc40afe90ebe"
+    },
+    "before": "Different PIDs with identical HTTP dimensions collapse to one point; expected two.",
+    "after": "Both incoming/outgoing directions retain two process aggregates, each combining ephemeral ports while preserving count, bytes and latency. PID is passed to the existing Kubernetes metadata lookup.",
+    "race_packages": [
+      "l7flow/protodec",
+      "l7flow",
+      "netflow",
+      "networkdiag"
+    ],
+    "logs": {
+      "/home/vico/labs/dk-ebpf-accounting-followup-20261028/http-pid-before.log": "820440d1f4a4c30d32656c3aaba697d3b71eaec1671fafa116e18a7466bdc839",
+      "/home/vico/labs/dk-ebpf-accounting-followup-20261028/http-pid-race.log": "7a140f1f5f76316144b2f21993628a7cb491387f00e7d26df88ffb83438cb8b5"
+    },
+    "scope": "Packet-only bpf-netlog/httpflow does not have reliable PID ownership; no fabricated PID or additional process scanning."
+  },
+  "malformed_length_followup": {
+    "base_commit": "8a4bc8b9bc2bb38671fb0f9d9bda27fea49dd062",
+    "production_scope": "Only capture.go: reject IP lengths beyond original frame or enclosing UDP/VXLAN budgets before mutating TCP state. Preserve legitimate snaplen truncation.",
+    "files_sha256": {
+      "internal/plugins/externals/ebpf/internal/l4log/capture.go": "dc7880efea348c6fd3e909948292e6ddb2d06804f85b6e9d4000210f57d56897",
+      "internal/plugins/externals/ebpf/internal/l4log/capture_byte_accounting_test.go": "6ecde50a16c409aa0a55682235b53dec176d375e37230d5262be57cc050ae0d1"
+    },
+    "before": "IPv4/IPv6 forged lengths created TCP state; impossible VXLAN inner length counted outer padding.",
+    "after": "Full l4log race suite and go vet pass. Independent per-byte oracles cover legal full/truncated IPv4/IPv6 and VXLAN frames, both directions, sequence wrap, retransmissions and overlaps. Malformed lengths do not create state or suppress subsequent same-sequence normal data.",
+    "native": "Existing 2 KiB snaplen TCP payload accounting matches 1048699 request plus 262215 response bytes at exported Points; HTTP 2048 transactions and HTTP/2 2048 streams pass, drops=0 and pending=0 for those protocol fixtures.",
+    "test_binary": {
+      "path": "/home/vico/labs/dk-ebpf-accounting-followup-20261028/l4log-malformed.test",
+      "sha256": "31b06027c2e490ad469f9061004684cbba6fd3f90492f06b0fcb60757a72eadf"
+    },
+    "artifacts_sha256": {
+      "/home/vico/labs/dk-ebpf-accounting-followup-20261028/malformed-before.log": "5884b3c7aab506e94ce9d7dbb0e1ae77ab788afebcb315f8271caef39b17c27e",
+      "/home/vico/labs/dk-ebpf-accounting-followup-20261028/malformed-after-race.log": "591ec14670fcbe23d134d43f02fe4aba3d609babfa6ea2483bab3fe9c15f5fac",
+      "/home/vico/labs/dk-ebpf-accounting-followup-20261028/malformed-vet.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "/home/vico/labs/dk-ebpf-accounting-followup-20261028/malformed-native.log": "6d8b8b518035428721c513194cc625b694a33740062c1892132719e54e3b703c"
+    },
+    "commands": [
+      "go test -mod=vendor -race ./internal/plugins/externals/ebpf/internal/l4log -count=1",
+      "go vet -mod=vendor ./internal/plugins/externals/ebpf/internal/l4log",
+      "go test -mod=vendor -c -o /home/vico/labs/dk-ebpf-accounting-followup-20261028/l4log-malformed.test ./internal/plugins/externals/ebpf/internal/l4log",
+      "unshare -n sh -c 'ip link set lo up; DK_EBPF_L4_CAPTURE_INTEGRATION=1 /home/vico/labs/dk-ebpf-accounting-followup-20261028/l4log-malformed.test -test.run \"TestNativeTCPByteAccountingWithSnaplen|TestNativeHTTPTransactionRoundtrip|TestNativeHTTP2BidirectionalCancellation\" -test.v -test.count=1 -test.timeout=90s'"
+    ]
+  },
+  "ipv6_hop_by_hop_followup": {
+    "base_commit": "40395047f7aa65c39242aa598e4bd00cd2b54d8c",
+    "review": "https://gitlab.jiagouyun.com/cloudcare-tools/datakit/-/merge_requests/4258#note_150461",
+    "root_cause": "gopacket removes Hop-by-Hop bytes from IPv6.Payload but leaves IPv6.Contents at the 40-byte fixed header; IPv6.Length still includes the extension.",
+    "fix": "Add the already-decoded HopByHop.ActualLength to the excluded header size before TCP accounting, retaining original-frame and enclosing-datagram bounds.",
+    "source_sha256": {
+      "internal/plugins/externals/ebpf/internal/l4log/capture.go": "d6655ee9910aa211af374bddf6b30677600dbc802252bc00222e70cbe9624a2d",
+      "internal/plugins/externals/ebpf/internal/l4log/capture_byte_accounting_test.go": "2e7196d477f739513862a73e2e8f927fe56007b88698c2f750ca7eeddece7453"
+    },
+    "regression": "VXLAN outer IPv4/IPv6, inner IPv6 with 8/16-byte Hop-by-Hop, 0/16-byte TCP bodies, complete/partial/zero body capture, retransmission, subsequent contiguous data and pure ACK. Old source fails; new source passes.",
+    "checks": [
+      "full l4log race suite",
+      "go vet",
+      "git diff --check",
+      "native 2 KiB snaplen byte accounting",
+      "native HTTP 2048 transactions",
+      "native HTTP2 2048 streams"
+    ],
+    "test_binary_sha256": "d90d91e31c8e99a8ed8e494f37158c81f7e78d59c6a1413a2a90a0cb22e7cbe9",
+    "artifacts": {
+      "/home/vico/labs/dk-ebpf-accounting-followup-20261028/ipv6-extension-before.log": "e077dad015aeb81c909b7d3923e8801ee188ed27187accdfec766427cadfc961",
+      "/home/vico/labs/dk-ebpf-accounting-followup-20261028/ipv6-extension-after-race.log": "0acd3b95f0672a080d5831d77d366c8a42bf43ec070300a25f5de76e2ad3bcfd",
+      "/home/vico/labs/dk-ebpf-accounting-followup-20261028/ipv6-extension-vet.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "/home/vico/labs/dk-ebpf-accounting-followup-20261028/ipv6-extension-native.log": "4505bd2e588b492111e15df70f6e45f947e972805d8624b0b42e84a47658715b"
+    }
+  },
+  "header_boundary_review": {
+    "production_commit": "c54685b32f6717a273089290ce098e65b1c7359c",
+    "production_changes": "none; test-only follow-up",
+    "coverage": "One reused decoder alternates IPv6 Hop-by-Hop, plain IPv6, IPv4, IPv4 options, TCP options, VXLAN, truncated bodies and Ethernet padding. Each valid frame contributes exactly 16 payload bytes.",
+    "checks": [
+      "full l4log race suite",
+      "go vet",
+      "git diff --check"
+    ],
+    "test_sha256": "eb43596cd6497a7e9740b6a6f42082245a74b56031cb8296023d83c137aee074",
+    "log": {
+      "path": "/home/vico/labs/dk-ebpf-accounting-followup-20261028/header-boundary-review.log",
+      "sha256": "beb87af384eebd726e6f83f09bedd05372226ddf73fd23af0a31d460c1d73204"
+    },
+    "vendor_changes": false
+  }
+}

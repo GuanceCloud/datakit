@@ -21,7 +21,7 @@ func TestDiagnosticJoinRequiresUniqueLifetimeAndNamespace(t *testing.T) {
 	flow := flowLedger{Info: *info, Birth: 100, Destroy: 200, Last: ConnFullStats{Stats: ConnectionStats{Direction: ConnDirectionOutgoing}}}
 	key := tupleForFlow(flow)
 	id := flowKey{Socket: 1}
-	diagnosticCache.State = diagnosticState{Rows: map[flowKey]diagnosticEntry{id: {Flow: flow}}, Index: map[diagnosticTuple][]flowKey{key: {id}}}
+	diagnosticCache.State = diagnosticState{Rows: map[flowKey]diagnosticEntry{id: {Flow: newDiagnosticFlow(flow)}}, Index: map[diagnosticTuple][]flowKey{key: {id}}}
 	diagnosticCache.Unlock()
 	defer func() { diagnosticCache.Lock(); diagnosticCache.State = old; diagnosticCache.Unlock() }()
 	direction, ok := ResolveSocketDirection("10.23.0.1", "10.23.0.2", key.Sport, key.Dport, "9", 150)
@@ -52,7 +52,7 @@ func TestDiagnosticJoinDoesNotPromoteUnknownDirection(t *testing.T) {
 		flow := flowLedger{Info: *info, Birth: 100, Destroy: 200, Last: ConnFullStats{Stats: ConnectionStats{Direction: raw}}}
 		key, id := tupleForFlow(flow), flowKey{Socket: 1}
 		diagnosticCache.Lock()
-		diagnosticCache.State = diagnosticState{Rows: map[flowKey]diagnosticEntry{id: {Flow: flow}}, Index: map[diagnosticTuple][]flowKey{key: {id}}}
+		diagnosticCache.State = diagnosticState{Rows: map[flowKey]diagnosticEntry{id: {Flow: newDiagnosticFlow(flow)}}, Index: map[diagnosticTuple][]flowKey{key: {id}}}
 		diagnosticCache.Unlock()
 		direction, ok := ResolveSocketDirection("10.23.0.1", "10.23.0.2", key.Sport, key.Dport, "9", 150)
 		switch raw {
@@ -214,10 +214,10 @@ func TestIncrementalDiagnosticsUpdateRetireAndExpire(t *testing.T) {
 	state.Flows[key] = flowLedger{Info: info, Birth: key.Birth, Last: ConnFullStats{Stats: ConnectionStats{Timestamp: key.Birth, Direction: ConnDirectionOutgoing}}, Contribution: &flowContribution{}}
 	publishDiagnosticChanges(state, []flowKey{key}, nil, nil)
 	first := diagnosticCache.State.Rows[key]
-	require.Nil(t, first.Flow.Contribution)
+	require.Nil(t, first.Flow.Last.Extra)
 	publishDiagnosticChanges(state, nil, nil, nil)
 	require.Equal(t, first, diagnosticCache.State.Rows[key])
-	oldTuple := tupleForFlow(first.Flow)
+	oldTuple := tupleForInfo(first.Flow.Info)
 	flow := state.Flows[key]
 	flow.Info.Dport = 81
 	flow.LastActor = 123
@@ -253,7 +253,7 @@ func TestDiagnosticJoinUsesCurrentClockForActiveAndFrozenClockForHistory(t *test
 	info.Netns = 9
 	id := flowKey{Socket: 1}
 	flow := flowLedger{Info: *info, Birth: 100, Destroy: 200, Last: ConnFullStats{Stats: ConnectionStats{Direction: ConnDirectionOutgoing}}}
-	diagnosticCache.State = diagnosticState{ClockOffset: 1000, Rows: map[flowKey]diagnosticEntry{id: {Flow: flow}}, Index: map[diagnosticTuple][]flowKey{tupleForFlow(flow): {id}}}
+	diagnosticCache.State = diagnosticState{ClockOffset: 1000, Rows: map[flowKey]diagnosticEntry{id: {Flow: newDiagnosticFlow(flow)}}, Index: map[diagnosticTuple][]flowKey{tupleForFlow(flow): {id}}}
 	diagnosticCache.Unlock()
 	defer func() { diagnosticCache.Lock(); diagnosticCache.State = old; diagnosticCache.Unlock() }()
 	_, ok := ResolveSocketDirection("10.23.0.1", "10.23.0.2", 20000, 80, "9", 1150)

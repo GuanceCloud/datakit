@@ -76,11 +76,11 @@ func TestNetflowMapMaxEntriesEnv(t *testing.T) {
 	}
 }
 
-func TestNetflowMapMaxEntriesOverrideIncludesSockfdMaps(t *testing.T) {
+func TestNetflowMapMaxEntriesOverrideIncludesConnectionMaps(t *testing.T) {
 	const maxEntries = uint32(2048)
 	got := netflowMapMaxEntriesOverride(maxEntries)
 
-	for _, name := range []string{"bpfmap_flows", "bpfmap_sockets"} {
+	for _, name := range []string{"bpfmap_flows", "bpfmap_flow_faults", "bpfmap_sockets"} {
 		if got[name] != maxEntries {
 			t.Fatalf("map %s max entries = %d, want %d", name, got[name], maxEntries)
 		}

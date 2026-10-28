@@ -22,6 +22,7 @@ var diagnosticOffsetFields = []struct{ name, owner, field string }{
 	{"offset_tcp_snd_nxt", "tcp_sock", "snd_nxt"},
 	{"offset_tcp_rcv_nxt", "tcp_sock", "rcv_nxt"},
 	{"offset_tcp_snd_wnd", "tcp_sock", "snd_wnd"},
+	{"offset_tcp_total_retrans", "tcp_sock", "total_retrans"},
 }
 
 // Prefer field metadata, then validate missing fields using private sockets.
@@ -29,17 +30,23 @@ var diagnosticOffsetFields = []struct{ name, owner, field string }{
 func NetworkDiagnosticPatches(kernel []bpfutil.ConstantPatch, verify bool) []bpfutil.ConstantPatch {
 	specs := diagnosticOffsetFields
 	values := map[string]uint64{}
+	for _, patch := range kernel {
+		if value, ok := patch.Value.(uint64); ok && value != 0 {
+			values[patch.Name] = value
+		}
+	}
 	layout := cachedKernelLayout()
 	err := layout.loadErr
-	missing := false
+	missingFull := false
 	for _, item := range specs {
-		if err == nil {
+		if values[item.name] == 0 && err == nil {
 			values[item.name] = layout.diagnostics[item.name]
 		}
-		missing = missing || values[item.name] == 0
+		missingFull = missingFull || (item.name != "offset_tcp_total_retrans" && values[item.name] == 0)
 	}
-	if missing && verify {
-		if confirmed, err := guessNetworkDiagnostics(kernel); err != nil {
+	missingRetransmit := values["offset_tcp_total_retrans"] == 0
+	if (missingFull || missingRetransmit) && verify {
+		if confirmed, err := guessNetworkDiagnostics(kernel, missingFull, missingRetransmit); err != nil {
 			l.Warnf("network diagnostic offset self-test unavailable: %v", err)
 		} else {
 			for name, value := range confirmed {
@@ -49,8 +56,12 @@ func NetworkDiagnosticPatches(kernel []bpfutil.ConstantPatch, verify bool) []bpf
 			}
 		}
 	}
-	patches := make([]bpfutil.ConstantPatch, 0, len(specs))
-	for _, item := range specs {
+	return networkDiagnosticPatches(values)
+}
+
+func networkDiagnosticPatches(values map[string]uint64) []bpfutil.ConstantPatch {
+	patches := make([]bpfutil.ConstantPatch, 0, len(diagnosticOffsetFields))
+	for _, item := range diagnosticOffsetFields {
 		value := values[item.name]
 		// Preserve independently verified L7 sequence patches if optional
 		// diagnostic inference failed or was disabled.
@@ -77,4 +88,24 @@ func diagnosticFieldOffset(spec *btf.Spec, owner, name string) uint64 {
 		}
 	}
 	return 0
+}
+
+// NetflowOffsetPatches keeps the original retransmits field independent of the
+// optional diagnostics feature. A counter-only fallback needs no packet ring,
+// listener/queue challenges or permanent additional probe.
+func NetflowOffsetPatches(kernel []bpfutil.ConstantPatch, diagnostics bool) []bpfutil.ConstantPatch {
+	patches := NetworkDiagnosticPatches(kernel, diagnostics)
+	if !diagnostics {
+		for i := range patches {
+			if patches[i].Name != "offset_tcp_total_retrans" || patches[i].Value != uint64(0) {
+				continue
+			}
+			if values, err := guessNetworkDiagnostics(kernel, false, true); err == nil {
+				patches[i].Value = values["offset_tcp_total_retrans"]
+			} else {
+				l.Warnf("TCP retransmit offset self-test unavailable: %v", err)
+			}
+		}
+	}
+	return patches
 }

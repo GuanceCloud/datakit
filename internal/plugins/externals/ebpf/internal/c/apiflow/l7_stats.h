@@ -120,6 +120,11 @@ typedef struct netdata_meta
 
     __s32 original_size;
     __s32 capture_size;
+
+    /* Socket-generation proof, copied before the completed I/O leaves BPF. */
+    __u32 nat_daddr[4];
+    __u16 nat_dport;
+    __u16 nat_state; /* 0 unknown, 1 proven, 2 conflicting */
 } netdata_meta_t;
 
 typedef struct netwrk_data

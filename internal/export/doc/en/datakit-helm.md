@@ -1,6 +1,6 @@
 # Helm Installation
 
-This document describes how to install, configure, and upgrade DataKit in Kubernetes with Helm. Custom settings go in *values.yaml*, which the Chart uses to configure container environment variables and mounted files.
+This document describes how to install, configure, and upgrade DataKit in Kubernetes with Helm. Custom settings go in *values.yaml*, which the Chart uses to generate Kubernetes deployment resources.
 
 ## Installation and Configuration {#install-config}
 
@@ -128,6 +128,38 @@ The default workload is a DaemonSet. Once the workload is ready, check the colle
 ## Common Configuration {#common-configuration}
 
 Merge these optional settings into *values.yaml* before installation, or apply them to an existing deployment with [Helm upgrade](datakit-helm.md#datakit-upgrade).
+
+### Select Deployment Nodes {#helm-scheduling}
+
+Use `nodeSelector` or `affinity` in *values.yaml* to select deployment nodes for DataKit. Both apply to DaemonSet and Deployment workloads, accept native Kubernetes structures, and default to `{}`, adding no scheduling constraints. The default DaemonSet still covers all eligible nodes.
+
+For nodes already labeled `example.com/project=project-a`, the following configuration deploys DataKit only on those nodes:
+
+```yaml
+nodeSelector:
+  example.com/project: "project-a"
+```
+
+Use strings for `nodeSelector` label values. To select multiple project label values, use required node affinity instead. This example allows `project-a` and `project-a-shared`:
+
+```yaml
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: example.com/project
+              operator: In
+              values:
+                - project-a
+                - project-a-shared
+```
+
+- When both `nodeSelector` and required node affinity are set, both must match. If no nodes match, DataKit does not fall back to other nodes. Preferred affinity cannot guarantee this restriction.
+- Node selection only controls where DataKit runs; it does not automatically restrict cluster-wide collection or access permissions. Nodes without DataKit lack local log and metric collection.
+- For independent project deployments, use different Helm release names and namespaces with non-overlapping node selections. If setting `fullnameOverride`, use a different value for each project to avoid name conflicts for cluster-scoped resources.
+
+Use `-f values.yaml` with these settings for every installation and [upgrade](datakit-helm.md#datakit-upgrade).
 
 ### Enable Collectors {#helm-default-config}
 
@@ -277,6 +309,8 @@ The table lists common parameters for the standard DataKit Chart. For the comple
 | `datakit.http_listen`            | `0.0.0.0:9529`                  | DataKit HTTP listen address                                    |
 | `workload.kind`                  | `DaemonSet`                     | Workload type; also supports `Deployment`                      |
 | `workload.replicas`              | `1`                             | Number of Deployment replicas                                  |
+| `nodeSelector`                   | `{}`                            | Node label selector; use strings for label values               |
+| `affinity`                       | `{}`                            | Native Kubernetes affinity; use required node affinity to restrict nodes |
 | `image.tag`                      | Empty; uses Chart `appVersion`  | DataKit image version                                          |
 | `extraEnvs`                      | No extra environment variables  | Additional environment variable list                           |
 | `extraVolumes`                   | `[]`                            | Additional Pod volumes                                         |

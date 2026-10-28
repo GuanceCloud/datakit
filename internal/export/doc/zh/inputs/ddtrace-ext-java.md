@@ -4,7 +4,6 @@ summary   : '<<<custom_key.brand_name>>> DDTrace Java Agent 的扩展能力与�
 __int_icon: 'icon/ddtrace'
 tagsGroup: '可观测工具'
 tags:
-  - '语言'
   - '链路追踪'
 ---
 

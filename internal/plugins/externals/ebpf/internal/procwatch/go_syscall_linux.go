@@ -9,6 +9,7 @@ package procwatch
 
 import (
 	"fmt"
+	"io"
 	"runtime"
 
 	"github.com/cilium/ebpf"
@@ -75,7 +76,9 @@ func (w *ProbeWatcher) ensureGoSyscallTracking() bool {
 		log.Debugf("Go syscall tracking unavailable: %v", err)
 		return false
 	}
-	hook, err := link.Tracepoint("raw_syscalls", "sys_enter", prog, nil)
+	hook, err := attachGoSyscallHooks(runtime.GOARCH, func(group, name string) (io.Closer, error) {
+		return link.Tracepoint(group, name, prog, nil)
+	})
 	if err != nil {
 		if closeErr := prog.Close(); closeErr != nil {
 			log.Debug(closeErr)
@@ -84,19 +87,17 @@ func (w *ProbeWatcher) ensureGoSyscallTracking() bool {
 		return false
 	}
 	w.goSyscall, w.goSyscallProgram = hook, prog
+	log.Debugf("Go syscall tracking attached: hooks=%d raw_fallback=%t", len(hook.links), hook.raw)
 	return true
 }
 
 func goSyscallInstructions(injectFD, tidFD, epochFD int, gRegisterOffset int16) asm.Instructions {
-	// Filter by syscall ID before even looking up process metadata. Non-I/O
-	// syscalls elsewhere on the node should pay only this short predicate.
-	calls := []int32{0, 1, 3, 17, 18, 19, 20, 40, 42, 43, 44, 45, 46, 47, 48, 275, 288, 299, 307}
-	if runtime.GOARCH == "arm64" {
-		calls = []int32{57, 63, 64, 65, 66, 67, 68, 71, 76, 202, 203, 206, 207, 210, 211, 212, 242, 243, 269}
-	}
+	// The raw fallback filters IDs before looking up process metadata. Named
+	// hooks keep the same predicate as an additional syscall-ABI guard.
+	calls := goTrackedSyscalls(runtime.GOARCH)
 	instructions := asm.Instructions{asm.LoadMem(asm.R0, asm.R1, 8, asm.DWord)}
 	for _, call := range calls {
-		instructions = append(instructions, asm.JEq.Imm(asm.R0, call, "track"))
+		instructions = append(instructions, asm.JEq.Imm(asm.R0, call.id, "track"))
 	}
 	instructions = append(instructions, asm.Mov.Imm(asm.R0, 0), asm.Return())
 	return append(instructions, asm.Instructions{
@@ -146,10 +147,10 @@ func (w *ProbeWatcher) closeGoSyscallTracking() error {
 
 func goI386SyscallInstructions(injectFD, tidFD, epochFD int, taskTLS int32) asm.Instructions {
 	// i386 tracepoint longs are 32-bit. Native and socketcall I/O are supported.
-	calls := []int32{3, 4, 6, 102, 145, 146, 180, 181, 187, 239, 337, 345, 362, 364, 369, 370, 371, 372, 373}
+	calls := goTrackedSyscalls("386")
 	instructions := asm.Instructions{asm.LoadMem(asm.R0, asm.R1, 8, asm.Word)}
 	for _, call := range calls {
-		instructions = append(instructions, asm.JEq.Imm(asm.R0, call, "track"))
+		instructions = append(instructions, asm.JEq.Imm(asm.R0, call.id, "track"))
 	}
 	instructions = append(instructions, asm.Mov.Imm(asm.R0, 0), asm.Return())
 	return append(instructions, asm.Instructions{
@@ -189,10 +190,10 @@ func goI386SyscallInstructions(injectFD, tidFD, epochFD int, taskTLS int32) asm.
 // Current TLS g may be g0 while C runs. The validated per-build m.curg offset
 // recovers the calling user goroutine without a runtime.execute trap.
 func goAMD64TLSSyscallInstructions(injectFD, tidFD, epochFD int, taskFS int32) asm.Instructions {
-	calls := []int32{0, 1, 3, 17, 18, 19, 20, 40, 42, 43, 44, 45, 46, 47, 48, 275, 288, 299, 307}
+	calls := goTrackedSyscalls("amd64")
 	instructions := asm.Instructions{asm.LoadMem(asm.R0, asm.R1, 8, asm.DWord)}
 	for _, call := range calls {
-		instructions = append(instructions, asm.JEq.Imm(asm.R0, call, "track"))
+		instructions = append(instructions, asm.JEq.Imm(asm.R0, call.id, "track"))
 	}
 	instructions = append(instructions, asm.Mov.Imm(asm.R0, 0), asm.Return())
 	return append(instructions, asm.Instructions{
@@ -216,4 +217,30 @@ func goAMD64TLSSyscallInstructions(injectFD, tidFD, epochFD int, taskFS int32) a
 		asm.LoadMapPtr(asm.R1, tidFD).WithSymbol("failed"), asm.Mov.Reg(asm.R2, asm.R10), asm.Add.Imm(asm.R2, -8), asm.FnMapDeleteElem.Call(),
 		asm.Mov.Imm(asm.R0, 0).WithSymbol("done"), asm.Return(),
 	}...)
+}
+
+// Called only by the attach worker, which also owns ensureGoSyscallTracking.
+// Stop joins that worker before closing these handles. Keep the existing binary
+// grace window so restart bursts do not repeatedly register a global tracepoint.
+func (w *ProbeWatcher) closeIdleGoSyscallTracking() {
+	if w.goSyscall == nil || w.binaries == nil {
+		return
+	}
+	w.Lock()
+	idle := len(w.bindings) == 0 && len(w.pendingAttach) == 0
+	w.Unlock()
+	if !idle {
+		return
+	}
+	w.binaries.mu.RLock()
+	idle = len(w.binaries.records) == 0
+	w.binaries.mu.RUnlock()
+	if !idle {
+		return
+	}
+	if err := w.closeGoSyscallTracking(); err != nil {
+		log.Warn(err)
+	}
+	// The next actual target must be able to install tracking again.
+	w.goSyscallTried = false
 }

@@ -64,8 +64,47 @@ func GetElectionInputs() map[string][]ElectionInput {
 }
 
 type ConfigPathStat struct {
-	Loaded int8   `json:"loaded"` // 0: 启动失败 1: 启动成功 2: 修改未加载
-	Path   string `json:"path"`
+	Loaded  int8   `json:"loaded"` // 0: 启动失败 1: 启动成功 2: 修改未加载
+	Path    string `json:"path"`
+	Missing bool   `json:"missing,omitempty"`
+}
+
+// GetConfigInfo separates missing disk files from the retained runtime state.
+func GetConfigInfo() ConfigInfoItem {
+	clone := func(source *Config) *Config {
+		if source == nil {
+			return nil
+		}
+		result := *source
+		result.ConfigPaths = make([]*ConfigPathStat, 0, len(source.ConfigPaths))
+		for _, path := range source.ConfigPaths {
+			if path != nil {
+				copyPath := *path
+				result.ConfigPaths = append(result.ConfigPaths, &copyPath)
+			}
+		}
+		return &result
+	}
+	mtx.RLock()
+	result := ConfigInfoItem{Inputs: make(map[string]*Config, len(ConfigInfo.Inputs)), DataKit: clone(ConfigInfo.DataKit)}
+	for name, config := range ConfigInfo.Inputs {
+		result.Inputs[name] = clone(config)
+	}
+	mtx.RUnlock()
+	check := func(config *Config) {
+		if config == nil {
+			return
+		}
+		for _, path := range config.ConfigPaths {
+			_, err := os.Stat(path.Path)
+			path.Missing = os.IsNotExist(err)
+		}
+	}
+	check(result.DataKit)
+	for _, config := range result.Inputs {
+		check(config)
+	}
+	return result
 }
 
 type Config struct {

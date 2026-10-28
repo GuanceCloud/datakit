@@ -3,7 +3,6 @@ title     : 'Pythond'
 summary   : 'Collect data via Python extension'
 tagsGroup: 'Observability Tools'
 tags:
-  - 'LANGUAGE'
   - 'METRICS'
   - 'LOG'
   - 'USER EXPERIENCE'

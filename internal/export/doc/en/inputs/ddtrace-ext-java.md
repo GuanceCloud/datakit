@@ -4,7 +4,6 @@ summary   : 'Extended capabilities and safe configuration for the <<<custom_key.
 __int_icon: 'icon/ddtrace'
 tagsGroup: 'Observability Tools'
 tags:
-  - 'LANGUAGE'
   - 'TRACING'
 ---
 

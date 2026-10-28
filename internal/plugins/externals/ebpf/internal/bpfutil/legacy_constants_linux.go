@@ -50,6 +50,7 @@ var legacyConstSentinels = map[string]uint64{
 	"apiflow_min_capture_size":  legacyConstMagic | 0x021,
 	"offset_tcp_segs_in":        legacyConstMagic | 0x022,
 	"offset_tcp_segs_out":       legacyConstMagic | 0x023,
+	"offset_tcp_total_retrans":  legacyConstMagic | 0x02f,
 	"offset_inet_cork_fl":       legacyConstMagic | 0x025,
 	"offset_sk_err":             legacyConstMagic | 0x026,
 	"offset_tcp_snd_una":        legacyConstMagic | 0x027,

@@ -74,11 +74,41 @@ func (m *dbmActivityMeasurement) Info() *inputs.MeasurementInfo {
 				Unit:     inputs.DurationUS,
 				Desc:     "The wait time in microseconds",
 			},
+			"duration": &inputs.FieldInfo{
+				DataType: inputs.Int,
+				Type:     inputs.Gauge,
+				Unit:     inputs.DurationUS,
+				Desc:     "Elapsed time from SQL start to database sampling, in microseconds.",
+			},
 			"blocking_session_id": &inputs.FieldInfo{
 				DataType: inputs.Int,
 				Type:     inputs.Gauge,
 				Unit:     inputs.NCount,
 				Desc:     "The blocking session ID. 0 means not blocked.",
+			},
+			"is_blocking": &inputs.FieldInfo{
+				DataType: inputs.Bool,
+				Type:     inputs.Bool,
+				Unit:     inputs.NoUnit,
+				Desc:     "Whether this session directly blocks other sampled sessions.",
+			},
+			"is_waiting": &inputs.FieldInfo{
+				DataType: inputs.Bool,
+				Type:     inputs.Bool,
+				Unit:     inputs.NoUnit,
+				Desc:     "Whether a blocking session is reported for this session.",
+			},
+			"blockers_count": &inputs.FieldInfo{
+				DataType: inputs.Int,
+				Type:     inputs.Gauge,
+				Unit:     inputs.NCount,
+				Desc:     "Number of distinct sampled sessions directly blocked by this session.",
+			},
+			"exec_id": &inputs.FieldInfo{
+				DataType: inputs.String,
+				Type:     inputs.String,
+				Unit:     inputs.NoUnit,
+				Desc:     "Execution identifier derived from SID, serial number, SQL ID, and SQL start time.",
 			},
 			"final_blocking_session_id": &inputs.FieldInfo{
 				DataType: inputs.Int,
@@ -526,6 +556,7 @@ func (ipt *Input) sampleSession(ctx context.Context) ([]*OracleActivityRow, erro
 			normalized, err := normalizer.Normalize(statement)
 			if err != nil {
 				l.Warnf("failed to normalize statement: %s", err)
+				sessionRow.Statement = "ERROR: failed to obfuscate"
 			} else {
 				sessionRow.Statement = normalized.Text
 				sessionRow.NormalizedQueryHash = normalized.Hash
@@ -586,6 +617,17 @@ func mapOracleWaitClassToGroup(waitClass string) string {
 func (ipt *Input) buildDbmActivityPoints(rows []*OracleActivityRow, ptsTime time.Time) []*point.Point {
 	var pts []*point.Point
 	opts := append(point.DefaultLoggingOptions(), point.WithTime(ptsTime))
+	// Count direct waiters before filtering SQL text; duplicate rows must not inflate the count.
+	blockedSessions := make(map[uint64]map[uint64]struct{})
+	for _, row := range rows {
+		if row.SessionID == 0 || row.BlockingSession == 0 || row.SessionID == row.BlockingSession {
+			continue
+		}
+		if blockedSessions[row.BlockingSession] == nil {
+			blockedSessions[row.BlockingSession] = make(map[uint64]struct{})
+		}
+		blockedSessions[row.BlockingSession][row.SessionID] = struct{}{}
+	}
 
 	for _, row := range rows {
 		if row.SQLID == "" || row.Statement == "" {
@@ -649,8 +691,22 @@ func (ipt *Input) buildDbmActivityPoints(rows []*OracleActivityRow, ptsTime time
 		kvs = kvs.Set("session_id", int64(row.SessionID))
 		kvs = kvs.Set("serial_number", int64(row.SessionSerial))
 		kvs = kvs.Set("wait_time", int64(row.WaitTimeMicro))
+		// SQLExecStart follows the displayed SQL, including the fallback to previous SQL.
+		now, nowErr := time.Parse(time.RFC3339Nano, row.Now)
+		start, startErr := time.Parse(time.RFC3339Nano, row.SQLExecStart)
+		if nowErr == nil && startErr == nil && !now.Before(start) {
+			kvs = kvs.Set("duration", now.Sub(start).Microseconds())
+		}
+		if row.SessionID > 0 && row.SessionSerial > 0 && startErr == nil {
+			identity := fmt.Sprintf("%d:%d:%s:%s", row.SessionID, row.SessionSerial, row.SQLID, start.UTC().Format(time.RFC3339Nano))
+			kvs = kvs.Set("exec_id", generateQuerySignature(row.PdbName, identity))
+		}
 
 		// Blocking session
+		blockedCount := int64(len(blockedSessions[row.SessionID]))
+		kvs = kvs.Set("is_blocking", blockedCount > 0)
+		kvs = kvs.Set("is_waiting", row.BlockingSession > 0 || row.FinalBlockingSession > 0)
+		kvs = kvs.Set("blockers_count", blockedCount)
 		kvs = kvs.Set("blocking_session_id", int64(row.BlockingSession))
 		kvs = kvs.Set("final_blocking_session_id", int64(row.FinalBlockingSession))
 		kvs = kvs.Set("blocking_instance", int64(row.BlockingInstance))

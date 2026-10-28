@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cilium/ebpf"
@@ -62,7 +63,11 @@ type PerfReaderSpec struct {
 	LostHandler      PerfLostHandler
 	ErrorHandler     PerfErrorHandler
 	CPUChangeHandler func()
-	PerfErrChan      chan error
+	// DrainHandler returns true after consuming backup records so the next
+	// idle wait is shortened; producers may have appended during that snapshot.
+	DrainHandler func(*PerfStream, *Runtime, bool) (bool, error)
+	PollInterval time.Duration
+	PerfErrChan  chan error
 }
 
 type PerfStreamSpec = PerfReaderSpec
@@ -95,9 +100,10 @@ type PerfStream struct {
 	Map
 	PerfStreamOptions
 
-	spec   PerfReaderSpec
-	reader *perf.Reader
-	wg     sync.WaitGroup
+	spec    PerfReaderSpec
+	reader  *perf.Reader
+	wg      sync.WaitGroup
+	closing atomic.Bool
 }
 
 type PerfStreamOptions struct {
@@ -108,6 +114,8 @@ type PerfStreamOptions struct {
 	LostHandler        PerfLostHandler
 	ErrorHandler       PerfErrorHandler
 	CPUChangeHandler   func()
+	DrainHandler       func(*PerfStream, *Runtime, bool) (bool, error)
+	PollInterval       time.Duration
 }
 
 const (
@@ -329,6 +337,8 @@ func (r *Runtime) LoadCollection(reader io.ReaderAt, opts LoadOptions) error {
 			LostHandler:      stream.PerfStreamOptions.LostHandler,
 			ErrorHandler:     stream.PerfStreamOptions.ErrorHandler,
 			CPUChangeHandler: stream.PerfStreamOptions.CPUChangeHandler,
+			DrainHandler:     stream.PerfStreamOptions.DrainHandler,
+			PollInterval:     stream.PerfStreamOptions.PollInterval,
 		})
 	}
 
@@ -650,6 +660,10 @@ func (p *ProbeSpec) Program() *ebpf.Program {
 }
 
 func attachProbe(probe *attachedProbe) error {
+	return attachProbeWithExecutable(probe, nil)
+}
+
+func attachProbeWithExecutable(probe *attachedProbe, executable *UprobeExecutable) error {
 	probe.mu.Lock()
 	defer probe.mu.Unlock()
 	probe.detached = false
@@ -658,6 +672,9 @@ func attachProbe(probe *attachedProbe) error {
 	}
 
 	section := probe.sectionName
+	if executable != nil && !strings.HasPrefix(section, "uprobe/") && !strings.HasPrefix(section, "uretprobe/") {
+		return fmt.Errorf("prepared executable requires a uprobe section: %q", section)
+	}
 	switch {
 	case strings.HasPrefix(section, "kprobe/"):
 		symbol := strings.TrimPrefix(section, "kprobe/")
@@ -713,11 +730,19 @@ func attachProbe(probe *attachedProbe) error {
 		} else {
 			symbol = strings.TrimPrefix(section, "uretprobe/")
 		}
-		ex, offset, closeFile, err := openUprobeExecutable(probe.BinaryPath, symbol, probe.UprobeOffset)
+		if executable == nil {
+			var err error
+			executable, err = OpenUprobeExecutable(probe.BinaryPath)
+			if err != nil {
+				return err
+			}
+			defer executable.Close() //nolint:errcheck
+		}
+		offset, err := executable.resolveOffset(symbol, probe.UprobeOffset)
 		if err != nil {
 			return err
 		}
-		defer closeFile()
+		ex := executable.executable
 		// Keep a stable non-empty symbol name even for offset-based uprobes.
 		// On older kernels, cilium/ebpf falls back from perf_uprobe PMU to
 		// tracefs and uses the symbol to derive the trace event name.
@@ -801,12 +826,29 @@ func (s *PerfStream) start(runtime *Runtime) error {
 	if err != nil {
 		return err
 	}
+	// Restart joins the old consumer before installing this reader generation.
+	s.closing.Store(false)
 	s.reader = reader
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		var records [16]perf.Record
+		lastDrain := time.Now()
+		drainAgain := false
 		for {
+			drainInterval := s.spec.PollInterval
+			if drainAgain && !s.closing.Load() && drainInterval > time.Millisecond {
+				drainInterval = time.Millisecond
+			}
+			if drainInterval > 0 {
+				// Keep a future deadline during close: a past deadline may
+				// bypass epoll even while another CPU has unread records.
+				deadline := lastDrain.Add(drainInterval)
+				if !deadline.After(time.Now()) {
+					deadline = time.Now().Add(drainInterval)
+				}
+				s.reader.SetDeadline(deadline)
+			}
 			n, err := s.reader.ReadBatch(records[:])
 			// A partial batch is still owned and must be delivered before an
 			// error or close notification, preserving final-event draining.
@@ -821,6 +863,24 @@ func (s *PerfStream) start(runtime *Runtime) error {
 				}
 				record.LostSamples = 0
 				record.RawSample = record.RawSample[:0]
+			}
+			// Backup producers can stop writing perf while waiting for ACK.
+			// Check recovery after each delivered batch, before waiting in epoll:
+			// a full idle poll can exhaust the backup during a short burst.
+			final := s.closing.Load() && n == 0 && !drainAgain
+			if s.spec.DrainHandler != nil && (n > 0 || time.Since(lastDrain) >= drainInterval || final || errors.Is(err, perf.ErrClosed)) {
+				lastDrain = time.Now()
+				var drainErr error
+				drainAgain, drainErr = s.spec.DrainHandler(s, runtime, final)
+				if drainErr != nil && s.spec.ErrorHandler != nil {
+					s.spec.ErrorHandler(drainErr, s, runtime)
+				}
+			}
+			if final {
+				return
+			}
+			if errors.Is(err, os.ErrDeadlineExceeded) && s.spec.PollInterval > 0 {
+				continue
 			}
 			if err != nil {
 				if errors.Is(err, perf.ErrClosed) {
@@ -845,6 +905,15 @@ func (s *PerfStream) start(runtime *Runtime) error {
 func (s *PerfStream) close() error {
 	if s.reader == nil {
 		return nil
+	}
+	if s.spec.DrainHandler != nil && s.spec.PollInterval > 0 {
+		// Producers are detached before streams close. The bounded reader
+		// deadline wakes this consumer to drain perf and recovery before unmap.
+		s.closing.Store(true)
+		s.wg.Wait()
+		err := s.reader.Close()
+		s.reader = nil
+		return err
 	}
 	err := s.reader.Close()
 	s.wg.Wait()

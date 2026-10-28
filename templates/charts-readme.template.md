@@ -53,6 +53,24 @@ Secret, prepare an external Secret with a new name before switching the referenc
 See the [Helm deployment guide](https://docs.{{.BrandDomain}}/datakit/datakit-helm/#external-dataway-secret)
 for details.
 
+### Select Deployment Nodes
+
+Set `nodeSelector` or `affinity` in Helm values to restrict the nodes running
+DataKit. Both accept native Kubernetes structures and default to `{}`, preserving
+the default DaemonSet coverage of all eligible nodes. They also apply to Deployment
+workloads. For nodes already labeled `example.com/project=project-a`:
+
+```yaml
+nodeSelector:
+  example.com/project: "project-a"
+```
+
+Node selection does not restrict cluster-wide collection or access permissions.
+Nodes without DataKit lack local log and metric collection. Keep these settings
+in the values file used for each upgrade. See the
+[scheduling guide](https://docs.{{.BrandDomain}}/datakit/datakit-helm/#helm-scheduling)
+for a required node affinity example and deployment notes.
+
 ### Manage Collector Configuration with Git
 
 Using a Git password:
@@ -133,6 +151,8 @@ helm uninstall datakit -n datakit
 | `nameOverride`                   | Overrides the `clusterName` when used in the naming of resources                                                                                                                   | ""                                                                        |                      |
 | `fullnameOverride`               | Overrides the `clusterName` and `nodeGroup` when used in the naming of resources. This should only be used when using a single `nodeGroup`, otherwise you will have name conflicts | ""                                                                        |                      |
 | `podAnnotations`                 | Configurable [annotations][] applied to DataKit pods                                                                                                                        | `datakit/logs: '[{"disable": true}]'` | |
+| `nodeSelector`                   | Node labels required for DataKit scheduling; values must be strings | `{}` | |
+| `affinity`                       | Native Kubernetes affinity rules for DataKit; use required node affinity to restrict nodes | `{}` | |
 | `tolerations`                    | Configurable [tolerations][]                                                                                                                                                       | `- operator: Exists`                                                      |                      |
 | `service.type`                   | DataKit [Service Types][]                                                                                                                                                          | `ClusterIP`                                                               |                      |
 | `service.port`                   | DataKit service port                                                                                                                                                               | `9529`                                                                    |                      |

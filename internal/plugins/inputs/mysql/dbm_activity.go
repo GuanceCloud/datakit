@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -192,6 +193,7 @@ func (m *dbmActivityMeasurement) Point() *point.Point {
 		opts...)
 }
 
+//nolint:funlen
 func (m *dbmActivityMeasurement) Info() *inputs.MeasurementInfo {
 	return &inputs.MeasurementInfo{
 		Desc:   "Collect the waiting event of the current thread",
@@ -391,6 +393,30 @@ func (m *dbmActivityMeasurement) Info() *inputs.MeasurementInfo {
 				Unit:     inputs.NCount,
 				Desc:     "Total number of connections in this activity group.",
 			},
+			"is_blocking": &inputs.FieldInfo{
+				DataType: inputs.Bool,
+				Type:     inputs.Bool,
+				Unit:     inputs.NoUnit,
+				Desc:     "Whether this session directly blocks other sampled sessions.",
+			},
+			"is_waiting": &inputs.FieldInfo{
+				DataType: inputs.Bool,
+				Type:     inputs.Bool,
+				Unit:     inputs.NoUnit,
+				Desc:     "Whether this session has an observed blocking thread.",
+			},
+			"blockers_count": &inputs.FieldInfo{
+				DataType: inputs.Int,
+				Type:     inputs.Gauge,
+				Unit:     inputs.NCount,
+				Desc:     "Number of distinct sampled sessions directly blocked by this session.",
+			},
+			"exec_id": &inputs.FieldInfo{
+				DataType: inputs.String,
+				Type:     inputs.String,
+				Unit:     inputs.NoUnit,
+				Desc:     "Execution identifier derived from thread ID and statement timer start.",
+			},
 		},
 		Tags: map[string]interface{}{
 			"host":              &inputs.TagInfo{Desc: "The server host address"},
@@ -418,9 +444,36 @@ func (ipt *Input) metricCollectMysqlDbmActivity(connections []connectionRow) ([]
 	// get activity rows
 	activityRows := getActivityRows(ipt)
 	activityRows = getNormalLizeActivityRows(activityRows)
+	blockedSessions := make(map[uint64]map[uint64]struct{})
+	waitingSessions := make(map[uint64]bool)
+	for _, row := range activityRows {
+		threadID, err := strconv.ParseUint(row.ThreadID.String, 10, 64)
+		if !row.ThreadID.Valid || err != nil || threadID == 0 {
+			continue
+		}
+		blockerID, err := strconv.ParseUint(row.BlockingThreadID.String, 10, 64)
+		if !row.BlockingThreadID.Valid || err != nil || blockerID == 0 || blockerID == threadID {
+			continue
+		}
+		waitingSessions[threadID] = true
+		if blockedSessions[blockerID] == nil {
+			blockedSessions[blockerID] = make(map[uint64]struct{})
+		}
+		blockedSessions[blockerID][threadID] = struct{}{}
+	}
 
 	for _, activity := range activityRows {
 		kvs := ipt.getKVs()
+		threadID, threadErr := strconv.ParseUint(activity.ThreadID.String, 10, 64)
+		blockedCount := int64(len(blockedSessions[threadID]))
+		kvs = kvs.Set("is_blocking", blockedCount > 0)
+		kvs = kvs.Set("is_waiting", waitingSessions[threadID])
+		kvs = kvs.Set("blockers_count", blockedCount)
+		// event_id belongs to the wait event and can change within one statement.
+		if activity.ThreadID.Valid && threadErr == nil && threadID > 0 && activity.EventTimerStart.Valid && activity.EventTimerStart.Int64 > 0 {
+			identity := fmt.Sprintf("%d:%d", threadID, activity.EventTimerStart.Int64)
+			kvs = kvs.Set("exec_id", generateQuerySignature("", identity))
+		}
 
 		message := ""
 		if len(activity.DigestText.String) > 0 {
@@ -668,10 +721,7 @@ func getNormalLizeActivityRows(rows activityRowSlice) activityRowSlice {
 			}
 		}
 
-		obfuscatedRow, ok := obfuscateRow(row, normalizer)
-		if !ok {
-			continue
-		}
+		obfuscatedRow := obfuscateRow(row, normalizer)
 		assignActivityRowWaitGroup(&obfuscatedRow)
 
 		size += getEstimatedRowSizeBytes(obfuscatedRow)
@@ -706,37 +756,41 @@ func eliminateDuplicateActivityRows(rows activityRowSlice, secondPass map[string
 	return filtered
 }
 
-func obfuscateRow(row activityRow, normalizer *util.SQLStatementNormalizer) (activityRow, bool) {
+func obfuscateRow(row activityRow, normalizer *util.SQLStatementNormalizer) activityRow {
 	var normalizedSQL, normalizedDigest util.NormalizedStatement
-	var err error
+	var sqlErr, digestErr error
 
 	if row.SQLText.Valid && len(row.SQLText.String) > 0 {
-		normalizedSQL, err = normalizer.Normalize(row.SQLText.String)
-		if err != nil {
-			l.Warnf("obfuscate sql text failed: %s", err.Error())
-			return row, false
-		}
-		row.SQLText.String = normalizedSQL.Text
+		normalizedSQL, sqlErr = normalizer.Normalize(row.SQLText.String)
 	}
 
 	if row.DigestText.Valid && len(row.DigestText.String) > 0 {
-		normalizedDigest, err = normalizer.Normalize(row.DigestText.String)
-		if err != nil {
-			l.Warnf("obfuscate digest text failed: %s", err.Error())
-			return row, false
-		}
+		normalizedDigest, digestErr = normalizer.Normalize(row.DigestText.String)
+	}
+	if sqlErr != nil {
+		l.Debugf("obfuscate sql text failed: %v", sqlErr)
+		row.SQLText = sql.NullString{String: "ERROR: failed to obfuscate", Valid: true}
+	} else {
+		row.SQLText.String = normalizedSQL.Text
+	}
+	if digestErr != nil {
+		l.Debugf("obfuscate digest text failed: %v", digestErr)
+		row.DigestText = sql.NullString{}
+	} else {
 		row.DigestText.String = normalizedDigest.Text
 	}
 
-	if row.DigestText.Valid && len(row.DigestText.String) > 0 {
+	row.QuerySignature = ""
+	row.NormalizedQueryHash = ""
+	if digestErr == nil && normalizedDigest.Text != "" {
 		row.QuerySignature = generateQuerySignature(row.CurrentSchema.String, row.DigestText.String)
 		row.NormalizedQueryHash = normalizedDigest.Hash
-	} else if row.SQLText.Valid && len(row.SQLText.String) > 0 {
+	} else if sqlErr == nil && normalizedSQL.Text != "" {
 		row.QuerySignature = generateQuerySignature(row.CurrentSchema.String, row.SQLText.String)
 		row.NormalizedQueryHash = normalizedSQL.Hash
 	}
 
-	return row, true
+	return row
 }
 
 func getEstimatedRowSizeBytes(row activityRow) int {

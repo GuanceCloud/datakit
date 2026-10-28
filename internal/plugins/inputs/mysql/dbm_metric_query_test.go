@@ -326,24 +326,22 @@ func TestObfuscateRowNormalizedQueryHash(t *testing.T) {
 	assert.Contains(t, (&dbmActivityMeasurement{}).Info().Tags, "normalized_query_hash")
 
 	t.Run("digest text", func(t *testing.T) {
-		row, ok := obfuscateRow(activityRow{
+		row := obfuscateRow(activityRow{
 			CurrentSchema: sql.NullString{String: "app", Valid: true},
 			SQLText:       sql.NullString{String: "SELECT * FROM users WHERE id = 42", Valid: true},
 			DigestText:    sql.NullString{String: "SELECT * FROM users WHERE id = ?", Valid: true},
 		}, util.NewSQLStatementNormalizer(util.SQLDatabaseMySQL))
 
-		assert.True(t, ok)
 		assert.NotEmpty(t, row.NormalizedQueryHash)
 		assert.Equal(t, row.NormalizedQueryHash, util.ComputeNormalizedSQLHash(row.DigestText.String))
 	})
 
 	t.Run("sql text fallback", func(t *testing.T) {
-		row, ok := obfuscateRow(activityRow{
+		row := obfuscateRow(activityRow{
 			CurrentSchema: sql.NullString{String: "app", Valid: true},
 			SQLText:       sql.NullString{String: "SELECT * FROM users WHERE id = 42", Valid: true},
 		}, util.NewSQLStatementNormalizer(util.SQLDatabaseMySQL))
 
-		assert.True(t, ok)
 		assert.NotEmpty(t, row.NormalizedQueryHash)
 		assert.Equal(t, row.NormalizedQueryHash, util.ComputeNormalizedSQLHash(row.SQLText.String))
 	})

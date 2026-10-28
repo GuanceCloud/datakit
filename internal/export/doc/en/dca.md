@@ -132,6 +132,7 @@ docker run -d --name dca -p 8000:80 -e DCA_LOG_PATH=stdout -e DCA_LOG_LEVEL=info
 | SaaS        | Overseas Region1(Oregon) | `https://us1-console-api.<<<custom_key.brand_main_domain>>>` | `https://us1-console.<<<custom_key.brand_main_domain>>>` |
 | SaaS        | European 1(Frankfurt)    | `https://eu1-console-api.<<<custom_key.brand_main_domain>>>` | `https://eu1-console.<<<custom_key.brand_main_domain>>>` |
 | SaaS        | Asia 1(Singapore)        | `https://ap1-console-api.<<<custom_key.brand_main_domain>>>` | `https://ap1-console.<<<custom_key.brand_main_domain>>>` |
+| SaaS        | Asia 2(Singapore)        | `https://ap2-console-api.<<<custom_key.brand_main_domain>>>` | `https://ap2-console.<<<custom_key.brand_main_domain>>>` |
 | Private     | Private                  | Deployment address                                           | Deployment address                                       |
 <<<% else %>>>
  | Deploy Type | Node Name                  | `DCA_CONSOLE_API_URL`                                        | `DCA_CONSOLE_WEB_URL`                                    |
@@ -200,6 +201,8 @@ After the DCA is enabled and installed, you can access it by entering the addres
 
 After logging in to DCA, you can select the workspace in the upper left corner to manage its corresponding DataKit and collector, which supports quick filtering of host names to be viewed and managed by searching keywords.
 
+The host list supports ascending or descending sorting by host name, last update time, or registration order. The default is ascending registration ID. Sorting applies to all matching search and filter results before pagination, with registration ID breaking ties. Changing sorting returns to page one and clears bulk selection. Manual and automatic refresh retain the current page and sorting.
+
 Hosts remotely managed through DCA are divided into three states:
 
 - running: indicating that the data report is normal, you can view the operation of DataKit and configure the collector through DCA;
@@ -222,7 +225,19 @@ After connecting to the DataKit remotely, click "Collector Configuration" to vie
 - Sample list: You can view all the sample files under it.
 - Help: You can view the corresponding collector help document
 
-Note: DCA does not support configuration of collector at present, so it is necessary to login to the host remotely for configuration operation.
+#### SNMP Profile Management {#snmp-profiles}
+
+Open **Collector Configuration → SNMP Profiles** to view built-in profiles and create, import, edit, validate or delete native SNMP `.yaml` profiles. Changes require **DCA configuration management** permission. Container deployments are read only.
+
+- Built-in files in `conf.d/snmp/profiles/` are read only. Use **Copy to custom** to create an editable copy.
+- Custom files are saved to `conf.d/snmp/extra_profiles/` and take precedence over built-in files with the same name. Deleting an override restores the built-in definition after reload.
+- File names must start with an ASCII letter, digit or underscore, contain only ASCII letters, digits, underscores, hyphens and dots, end in `.yaml`, and be no longer than 128 characters. Content is limited to 1 MiB. Prefix inheritance templates with `_`.
+- Saving validates YAML, inheritance and metric definitions. Refresh before editing a file changed by another user. Referenced templates cannot be deleted unless a built-in replacement exists.
+- Saving only writes the file; it does not apply changes automatically. After saving, select **Reload DataKit** to apply changes. This reloads all collectors on the host and briefly pauses collection. Check runtime status and logs to confirm SNMP collection.
+
+To manage SNMP profiles, use DCA `0.3.0` or later and update DataKit and `dk_upgrader` on the managed host together. If the page reports that the current version does not support file management or reloading, update the relevant components and retry.
+
+This feature supports native SNMP profiles; Zabbix and Prometheus profile formats are outside its scope. See [SNMP](inputs/snmp.md#profile-add) for profile authoring instructions.
 
 ### View Log Pipeline {#view-pipeline}
 
@@ -238,7 +253,25 @@ Note: The blacklist files created through <<<custom_key.brand_name>>> are stored
 
 After connecting to DataKit remotely, click "Log" to view the logs of DataKit and also the logs can be exported.
 
+Select **DataKit runtime logs** or **HTTP access logs**. The initial snapshot reads the latest 1,000 lines. Load earlier logs in pages of up to 1,000 lines. Changes to the log file may require reloading; viewing historical logs requires matching DCA and DataKit updates.
+
+Search covers loaded content only. Display and paused buffers each default to 10,000 lines, selectable as 5,000 / 10,000 / 50,000, with a separate 20 MiB UTF-8 text cap per buffer and discarded-line counts. Paging back retains earlier content and may evict newer cached rows.
+
+Wrapping is enabled by default; turn it off to scroll horizontally through long lines. Matching entries retain their stack traces; click a line number to inspect surrounding cached lines.
+
+Scrolling up stops following and buffers new logs. **Back to latest** resumes display. Pausing display keeps receiving data. Transient failures retry a bounded number of times while retaining existing content. Reconnection reads the file tail again, so duplicates or gaps may occur. Sign in again after session expiration to continue.
+
+Controls include wrapping, font size, focus view, copying a line/context, and exporting filtered results. Management accounts can also download the log file. Clearing the display removes browser buffers only; it does not delete the host log file. File viewing is unavailable for stdout logging.
+
 ## Changelog {#change-log}
+
+### 0.3.0 (2026/10/28) {#cl-0.3.0}
+
+- Redesigned host management with collector and tag filters, global sorting, pagination, version display and bulk operations; fixed multi-value regular expression matching and invalid expression feedback.
+- Single-host and bulk upgrades and restarts verify host status and the resulting version or start time after submission, distinguishing submitted, verified and timed-out unconfirmed operations.
+- Added SNMP Profile management for creating, importing, editing, validating, copying and deleting custom files, with read-only built-in files, capability detection and reload guidance.
+- Unified configuration, Pipeline and Profile editing with keyboard shortcuts, find and replace, sample testing and unsaved-change protection; fixed Pipeline test error messages.
+- Improved log history pagination, wrapping, filtering and export, and added URL path token redaction. Fixed workspace and account refresh after session recovery and language switching for controls and relative times.
 
 ### 0.1.9 (2026/08/19) {#cl-0.1.9}
 

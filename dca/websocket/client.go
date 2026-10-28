@@ -29,6 +29,7 @@ import (
 )
 
 type DataKitRuntimeInfo struct {
+	EnabledInputs  []string          `json:"enabled_collectors"`
 	GlobalHostTags map[string]string `json:"global_host_tags,omitempty"`
 	DataDir        string            `json:"data_dir,omitempty"`
 	ConfdDir       string            `json:"confd_dir,omitempty"`
@@ -99,6 +100,11 @@ const (
 
 	GetDatakitStatsAction          = "get_datakit_stats_action"
 	GetDatakitConfigAction         = "get_datakit_config_action"
+	ListSNMPProfilesAction         = "list_snmp_profiles_action"
+	GetSNMPProfileAction           = "get_snmp_profile_action"
+	SaveSNMPProfileAction          = "save_snmp_profile_action"
+	ValidateSNMPProfileAction      = "validate_snmp_profile_action"
+	DeleteSNMPProfileAction        = "delete_snmp_profile_action"
 	ReloadDatakitAction            = "reload_datakit_action"
 	UpgradeDatakitAction           = "upgrade_datakit_action"
 	StopDatakitAction              = "stop_datakit_action"
@@ -115,6 +121,7 @@ const (
 	TestDatakitPipelineAction      = "test_datakit_pipeline_action"
 	GetDatakitPipelineDetailAction = "get_datakit_pipeline_detail_action"
 	GetDatakitFilterAction         = "get_datakit_filter_action"
+	GetDatakitLogPageAction        = "get_datakit_log_page_action"
 	GetDatakitLogTailAction        = "get_datakit_log_tail_action"
 	GetDatakitLogDownloadAction    = "get_datakit_log_download_action"
 

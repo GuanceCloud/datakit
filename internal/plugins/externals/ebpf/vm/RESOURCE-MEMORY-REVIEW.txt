@@ -36,7 +36,7 @@ scanRows []flowObservation：37,746,096 B，约 36.0 MiB。
 3. 连接账本与临时状态减少重复。考虑 map[key]index + 分页连续存储、代际安全的空槽回收。scanRows 只留提交需要的差量，并在长期低占用后释放突发时的大容量；保留完整扫描成功才推进水位和删除最终记录的交接规则。
 4. HTTP 聚合 key 232 B，含九个 string 字段；部分分类标签可从地址/方向派生，端口可以在验证后按 uint16 保存。保留未知方法/版本及原有分组语义，避免用 PID 替换 process_name 导致分组变化。当前 Go map ABI 对超过 128 B 的 key/value 使用间接存储；需比较整个窗口的对象数/GC/CPU，而非只比较 Sizeof。
 5. 各 decoder BufferedBytes 当前仍逐项遍历请求、statement、portal 等容器。应在 insert/replace/remove 时增量记账；需要准确处理共享引用和 slice capacity，避免漏记或重复计费。FlowPipe 基础收费 512 B 与 amd64 当前结构 520 B 不完全对应，统一预算时应明确原始结构、分配器与容器开销的边界。
-6. 未启用 TLS 时按功能配置 map 容量或裁剪对象。默认 HASH map 预分配容量，即使为空也有成本。保留权威连接计数，不用 LRU 自动淘汰；NO_PREALLOC 会将分配压力挪到插入路径，需要压测 map 更新失败和旧核兼容性。
+6. 未启用 TLS 时按功能配置 map 容量或裁剪对象。默认 HASH map 预分配容量，即使为空也有成本。保留权威连接计数，不用 LRU 自动淘汰；tracing 使用的 HASH map 必须预分配，不能用 NO_PREALLOC 将分配压力挪到探针路径。
 
 perf 与普通 BPF map 数据路径
 perf-event-array 中存的是每 CPU perf event FD，事件内容通过 mmap ring 读取；不能把它当普通 hash map 做 Lookup/BatchLookup。当前通用路径是内核 scratch -> perf ring -> ReadInto 的复用 RawSample -> 拥有 payload 的异步 NetwrkData。RawSample 这次复查没有发现逐事件必然重新分配；第二次 payload 复制仍存在。跨 ring 边界、CPU hotplug、i386 head wrap 和关闭时排空的语义不能因省一次复制而丢失。
@@ -54,3 +54,24 @@ Go GC 官方说明：https://go.dev/doc/gc-guide
 perf ReadInto：https://pkg.go.dev/github.com/cilium/ebpf/perf#Reader.ReadInto
 BPF hash map 预分配、LRU 与遍历：https://docs.kernel.org/bpf/map_hash.html
 BPF ringbuf 设计：https://docs.kernel.org/bpf/ringbuf.html
+
+2026-10-21 flow_faults allocation safety
+- Linux 5.10.200 testing hosts reported "trace type BPF program uses run-time allocation".
+  bpfmap_flow_faults was the only explicit NO_PREALLOC map in netflow; it now uses
+  the same preallocated HASH_MAP declaration as the authoritative flow store.
+- Keep the 16-byte socket/generation key and 144-byte diagnostic payload. Normal
+  TCP connections also need queue snapshots; an entry is not an abnormal event.
+  Capacity overrides and generation-owned cleanup remain unchanged.
+- Local WSL 6.18 fdinfo memlock accounting at 65,536 entries: preallocated
+  14,684,864 bytes empty/full; NO_PREALLOC 1,049,920 empty / 15,205,696 full.
+  These are map memory accounting values, not collector RSS or a customer estimate.
+  Full-capacity insertion returned E2BIG; delete/reinsert with a new generation
+  succeeded and the old generation was absent. No tracing was attached for this check.
+- Regression rejects old embedded modern/legacy objects. Rebuilt modern/legacy BPF
+  objects and collector binaries for amd64/386/arm64. Unit/race/lint checks passed.
+  Isolated amd64 6.1 and i386 4.15 real-probe TCP_INFO retransmit comparisons passed
+  with BTF-less, BTF-enabled, RTO/TLP and diagnostic-offset-disabled modes.
+- Customer 5.10.200 runtime revalidation is pending; no cluster deployment or
+  collector configuration was changed. This fixes a confirmed allocation hazard,
+  not proof of the cause of the earlier node OOM/NotReady incidents.
+- Evidence: /home/vico/labs/dk-ebpf-map-prealloc-20261021.

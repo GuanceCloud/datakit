@@ -133,19 +133,33 @@ int tracepoint__inet_sock_set_state(struct dk_trace_sock_state *ctx)
 {
     return observe_tcp_state((struct sock *)(__u64)ctx->skaddr, ctx->oldstate, ctx->newstate);
 }
-SEC("kprobe/tcp_retransmit_skb")
-int kprobe__tcp_retransmit_skb(struct pt_regs *ctx)
+/* Read the kernel counter, never the requested segment budget. This includes
+ * TLP and cannot count calls which return before kernel retransmit accounting. */
+static __always_inline void observe_tcp_retransmit(struct sock *sk)
 {
-    struct sock *sk = (struct sock *)PT_REGS_PARM1(ctx);
-    int segs = pre_kernel_4_7_0() ? 1 : (int)PT_REGS_PARM3(ctx);
     struct flow_key key = {};
     struct flow_snapshot *flow = existing_tcp(sk, &key);
-    if (flow && segs > 0)
+    if (flow)
     {
         flow_begin(flow);
-        __sync_fetch_and_add(&flow->tcp.retransmits, segs);
+        sample_tcp(sk, flow);
+        sample_faults(sk, flow, 1);
         flow_end(flow);
     }
+}
+SEC("tracepoint/tcp/tcp_retransmit_skb")
+int tracepoint__tcp_retransmit_skb(struct dk_trace_tcp_retransmit *ctx)
+{
+    observe_tcp_retransmit((struct sock *)(__u64)ctx->skaddr);
+    /* Do not suppress independent native perf listeners on this tracepoint. */
+    return 1;
+}
+/* Kernels without the success tracepoint catch up at the next attempt, I/O or
+ * final sample. This inner entry also covers the direct TLP call path. */
+SEC("kprobe/__tcp_retransmit_skb")
+int kprobe____tcp_retransmit_skb(struct pt_regs *ctx)
+{
+    observe_tcp_retransmit((struct sock *)PT_REGS_PARM1(ctx));
     return 0;
 }
 /* These optional hooks keep diagnostic evidence on the same socket generation.
@@ -158,6 +172,7 @@ int kprobe__tcp_retransmit_timer(struct pt_regs *ctx)
     if (flow)
     {
         flow_begin(flow);
+        sample_tcp((struct sock *)PT_REGS_PARM1(ctx), flow);
         sample_faults((struct sock *)PT_REGS_PARM1(ctx), flow, 1);
         __sync_fetch_and_add(&flow->diagnostics.rto_fires, 1);
         flow->diagnostics.last_rto = bpf_ktime_get_ns();
@@ -174,6 +189,7 @@ int kprobe__tcp_send_probe0(struct pt_regs *ctx)
     if (flow)
     {
         flow_begin(flow);
+        sample_tcp((struct sock *)PT_REGS_PARM1(ctx), flow);
         sample_faults((struct sock *)PT_REGS_PARM1(ctx), flow, 1);
         __sync_fetch_and_add(&flow->diagnostics.probe0_calls, 1);
         flow->diagnostics.last_probe0 = bpf_ktime_get_ns();
@@ -222,6 +238,7 @@ int kprobe__tcp_done(struct pt_regs *ctx)
     if (flow)
     {
         flow_begin(flow);
+        sample_tcp(sk, flow);
         sample_faults(sk, flow, 1);
         flow_end(flow);
     }
@@ -653,8 +670,11 @@ static __always_inline int udp_return(struct pt_regs *ctx, void *map, int receiv
             error.conn.pid = id ? id->conn.pid : tid >> 32;
             /* An asynchronous UDP error may belong to an earlier datagram.
              * Do not claim that the current I/O peer caused it. */
-            if (bpf_map_update_elem(&bpfmap_udp_errors, &error.start, &error, BPF_NOEXIST) < 0)
-                record_failure(FAIL_DIAGNOSTIC);
+            struct socket_error_key event_key = {.at = error.end, .task = tid};
+            long error_code =
+                bpf_map_update_elem(&bpfmap_udp_errors, &event_key, &error, BPF_NOEXIST);
+            if (error_code < 0)
+                diagnostic_failure(DIAG_UDP_ERRORS, error_code);
         }
     }
     if (!call.tuple_valid)

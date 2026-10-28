@@ -27,7 +27,7 @@ func observeAPIFlowFailures(ctx context.Context, runtime *bpfutil.Runtime, trace
 		log.Warn(err)
 		return
 	}
-	reasons := []string{"args_full", "connections_full", "user_read", "output_failed", "tls_unbound", "tls_bytes", "vector_truncated", "stream_order", "connection_unobserved"}
+	reasons := []string{"args_full", "connections_full", "user_read", "output_failed", "tls_unbound", "tls_bytes", "vector_truncated", "stream_order", "connection_unobserved", "buffered", "no_entry", "detached", "recovery_admission"}
 	previous := make([]uint64, len(reasons))
 	ticks := 0
 	ticker := time.NewTicker(time.Second)
@@ -52,20 +52,25 @@ func observeAPIFlowFailures(ctx context.Context, runtime *bpfutil.Runtime, trace
 					continue
 				}
 				if value > previous[i] {
-					exporter.AddBPFEventDrop("l7flow", "kernel", reason, value-previous[i])
+					if i >= 9 && i <= 11 {
+						exporter.AddL7EventRecovery(reason, value-previous[i])
+					} else {
+						exporter.AddBPFEventDrop("l7flow", "kernel", reason, value-previous[i])
+					}
 					previous[i] = value
 				}
 			}
 			if ticks++; ticks >= 30 {
 				ticks = 0
-				cleanupAPIThreads(runtime)
-				cleanupAPIBindings(runtime)
+				alive := make(map[uint64]bool)
+				cleanupAPIThreads(runtime, alive)
+				cleanupAPIBindings(runtime, alive)
 			}
 		}
 	}
 }
 
-func cleanupAPIThreads(runtime *bpfutil.Runtime) {
+func cleanupAPIThreads(runtime *bpfutil.Runtime, alive map[uint64]bool) {
 	for _, name := range []string{"mp_connect_sk", "mp_socket_io_order", "mp_syscall_rw_arg", "mp_syscall_rw_v_arg", "bpfmap_syscall_sendfile_arg", "bpfmap_ssl_read_args", "bpfmap_ssl_set_fd_args", "bpfmap_bio_new_socket_args"} {
 		mp, err := runtime.LookupMap(name)
 		if err != nil {
@@ -80,7 +85,7 @@ func cleanupAPIThreads(runtime *bpfutil.Runtime) {
 		var stale []uint64
 		iter := mp.Iterate()
 		for iter.Next(&key, unsafe.Pointer(&value[0])) {
-			if !apiThreadAlive(key) {
+			if !cachedAPIThreadAlive(key, alive) {
 				stale = append(stale, key)
 			}
 		}
@@ -95,6 +100,20 @@ func cleanupAPIThreads(runtime *bpfutil.Runtime) {
 	}
 }
 
+// The caller owns one cleanup sweep; the next sweep revalidates every task.
+func cachedAPIThreadAlive(key uint64, alive map[uint64]bool) bool {
+	if alive[key] {
+		return true
+	}
+	value := apiThreadAlive(key)
+	// A dead TID can be reused before the next map in this sweep. Recheck
+	// negative results rather than deleting a new task's in-flight arguments.
+	if value {
+		alive[key] = true
+	}
+	return value
+}
+
 func apiThreadAlive(key uint64) bool {
 	root := os.Getenv("HOST_PROC")
 	if root == "" {
@@ -104,7 +123,7 @@ func apiThreadAlive(key uint64) bool {
 	return !os.IsNotExist(err)
 }
 
-func cleanupAPIBindings(runtime *bpfutil.Runtime) {
+func cleanupAPIBindings(runtime *bpfutil.Runtime, alive map[uint64]bool) {
 	type sslKey struct {
 		Context uint64
 		Pid     uint32
@@ -121,16 +140,10 @@ func cleanupAPIBindings(runtime *bpfutil.Runtime) {
 		}
 		value := make([]byte, info.ValueSize)
 		var key sslKey
-		alive := map[uint32]bool{}
 		var stale []sslKey
 		iter := mp.Iterate()
 		for iter.Next(&key, unsafe.Pointer(&value[0])) {
-			exists, seen := alive[key.Pid]
-			if !seen {
-				exists = apiThreadAlive(uint64(key.Pid)<<32 | uint64(key.Pid))
-				alive[key.Pid] = exists
-			}
-			if !exists {
+			if !cachedAPIThreadAlive(uint64(key.Pid)<<32|uint64(key.Pid), alive) {
 				stale = append(stale, key)
 			}
 		}

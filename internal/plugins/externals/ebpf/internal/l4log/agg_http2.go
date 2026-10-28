@@ -51,8 +51,10 @@ func (agg *FlowAggHTTP) AppendH2(info *PMeta, stats *HTTP2LogElem, netns string,
 	switch key.direction { //nolint:exhaustive
 	case DIncoming:
 		key.direction = netflow.DirectionIncoming
-	default:
+	case DOutging:
 		key.direction = netflow.DirectionOutgoing
+	default:
+		key.direction = netflow.DirectionUnknown
 	}
 
 	key.direction, key.SPort, key.DPort = netflow.NormalizeDirectionAndPorts(key.direction, key.SPort, key.DPort)
@@ -69,8 +71,8 @@ func (agg *FlowAggHTTP) AppendH2(info *PMeta, stats *HTTP2LogElem, netns string,
 			exporter.IncBPFEventDrop("l4log", "http_agg", "limit")
 			return
 		}
-		agg.data[key] = &aggHTTPValue{}
-		value = agg.data[key]
+		value = &aggHTTPValue{}
+		agg.data[key] = value
 	}
 
 	value.latency += waitTS

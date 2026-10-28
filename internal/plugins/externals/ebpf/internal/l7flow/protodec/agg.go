@@ -55,9 +55,9 @@ const (
 )
 
 type aggKey struct {
-	saddr, daddr, nataddr        [4]uint32
-	sport, dport, natport, netns uint32
-	isV6, tcp                    bool
+	saddr, daddr, nataddr             [4]uint32
+	sport, dport, natport, netns, pid uint32
+	isV6, tcp                         bool
 
 	sType string
 	dType string
@@ -117,6 +117,7 @@ func (agg *HTTPAggP) Obs(conn *comm.ConnectionInfo, data *ProtoData) {
 
 	var key aggKey
 	key.netns = conn.Netns
+	key.pid = conn.Pid
 	key.processName = conn.ProcessName
 
 	// direction
@@ -279,7 +280,7 @@ func kv2point(key *aggKey, value *aggValue, pTime time.Time,
 	addTags map[string]string, k8sNetInfo *cli.K8sInfo,
 ) (*point.Point, error) {
 	base := netflow.BaseKey{SAddr: netflow.U32BEToIP(key.saddr, key.isV6).String(), DAddr: netflow.U32BEToIP(key.daddr, key.isV6).String(),
-		SPort: key.sport, DPort: key.dport, DNATPort: key.natport, NetNS: strconv.FormatUint(uint64(key.netns), 10), Transport: "udp"}
+		SPort: key.sport, DPort: key.dport, DNATPort: key.natport, PID: int(key.pid), NetNS: strconv.FormatUint(uint64(key.netns), 10), Transport: "udp"}
 	if key.tcp {
 		base.Transport = "tcp"
 	}
@@ -298,6 +299,7 @@ func kv2point(key *aggKey, value *aggValue, pTime time.Time,
 		"src_ip_type": key.sType,
 		"dst_ip_type": key.dType,
 
+		"pid":   strconv.FormatUint(uint64(key.pid), 10),
 		"netns": base.NetNS,
 	}
 
@@ -328,6 +330,9 @@ func kv2point(key *aggKey, value *aggValue, pTime time.Time,
 
 	if key.dstDomain != "" {
 		tags["dst_domain"] = key.dstDomain
+		if key.direction == netflow.DirectionIncoming {
+			tags["server_domain"] = key.dstDomain
+		}
 	} else if domain := netflow.LookupPeerDomain(base.DAddr, key.dport, base.Transport, base.NetNS); domain != "" {
 		tags["dst_domain"] = domain
 	}

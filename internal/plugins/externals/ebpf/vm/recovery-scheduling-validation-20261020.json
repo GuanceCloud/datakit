@@ -1,0 +1,273 @@
+{
+  "at": "2026-10-20T03:36:07.865970+00:00",
+  "source_base": "bbfe2b2ffda2ee829a8659fa7ef10e0301e3ead8",
+  "branch": "3222-fix-ebpf-memory",
+  "source_sha256": {
+    "internal/plugins/externals/ebpf/internal/bpfutil/session_linux.go": "3bc7749ddf44d874171101e4e7e8f19e797c237095cb223e6f86c29c61ee8e56",
+    "internal/plugins/externals/ebpf/internal/l7flow/event_recovery.go": "4cecefc0e39b514d3d0195d6cb9628ea284ffc307051a7bc677cd7dc27b28272",
+    "internal/plugins/externals/ebpf/internal/bpfutil/perf_recovery_schedule_linux_test.go": "d0d4fdd0ee0a234b011163cf5e6b62ec6eadef78e73b8420a7147a5b0a8b3db3",
+    "internal/plugins/externals/ebpf/internal/l7flow/event_burst_native_test.go": "0d9318f432f91f61b0012f1da491b014eba819178f0fe19e88e42177cda59f0a"
+  },
+  "root_cause": [
+    "Backup producers are ACK-gated and may stop emitting perf records; waiting in epoll before draining the backup creates capacity pressure despite an available userspace consumer.",
+    "Producers may append after the recovery snapshot; consuming one snapshot and returning to a 100ms idle poll leaves those records waiting again.",
+    "Resetting the read deadline on every batch can postpone the intended periodic recovery check."
+  ],
+  "change": [
+    "Check recovery after delivered perf batches.",
+    "Return whether a recovery snapshot made progress; while catching up, bound the next idle wait to 1ms, then return to the configured 100ms interval after no progress.",
+    "Keep per-CPU source order, ACK-after-delivery, 2-second missing-sequence verification and shutdown draining."
+  ],
+  "unchanged": [
+    "BPF objects and map ABI",
+    "2048 recovery slots",
+    "perf ring sizes",
+    "worker queue sizes",
+    "sampling and exported schemas",
+    "collector configuration"
+  ],
+  "native_control": {
+    "kernel": "Linux 6.1 amd64",
+    "runs": 3,
+    "produced_per_run": 5121,
+    "delivered_per_run": 2064,
+    "rejected_per_run": 3057,
+    "test": "TestNativeRecoveryDrainsBeforeBurstExhaustsBackup",
+    "fixture": "one consumer scheduling pause followed by a paced burst; 4KiB perf ring; production 2048 recovery slots",
+    "log": "/home/vico/labs/dk-ebpf-l7-pressure-20261020/l7-control/serial.log"
+  },
+  "native_candidate": {
+    "kernels": [
+      "Linux 6.1 amd64",
+      "Linux 6.1 i686"
+    ],
+    "runs_per_kernel": 3,
+    "produced_per_run": 5121,
+    "delivered_per_run": 5121,
+    "rejected_per_run": 0,
+    "out_of_order": false,
+    "logs": [
+      "/home/vico/labs/dk-ebpf-l7-pressure-20261020/l7-candidate/serial.log",
+      "/home/vico/labs/dk-ebpf-l7-pressure-20261020/l7-candidate-386/serial.log"
+    ]
+  },
+  "native_regressions": [
+    "TestNativePerfOverflowRecovery",
+    "TestNativeRecoveryMultipleGapsShareOneDeadline",
+    "TestNativeRecoveryPublicationCapacityAndAck",
+    "TestPerfBatchNativeDrainAndSparseTail",
+    "TestPerfStreamRestartNativePreservesMapsAndCallbacks",
+    "TestPerfStreamCloseDrainsAvailableRecordsBeforeRecovery",
+    "TestPerfRecoveryRunsBeforeIdlePollDeadline",
+    "TestPerfRecoveryProgressRetriesThenReturnsToIdle"
+  ],
+  "checks": {
+    "full_ebpf_and_input_tests": "passed",
+    "related_race_count": 3,
+    "lint": "0 issues; existing gomodguard deprecation warning",
+    "builds": [
+      "amd64",
+      "386",
+      "arm64"
+    ]
+  },
+  "native_idle_check_benchmark": {
+    "ns_per_op": [
+      515.6,
+      587.4,
+      356.7
+    ],
+    "bytes_per_op": 92,
+    "allocs_per_op": 6,
+    "limitation": "Cost per empty backup check, not a whole-process CPU comparison. This adds map checks after active perf batches; idle polling remains 100ms."
+  },
+  "remaining": [
+    "Test cluster is still running bbfe2b2f; no deployment made in this investigation.",
+    "L7 async worker cache-lock contention and AF_PACKET drops are separate observed bottlenecks; this change does not claim to remove them."
+  ],
+  "complex_replay": {
+    "command_record": {
+      "args": [
+        "python3",
+        "/home/vico/worktrees/dk-ebpf-l7-recovery/internal/plugins/externals/ebpf/vm/i386-smoke.py",
+        "--arch",
+        "amd64",
+        "--kernel",
+        "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/amd64-61/vmlinuz",
+        "--busybox",
+        "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/386-61/base-root/bin/busybox",
+        "--binary",
+        "/home/vico/labs/dk-ebpf-l7-pressure-20261020/datakit-ebpf-amd64",
+        "--rootfs",
+        "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/amd64-61/base-root",
+        "--setup",
+        "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/amd64-61/base-root/setup",
+        "--nat",
+        "--nat-followup",
+        "--nat-identity",
+        "--soak-nat",
+        "--soak-seconds",
+        "120",
+        "--soak-concurrency",
+        "32",
+        "--duration",
+        "300",
+        "--connections",
+        "100",
+        "--l7",
+        "--l7-delay",
+        "50",
+        "--require-diagnostic-offsets",
+        "--full-network-metrics",
+        "--cpus",
+        "4",
+        "--memory",
+        "1536",
+        "--resource-sampling",
+        "30",
+        "--output",
+        "/home/vico/labs/dk-ebpf-l7-pressure-20261020/strict-120s-amd64",
+        "--cpu-hotplug",
+        "--network-diagnostics",
+        "--soak-http"
+      ],
+      "binary_sha256": "a8bd701c674f6588ca72e2c3bb8c06c72a7b70fb4e2836b6ff036510eaf53ac0",
+      "started_at": "2026-10-20T03:34:27.583722+00:00",
+      "finished_at": "2026-10-20T03:40:37.904489+00:00",
+      "exit": 0
+    },
+    "result_sha256": "5003738c04868d268dc622d62a0b0336fe593170d68b81f3b8372bbd64737103",
+    "kernel": "6.1.0-53-amd64",
+    "acceleration": "kvm",
+    "soak": {
+      "seconds": 120,
+      "concurrency": 32,
+      "connections": 3618,
+      "bytes_per_direction": 23100928,
+      "dnat": true
+    },
+    "http_soak": {
+      "requests": 180476,
+      "sides": 360952,
+      "bytes_each_direction": 23100928,
+      "client_nat_checked": true
+    },
+    "bpf": {
+      "objects": 16,
+      "programs": 295
+    },
+    "monitor": [
+      {
+        "perf_lost_total": 0,
+        "perf_read_errors": 0,
+        "sender_errors": 0,
+        "tpacket_drops": 0,
+        "rss_bytes": 113643520,
+        "heap_alloc_bytes": 40639512,
+        "flow_admission_failures": 0,
+        "closed_event_queue": 0,
+        "tcp_stats_entries": 7
+      },
+      {
+        "perf_lost_total": 0,
+        "perf_read_errors": 0,
+        "sender_errors": 0,
+        "tpacket_drops": 0,
+        "rss_bytes": 151617536,
+        "heap_alloc_bytes": 34615024,
+        "flow_admission_failures": 0,
+        "closed_event_queue": 0,
+        "tcp_stats_entries": 138
+      },
+      {
+        "perf_lost_total": 0,
+        "perf_read_errors": 0,
+        "sender_errors": 0,
+        "tpacket_drops": 0,
+        "rss_bytes": 160915456,
+        "heap_alloc_bytes": 52313536,
+        "flow_admission_failures": 0,
+        "closed_event_queue": 0,
+        "tcp_stats_entries": 122
+      },
+      {
+        "perf_lost_total": 0,
+        "perf_read_errors": 0,
+        "sender_errors": 0,
+        "tpacket_drops": 0,
+        "rss_bytes": 167206912,
+        "heap_alloc_bytes": 42097808,
+        "flow_admission_failures": 0,
+        "closed_event_queue": 0,
+        "tcp_stats_entries": 2
+      },
+      {
+        "perf_lost_total": 0,
+        "perf_read_errors": 0,
+        "sender_errors": 0,
+        "tpacket_drops": 0,
+        "rss_bytes": 161615872,
+        "heap_alloc_bytes": 45447720,
+        "flow_admission_failures": 0,
+        "closed_event_queue": 0,
+        "tcp_stats_entries": 2
+      }
+    ],
+    "lifecycle_failures": {
+      "diagnostic_admission": 0,
+      "flow_admission": 0,
+      "io_correlation": 0,
+      "notification": 13,
+      "socket_admission": 0,
+      "udp_tuple": 0
+    },
+    "cpu_coverage_complete": true,
+    "limitation": "120-second complex regression; this does not replace final 600-second acceptance or same-load testing-cluster measurements."
+  },
+  "builds": [
+    {
+      "arch": "amd64",
+      "command": [
+        "/usr/local/go/bin/go",
+        "build",
+        "-mod=vendor",
+        "-tags=ebpf,netgo",
+        "-o",
+        "/home/vico/labs/dk-ebpf-l7-pressure-20261020/datakit-ebpf-amd64",
+        "./internal/plugins/externals/ebpf/cmd/datakit-ebpf"
+      ],
+      "sha256": "a8bd701c674f6588ca72e2c3bb8c06c72a7b70fb4e2836b6ff036510eaf53ac0"
+    },
+    {
+      "arch": "386",
+      "command": [
+        "/usr/local/go/bin/go",
+        "build",
+        "-mod=vendor",
+        "-tags=ebpf,netgo",
+        "-o",
+        "/home/vico/labs/dk-ebpf-l7-pressure-20261020/datakit-ebpf-386",
+        "./internal/plugins/externals/ebpf/cmd/datakit-ebpf"
+      ],
+      "sha256": "b4ddc4cfcef034eff1b647fe0aa328a45562fe9ff8326e676b2d3209ae63c0d1"
+    },
+    {
+      "arch": "arm64",
+      "command": [
+        "/usr/local/go/bin/go",
+        "build",
+        "-mod=vendor",
+        "-tags=ebpf,netgo",
+        "-o",
+        "/home/vico/labs/dk-ebpf-l7-pressure-20261020/datakit-ebpf-arm64",
+        "./internal/plugins/externals/ebpf/cmd/datakit-ebpf"
+      ],
+      "sha256": "6cdf00901ae8078333a24ebaf1c5d70414e8a4057aff7bb207a132ef439b9614"
+    }
+  ],
+  "fixture_amd64_sha256": "a1c7d95000979015b111122a5fb97ae69f33923fa94b6b08eabb374bc806dace",
+  "bpf_source_sha256": {
+    "internal/plugins/externals/ebpf/internal/c/apiflow/l7_utils.h": "b8cb4807d894d212148455ea424efb69d2c0715d812ba7f119a2c2315363ff61",
+    "internal/plugins/externals/ebpf/internal/c/apiflow/bpfmap_l7.h": "2260d005bebd6606d4af4c194dcb000d7033442a6dfcdde566b15aaceed39917"
+  }
+}

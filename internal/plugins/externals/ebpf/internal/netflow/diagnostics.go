@@ -14,7 +14,10 @@ import (
 	"syscall"
 	"time"
 
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/netrole"
+
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/conntrack"
 )
 
 // This is collector-local evidence, never an additional DataKit measurement.
@@ -111,6 +114,7 @@ type diagnosticMap struct {
 	Capacity uint32 `json:"capacity"`
 }
 type diagnosticHealth struct {
+	DiagnosticMapFailures        map[string]uint64        `json:"diagnostic_map_failures,omitempty"`
 	TCPLifecycleCPUs             []int                    `json:"tcp_lifecycle_online_cpus"`
 	TCPLifecycleCoverageComplete bool                     `json:"tcp_lifecycle_cpu_coverage_complete"`
 	TCPLifecycleSource           string                   `json:"tcp_lifecycle_source"`
@@ -125,8 +129,8 @@ type diagnosticHealth struct {
 }
 
 func updateDiagnosticTCPHooks(runtime *bpfutil.Runtime, source *tcpTraceSource) {
-	hooks := map[string]bool{"state_changes": false, "socket_destroy": false, "rto_timer_fires": false, "probe0_calls": false, "active_reset_calls": false, "received_resets": false}
-	programs := map[string]string{"kprobe__tcp_set_state": "state_changes", "tracepoint__tcp_set_state": "state_changes", "tracepoint__inet_sock_set_state": "state_changes", "kprobe__tcp_v4_destroy_sock": "socket_destroy", "kprobe__sk_destruct": "socket_destroy", "tracepoint__tcp_destroy_sock": "socket_destroy", "kprobe__tcp_retransmit_timer": "rto_timer_fires", "kprobe__tcp_send_probe0": "probe0_calls", "kprobe__tcp_send_active_reset": "active_reset_calls", "kprobe__tcp_reset": "received_resets"}
+	hooks := map[string]bool{"state_changes": false, "socket_destroy": false, "rto_timer_fires": false, "probe0_calls": false, "active_reset_calls": false, "received_resets": false, "retransmit_events": false}
+	programs := map[string]string{"tracepoint__tcp_retransmit_skb": "retransmit_events", "kprobe__tcp_set_state": "state_changes", "tracepoint__tcp_set_state": "state_changes", "tracepoint__inet_sock_set_state": "state_changes", "kprobe__tcp_v4_destroy_sock": "socket_destroy", "kprobe__sk_destruct": "socket_destroy", "tracepoint__tcp_destroy_sock": "socket_destroy", "kprobe__tcp_retransmit_timer": "rto_timer_fires", "kprobe__tcp_send_probe0": "probe0_calls", "kprobe__tcp_send_active_reset": "active_reset_calls", "kprobe__tcp_reset": "received_resets"}
 	for _, spec := range runtime.Probes {
 		if spec != nil {
 			if name, ok := programs[spec.ID.Program]; ok {
@@ -173,21 +177,59 @@ type diagnosticTuple struct {
 	Netns, Sport, Dport uint32
 }
 
+// Diagnostics owns a read-only projection, never reporting watermarks or Extra.
+// Keeping Extra here would retain aggregation state after its output was sent.
+type diagnosticFlow struct {
+	Info                ConnectionInfo
+	Last                ConnFullStats
+	Faults              flowFaults
+	Diagnostics         flowTCPDiagnostics
+	Birth               uint64
+	AppClose            uint64
+	Destroy             uint64
+	LastActor           uint32
+	LastError           int32
+	SendErrors          uint32
+	RecvErrors          uint32
+	LifecycleIncomplete bool
+	Final               bool
+}
+
+func newDiagnosticFlow(flow flowLedger) diagnosticFlow {
+	last := flow.Last
+	last.Extra = nil
+	return diagnosticFlow{Info: flow.Info, Last: last, Faults: flow.Faults, Diagnostics: flow.Diagnostics,
+		Birth: flow.Birth, AppClose: flow.AppClose, Destroy: flow.Destroy, LastActor: flow.LastActor,
+		LastError: flow.LastError, SendErrors: flow.SendErrors, RecvErrors: flow.RecvErrors,
+		LifecycleIncomplete: flow.LifecycleIncomplete, Final: flow.Final}
+}
+
+func (flow diagnosticFlow) ledger() flowLedger {
+	return flowLedger{Info: flow.Info, Last: flow.Last, Faults: flow.Faults, Diagnostics: flow.Diagnostics,
+		Birth: flow.Birth, AppClose: flow.AppClose, Destroy: flow.Destroy, LastActor: flow.LastActor,
+		LastError: flow.LastError, SendErrors: flow.SendErrors, RecvErrors: flow.RecvErrors,
+		LifecycleIncomplete: flow.LifecycleIncomplete, Final: flow.Final}
+}
+
 type diagnosticEntry struct {
-	Flow    flowLedger
+	Flow    diagnosticFlow
 	Offset  int64
 	Retired bool
 }
 
 func tupleForFlow(flow flowLedger) diagnosticTuple {
-	src, dst := flow.Info.Saddr, flow.Info.Daddr
+	return tupleForInfo(flow.Info)
+}
+
+func tupleForInfo(info ConnectionInfo) diagnosticTuple {
+	src, dst := info.Saddr, info.Daddr
 	if src[0] == 0 && src[1] == 0 && src[2] == 0xffff0000 {
 		src[2] = 0
 	}
 	if dst[0] == 0 && dst[1] == 0 && dst[2] == 0xffff0000 {
 		dst[2] = 0
 	}
-	return diagnosticTuple{src, dst, flow.Info.Netns, flow.Info.Sport, flow.Info.Dport}
+	return diagnosticTuple{src, dst, info.Netns, info.Sport, info.Dport}
 }
 
 var diagnosticCache = struct {
@@ -213,7 +255,7 @@ func publishDiagnosticError(err error) {
 func removeDiagnosticEntry(state *diagnosticState, id flowKey) {
 	entry := state.Rows[id]
 	delete(state.Rows, id)
-	key := tupleForFlow(entry.Flow)
+	key := tupleForInfo(entry.Flow.Info)
 	ids := state.Index[key]
 	for i, value := range ids {
 		if value == id {
@@ -264,7 +306,6 @@ func expireDiagnosticHistory(next *diagnosticState, now int64) {
 }
 
 func upsertDiagnosticEntry(next *diagnosticState, id flowKey, flow flowLedger, limit int) {
-	flow.Contribution = nil // Diagnostics never owns mutable reporting contributions.
 	previous, exists := next.Rows[id]
 	if !exists && len(next.Rows) >= limit {
 		for len(next.Retired) > 0 {
@@ -277,7 +318,7 @@ func upsertDiagnosticEntry(next *diagnosticState, id flowKey, flow flowLedger, l
 			}
 		}
 	}
-	if exists && tupleForFlow(previous.Flow) != tupleForFlow(flow) {
+	if exists && tupleForInfo(previous.Flow.Info) != tupleForFlow(flow) {
 		removeDiagnosticEntry(next, id)
 		exists = false
 	}
@@ -285,7 +326,7 @@ func upsertDiagnosticEntry(next *diagnosticState, id flowKey, flow flowLedger, l
 		key := tupleForFlow(flow)
 		next.Index[key] = append(next.Index[key], id)
 	}
-	next.Rows[id] = diagnosticEntry{Flow: flow, Offset: next.ClockOffset}
+	next.Rows[id] = diagnosticEntry{Flow: newDiagnosticFlow(flow), Offset: next.ClockOffset}
 }
 
 func publishDiagnostics(state coreState, err error) {
@@ -352,20 +393,14 @@ func diagnosticEntryAt(entry diagnosticEntry, offset int64) diagnosticEntry {
 
 // Display strings and JSON objects are created only for the bounded response.
 func diagnosticConnection(id flowKey, entry diagnosticEntry, mono uint64) DiagnosticConnection {
-	flow := entry.Flow
+	flow := entry.Flow.ledger()
 	wall := func(value uint64) int64 {
 		if value == 0 {
 			return 0
 		}
 		return entry.Offset + int64(value)
 	}
-	role, source := "unknown", "unknown"
-	switch flow.Last.Stats.Direction {
-	case ConnDirectionOutgoing:
-		role, source = "client", "connect"
-	case ConnDirectionIncoming:
-		role, source = "server", "accept"
-	}
+	role, source := connectionRole(flow)
 	sum := sha256.Sum256([]byte(flowID(id)))
 	row := DiagnosticConnection{ID: hex.EncodeToString(sum[:12]), Info: flow.Info, Role: role, RoleSource: source,
 		Start: wall(flow.Birth), LastSeen: wall(flow.Last.Stats.Timestamp), AppClose: wall(flow.AppClose), Destroy: wall(flow.Destroy),
@@ -402,18 +437,24 @@ func diagnosticEndpoints(info ConnectionInfo) (protocol, local, remote, nat stri
 // ResolveSocketDirection associates only a unique tuple, namespace and lifetime.
 // Ambiguous generations (including NAT collisions) leave packet evidence alone.
 func ResolveSocketDirection(src, dst string, sport, dport uint32, netns string, ts int64) (string, bool) {
+	role, source := resolveSocketRole(src, dst, sport, dport, netns, ts)
+	return role, source == netrole.Observed
+}
+
+func resolveSocketRole(src, dst string, sport, dport uint32, netns string, ts int64) (string, netrole.Source) {
 	ns, err := strconv.ParseUint(netns, 10, 32)
 	if err != nil || ts == 0 {
-		return "", false
+		return "", netrole.Unknown
 	}
-	source, target := net.ParseIP(src), net.ParseIP(dst)
-	if source == nil || target == nil {
-		return "", false
+	sourceIP, target := net.ParseIP(src), net.ParseIP(dst)
+	if sourceIP == nil || target == nil {
+		return "", netrole.Unknown
 	}
-	key := diagnosticTuple{diagnosticAddress(source), diagnosticAddress(target), uint32(ns), sport, dport}
+	key := diagnosticTuple{diagnosticAddress(sourceIP), diagnosticAddress(target), uint32(ns), sport, dport}
 	diagnosticCache.RLock()
 	defer diagnosticCache.RUnlock()
 	found, matches := "", 0
+	source := netrole.Unknown
 	for _, id := range diagnosticCache.State.Index[key] {
 		entry, ok := diagnosticCache.State.Rows[id]
 		if !ok {
@@ -421,6 +462,9 @@ func ResolveSocketDirection(src, dst string, sport, dport uint32, netns string, 
 		}
 		entry = diagnosticEntryAt(entry, diagnosticCache.State.ClockOffset)
 		flow := entry.Flow
+		if !ConnProtocolIsTCP(flow.Info.Meta) {
+			continue
+		}
 		start, destroy := entry.Offset+int64(flow.Birth), int64(0)
 		if flow.Destroy != 0 {
 			destroy = entry.Offset + int64(flow.Destroy)
@@ -432,12 +476,58 @@ func ResolveSocketDirection(src, dst string, sport, dport uint32, netns string, 
 		switch flow.Last.Stats.Direction {
 		case ConnDirectionIncoming, ConnDirectionOutgoing:
 			found = ConnDirection2Str(flow.Last.Stats.Direction)
+			source = netrole.Observed
 		default:
 			// The external compatibility fallback isn't observed socket evidence.
 			found = DirectionUnknown
+			source = netrole.Unknown
+			if flow.Info.listenerRole && projectedListener(flow.Info) {
+				found, source = DirectionIncoming, netrole.Listener
+			}
 		}
 	}
-	return found, matches == 1 && found != DirectionUnknown
+	if matches != 1 {
+		return "", netrole.Unknown
+	}
+	return found, source
+}
+
+// ResolvePacketDirection is called by gather, never the packet hot path. NAT
+// restores identity only; the original socket must still have an observed role.
+func ResolvePacketDirection(src, dst string, sport, dport uint32, netns string, first, last int64) (string, bool) {
+	role, source := ResolvePacketRole(src, dst, sport, dport, netns, first, last)
+	return role, source == netrole.Observed
+}
+
+// ResolvePacketRole keeps listener inference distinguishable from observed socket
+// roles, including after a unique namespace/lifetime-qualified NAT association.
+func ResolvePacketRole(src, dst string, sport, dport uint32, netns string, first, last int64) (string, netrole.Source) {
+	if role, source := resolveSocketRole(src, dst, sport, dport, netns, last); source != netrole.Unknown {
+		return role, source
+	}
+	ns, err := strconv.ParseUint(netns, 10, 32)
+	if err != nil || first <= 0 || last < first {
+		return "", netrole.Unknown
+	}
+	source, target := net.ParseIP(src), net.ParseIP(dst)
+	if source == nil || target == nil || (source.To4() == nil) != (target.To4() == nil) {
+		return "", netrole.Unknown
+	}
+	diagnosticCache.RLock()
+	offset := diagnosticCache.State.ClockOffset
+	diagnosticCache.RUnlock()
+	if offset == 0 || first <= offset || last <= offset {
+		return "", netrole.Unknown
+	}
+	var meta uint32
+	if source.To4() == nil {
+		meta = ConnL3IPv6
+	}
+	original, ok := conntrack.LookupPacketSocketTuple(diagnosticAddress(source), diagnosticAddress(target), sport, dport, uint32(ns), meta, conntrack.ObservationWindow{Birth: uint64(first - offset), At: uint64(last - offset)})
+	if !ok {
+		return "", netrole.Unknown
+	}
+	return resolveSocketRole(U32BEToIP(original.Source, original.IPv6).String(), U32BEToIP(original.Destination, original.IPv6).String(), original.SourcePort, original.DestinationPort, strconv.FormatUint(uint64(original.NetNS), 10), last)
 }
 
 // ServeDiagnostics shares the opt-in local profiling listener. Limit/filter

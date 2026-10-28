@@ -193,8 +193,17 @@ func run() error {
 			}(job)
 		}
 	}
-	// Offset probing and the packet socket must finish before test traffic starts.
-	time.Sleep(15 * time.Second)
+	// A fixed delay can expire before offset/probe initialization on a slow
+	// native guest. Only count traffic generated after the requested L7 runtime
+	// is ready; pre-attachment NAT traffic above remains intentional.
+	if os.Getenv("L7_WAIT_READY") == "1" {
+		if err := waitForApplicationProbes(); err != nil {
+			return err
+		}
+	} else {
+		time.Sleep(15 * time.Second)
+	}
+
 	resolver := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
 		return net.Dial("udp4", "10.23.0.1:53")
 	}}
@@ -256,16 +265,10 @@ func run() error {
 		}
 	}
 	if os.Getenv("API_STATE_PRESSURE") == "1" {
-		deadline := time.Now().Add(120 * time.Second)
-		for {
-			if _, err := os.Stat("/tmp/l7-ready"); err == nil {
-				break
-			}
-			if time.Now().After(deadline) {
-				return fmt.Errorf("application probes not ready for pressure")
-			}
-			time.Sleep(100 * time.Millisecond)
+		if err := waitForApplicationProbes(); err != nil {
+			return err
 		}
+
 		if err := apiStatePressureTraffic(); err != nil {
 			return err
 		}
@@ -565,9 +568,117 @@ func reliabilityTraffic() error {
 			return err
 		}
 	}
+	if err := lateAcceptHalfCloseTraffic(); err != nil {
+		return err
+	}
 	fmt.Fprintln(os.Stdout, "RELIABILITY_TRAFFIC_DONE")
 	return nil
 }
+
+// Wait for the peer's FIN to be acknowledged before accept, so the first
+// owned server snapshot is CLOSE_WAIT rather than ESTABLISHED.
+func lateAcceptHalfCloseTraffic() error {
+	for _, spec := range []struct{ network, addr string }{{"tcp4", "10.23.0.1:40034"}, {"tcp6", "[fd23::1]:40034"}} {
+		listener, err := net.Listen(spec.network, spec.addr)
+		if err != nil {
+			return err
+		}
+		for i := 0; i < 8; i++ {
+			if err = lateAcceptHalfCloseCase(listener, spec.network, spec.addr); err != nil {
+				_ = listener.Close()
+				return err
+			}
+		}
+		if err = listener.Close(); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintln(os.Stdout, "LATE_ACCEPT_HALF_CLOSE_DONE connections_per_family=8 bytes_per_connection=8")
+	return nil
+}
+
+func lateAcceptHalfCloseCase(listener net.Listener, network, addr string) error {
+	const tcpFinWait2, tcpCloseWait = 5, 8 // Linux include/net/tcp_states.h
+	conn, err := net.DialTimeout(network, addr, time.Second)
+	if err != nil {
+		return err
+	}
+	client := conn.(*net.TCPConn)
+	defer client.Close()
+	if err = client.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		return err
+	}
+	if _, err = client.Write([]byte("late-fin")); err != nil {
+		return err
+	}
+	if err = client.CloseWrite(); err != nil {
+		return err
+	}
+	until := time.Now().Add(2 * time.Second)
+	for {
+		state, e := fixtureTCPState(client)
+		if e != nil {
+			return e
+		}
+		if state == tcpFinWait2 {
+			break
+		}
+		if time.Now().After(until) {
+			return fmt.Errorf("late accept FIN not acknowledged: state=%d", state)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	accepted, err := listener.Accept()
+	if err != nil {
+		return err
+	}
+	defer accepted.Close()
+	state, err := fixtureTCPState(accepted.(*net.TCPConn))
+	if err != nil {
+		return err
+	}
+	if state != tcpCloseWait {
+		return fmt.Errorf("late accept state=%d", state)
+	}
+	if err = accepted.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		return err
+	}
+	data, err := io.ReadAll(accepted)
+	if err != nil {
+		return err
+	}
+	if string(data) != "late-fin" {
+		return fmt.Errorf("late accept payload %q", data)
+	}
+	if _, err = accepted.Write(data); err != nil {
+		return err
+	}
+	reply := make([]byte, len(data))
+	if _, err = io.ReadFull(client, reply); err != nil {
+		return err
+	}
+	if !bytes.Equal(reply, data) {
+		return fmt.Errorf("late accept reply %q", reply)
+	}
+	return nil
+}
+
+func fixtureTCPState(conn *net.TCPConn) (uint8, error) {
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	var info *unix.TCPInfo
+	var readErr error
+	if err = raw.Control(func(fd uintptr) { info, readErr = unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO) }); err != nil {
+		return 0, err
+	}
+	if readErr != nil {
+		return 0, readErr
+	}
+	return info.State, nil
+}
+
 func mustUDPAddr(network, addr string) *net.UDPAddr {
 	v, err := net.ResolveUDPAddr(network, addr)
 	if err != nil {
@@ -948,9 +1059,16 @@ func tcpDiagnosticTraffic() error {
 // Concurrent sockets rotate throughout multiple output intervals. Expected
 // totals come from completed application exchanges, not collector observations.
 func soakTraffic(duration time.Duration) error {
+	httpTraffic := os.Getenv("SOAK_HTTP") == "1"
+	request, response := soakMessages(httpTraffic)
 	destination := "10.23.0.1:40014"
 	if os.Getenv("SOAK_NAT") == "1" {
-		if err := natCommand("/usr/sbin/iptables-legacy", "-t", "nat", "-A", "OUTPUT", "-d", "10.23.0.2", "-p", "tcp", "--dport", "40015", "-j", "DNAT", "--to-destination", destination); err != nil {
+		if os.Getenv("SOAK_IPVS") == "1" {
+			if err := addIPVSService(unix.IPPROTO_TCP, 40015, 40014); err != nil {
+				return err
+			}
+			fmt.Fprintln(os.Stdout, "SOAK_IPVS backend=40014 destination=40015")
+		} else if err := natCommand("/usr/sbin/iptables-legacy", "-t", "nat", "-A", "OUTPUT", "-d", "10.23.0.2", "-p", "tcp", "--dport", "40015", "-j", "DNAT", "--to-destination", destination); err != nil {
 			return err
 		}
 		destination = "10.23.0.2:40015"
@@ -961,16 +1079,16 @@ func soakTraffic(duration time.Duration) error {
 		return err
 	}
 	defer listener.Close()
+	if httpTraffic {
+		fmt.Fprintln(os.Stdout, "SOAK_HTTP_BEGIN")
+	}
 	go func() {
 		for {
 			c, e := listener.Accept()
 			if e != nil {
 				return
 			}
-			go func() {
-				defer c.Close()
-				_, _ = io.Copy(c, c)
-			}()
+			go serveSoakConnection(c, request, response, httpTraffic)
 		}
 	}()
 	concurrency, _ := strconv.Atoi(os.Getenv("SOAK_CONCURRENCY"))
@@ -995,9 +1113,17 @@ func soakTraffic(duration time.Duration) error {
 				result.connections++
 				for round := 0; round < 50 && time.Now().Before(end); round++ {
 					_ = c.SetDeadline(time.Now().Add(3 * time.Second))
-					_, e = c.Write(make([]byte, 128))
+					var written int
+					written, e = c.Write(request)
+					if e == nil && written != len(request) {
+						e = io.ErrShortWrite
+					}
 					if e == nil {
-						_, e = io.ReadFull(c, make([]byte, 128))
+						reply := make([]byte, len(response))
+						_, e = io.ReadFull(c, reply)
+						if e == nil && !bytes.Equal(reply, response) {
+							e = fmt.Errorf("soak response mismatch")
+						}
 					}
 					if e != nil {
 						result.err = e
@@ -1024,6 +1150,9 @@ func soakTraffic(duration time.Duration) error {
 		total.connections += result.connections
 	}
 	fmt.Fprintf(os.Stdout, "SOAK_DONE seconds=%d concurrency=%d connections=%d bytes=%d\n", int(duration/time.Second), concurrency, total.connections, total.rounds*128)
+	if httpTraffic {
+		fmt.Fprintf(os.Stdout, "SOAK_HTTP_DONE requests=%d bytes=%d\n", total.rounds, total.rounds*128)
+	}
 	return nil
 }
 
@@ -1435,4 +1564,17 @@ func basicEchoTraffic(client *http.Client, connections int) error {
 		}
 	}
 	return nil
+}
+
+func waitForApplicationProbes() error {
+	deadline := time.Now().Add(120 * time.Second)
+	for {
+		if _, err := os.Stat("/tmp/l7-ready"); err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("application probes not ready for fixture traffic")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }

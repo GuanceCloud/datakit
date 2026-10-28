@@ -85,7 +85,8 @@ func (m *Monitor) flush(now time.Time, final bool) {
 			g.GoodAt = time.Time{}
 			recovered = g.GoodWindows >= 2
 		}
-		due := g.LastReported.IsZero() || now.Sub(g.LastReported) >= g.logInterval() || final
+		closedConnection := g.Key.Type == ConnectionIssue && g.SampleCount > 0 && g.Samples[g.SampleCount-1].Phase == "closed"
+		due := closedConnection || g.LastReported.IsZero() || now.Sub(g.LastReported) >= g.logInterval() || final
 		pending := g.Total > g.Reported
 		expired := now.Sub(g.Last) > retention
 		if due && ((pending && g.LogReady) || recovered) {
@@ -96,7 +97,17 @@ func (m *Monitor) flush(now time.Time, final bool) {
 			if recovered {
 				status = "recovered"
 			}
+			if closedConnection {
+				status = "closed"
+			}
 			if m.queueEvent(g, now, status) {
+				if closedConnection {
+					delete(m.groups, g.Key.lookupKey())
+					m.order.Remove(el)
+					m.stateBytes -= g.Bytes
+					el = next
+					continue
+				}
 				g.Reported = g.Total
 				g.LastReported = now
 				g.LogReady = false
@@ -106,13 +117,13 @@ func (m *Monitor) flush(now time.Time, final bool) {
 			}
 		}
 		if recovered || (expired && (!pending || !g.LogReady || final)) {
-			delete(m.groups, g.Key)
+			delete(m.groups, g.Key.lookupKey())
 			m.order.Remove(el)
 			m.stateBytes -= g.Bytes
 		} else if expired && pending {
 			// A budget-exhausted old group cannot pin the entire incident table.
 			m.limitedLogs++
-			delete(m.groups, g.Key)
+			delete(m.groups, g.Key.lookupKey())
 			m.order.Remove(el)
 			m.stateBytes -= g.Bytes
 		}

@@ -20,13 +20,14 @@ type EncodedPoints struct {
 func EncodePoints(pts []*point.Point) ([]EncodedPoints, error) {
 	var result []EncodedPoints
 	m := &marshaler{}
-	for start := 0; start < len(pts); start += maxPtSendCount {
-		end := min(start+maxPtSendCount, len(pts))
-		payload, err := m.marshalOwned(pts[start:end])
+	for start := 0; start < len(pts); {
+		payload, count, err := m.marshalBatch(pts[start:], maxBatchBytes)
+		end := start + count
 		if err != nil {
 			return nil, err
 		}
-		result = append(result, EncodedPoints{Payload: payload, Points: end - start})
+		result = append(result, EncodedPoints{Payload: payload, Points: count})
+		start = end
 	}
 	return result, nil
 }
@@ -63,21 +64,24 @@ func EncodePointStream(name string, cat point.Category, produce func(func(*point
 		if len(batch) == 0 {
 			return nil
 		}
+		original := batch
+		defer clearPointSlice(original)
 		ePtsVec.WithLabelValues(name, cat.String()).Add(float64(len(batch)))
 		if globalSender != nil && globalSender.sampling != nil {
 			batch = globalSender.sampling.sampling(cat.String(), batch)
 		}
-		payload, err := m.marshalOwned(batch)
-		count := len(batch)
-		clearPointSlice(batch)
-		batch = batch[:0]
-		if err != nil {
-			return err
+		defer func() { clearPointSlice(batch); batch = batch[:0] }()
+		for start := 0; start < len(batch); {
+			payload, count, err := m.marshalBatch(batch[start:], maxBatchBytes)
+			if err != nil {
+				return err
+			}
+			if err := consume(EncodedPoints{Payload: payload, Points: count}); err != nil {
+				return err
+			}
+			start += count
 		}
-		if count == 0 {
-			return nil
-		}
-		return consume(EncodedPoints{Payload: payload, Points: count})
+		return nil
 	}
 	if err := produce(func(pt *point.Point) error {
 		if pt == nil {

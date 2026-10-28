@@ -496,8 +496,9 @@ func TestReadTimeout(t *T.T) {
 	hs := defaultHTTPServerConf()
 	hs.apiConfig.ReadTimeout = 10 * time.Millisecond
 
-	ts := httptest.NewServer(setupRouter(hs))
+	ts := httptest.NewUnstartedServer(setupRouter(hs))
 	ts.Config = hs.setupServer(ts.Config)
+	ts.Start()
 	defer ts.Close()
 
 	t.Run("slow client", func(t *T.T) {

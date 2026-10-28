@@ -89,8 +89,10 @@ func (agg *FlowAggHTTP) Append(info *PMeta, stats *HTTPLogElem, netns string,
 	switch key.direction { //nolint:exhaustive
 	case DIncoming:
 		key.direction = netflow.DirectionIncoming
-	default:
+	case DOutging:
 		key.direction = netflow.DirectionOutgoing
+	default:
+		key.direction = netflow.DirectionUnknown
 	}
 
 	key.direction, key.SPort, key.DPort = netflow.NormalizeDirectionAndPorts(key.direction, key.SPort, key.DPort)
@@ -107,8 +109,8 @@ func (agg *FlowAggHTTP) Append(info *PMeta, stats *HTTPLogElem, netns string,
 			exporter.IncBPFEventDrop("l4log", "http_agg", "limit")
 			return
 		}
-		agg.data[key] = &aggHTTPValue{}
-		value = agg.data[key]
+		value = &aggHTTPValue{}
+		agg.data[key] = value
 	}
 
 	value.latency += waitTS
@@ -166,9 +168,12 @@ func kv2pointHTTP(key *aggHTTPKey, value *aggHTTPValue, pTime time.Time,
 		tags["dst_port"] = cast.ToString(key.DPort)
 	}
 
-	if domain := netflow.LookupPeerDomain(key.DAddr, key.DPort, key.Transport, key.NetNS); domain != "" {
-		tags["dst_domain"] = domain
-		tags["server_domain"] = domain
+	destination, server := flowDomains(&key.BaseKey, key.direction)
+	if destination != "" {
+		tags["dst_domain"] = destination
+	}
+	if server != "" {
+		tags["server_domain"] = server
 	}
 
 	for k, v := range addTags {

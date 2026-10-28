@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"strings"
 	"time"
 	"unsafe"
 
 	dkct "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/conntrack"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/netrole"
 
 	"github.com/GuanceCloud/cliutils/point"
 	"github.com/cilium/ebpf"
@@ -69,19 +71,30 @@ func monotonicNS() uint64 {
 }
 func (tracer *NetFlowTracer) flowInfo(key flowKey, raw flowSnapshot) ConnectionInfo {
 	info := ReadConnInfo(&key.Conn, raw.Stats.nat_daddr, uint32(raw.Stats.nat_dport))
-	if raw.Stats.cmd[0] != 0 {
-		info.ProcessName = strings.TrimRight(string(raw.Stats.cmd[:]), "\x00")
+	if raw.Stats.flags&natBindingCountMask > natSocketClaimFlag {
+		info.NATDaddr, info.NATDport = [4]uint32{}, 0
+		info.natConflict = true
+	} else if !ConnProtocolIsTCP(info.Meta) || raw.Stats.flags&natSocketProofFlag != natSocketProofFlag || info.NATDport == 0 || !hasAddr(info.NATDaddr) {
+		fillConntrackNATFallback(&info, dkct.ObservationWindow{Birth: key.Birth, At: raw.Stats.timestamp})
 	}
-	fillConntrackNATFallback(&info, dkct.ObservationWindow{Birth: key.Birth, At: raw.Stats.timestamp})
 	if tracer.catalog != nil {
 		if p, ok := tracer.processLookup.LookupBorn(int(info.Pid), key.Birth); ok {
 			info.ProcessName = p.Name()
 			info.ServiceName = p.ServiceName()
+			return info
 		} else {
 			tracer.catalog.ResolveLater(int(info.Pid))
 		}
 	}
+	if raw.Stats.cmd[0] != 0 {
+		info.ProcessName = strings.TrimRight(string(raw.Stats.cmd[:]), "\x00")
+	}
 	return info
+}
+
+func projectedListener(info ConnectionInfo) bool {
+	addr, ok := netip.AddrFromSlice(U32BEToIP(info.Saddr, !ConnAddrIsIPv4(info.Meta)))
+	return ok && netrole.TCP.Match(info.Netns, addr, info.Sport)
 }
 
 type flowStore interface {
@@ -90,10 +103,11 @@ type flowStore interface {
 	capacity() uint32
 }
 type kernelFlowStore struct {
-	mp, faults *ebpf.Map
-	deferred   *uint64
-	identity   func(flowKey)
-	batch      *kernelFlowBatch
+	mp, faults  *ebpf.Map
+	deferred    *uint64
+	identity    func(flowKey)
+	unavailable func(flowKey) error
+	batch       *kernelFlowBatch
 }
 
 func (s kernelFlowStore) capacity() uint32 { return s.mp.MaxEntries() }
@@ -209,6 +223,9 @@ func (s kernelFlowStore) visitSnapshot(key flowKey, raw flowSnapshot, visit func
 			*s.deferred++
 		}
 		exporter.IncBPFMapObserveError(componentID, "bpfmap_flows", "busy_snapshot")
+		if s.unavailable != nil {
+			return s.unavailable(key)
+		}
 		return nil
 	}
 	return visit(key, b.rowRaw)
@@ -225,7 +242,21 @@ func (tracer *NetFlowTracer) recoverFlows(core *flowCore, flows *ebpf.Map) (resu
 	if tracer.flowBatch == nil {
 		tracer.flowBatch = &kernelFlowBatch{}
 	}
-	return tracer.recoverFromStore(core, kernelFlowStore{mp: flows, faults: faults, deferred: &tracer.scanDeferred, batch: tracer.flowBatch, identity: tracer.lifecycle.trackIdentity})
+	return tracer.recoverFromStore(core, kernelFlowStore{mp: flows, faults: faults, deferred: &tracer.scanDeferred, batch: tracer.flowBatch, identity: tracer.lifecycle.trackIdentity,
+		unavailable: func(key flowKey) error { return core.markUnavailableFlow(key, flows.MaxEntries()) }})
+}
+
+// The map key was observed, even though a coherent value was unavailable.
+// Retain its watermark: absence from stable visits alone cannot prove deletion.
+func (c *flowCore) markUnavailableFlow(key flowKey, capacity uint32) error {
+	if _, seen := c.scanSeen[key]; seen {
+		return nil
+	}
+	if len(c.scanSeen) >= max(c.maxFlows, int(capacity)) {
+		return errors.New("netflow scan-state budget full")
+	}
+	c.scanSeen[key] = false
+	return nil
 }
 
 type flowObservation struct {
@@ -240,14 +271,11 @@ type flowObservation struct {
 func (tracer *NetFlowTracer) recoverFromStore(core *flowCore, flows flowStore) error {
 	if core.scanSeen == nil {
 		core.scanSeen = make(map[flowKey]bool)
-		core.scanNewFlows = make(map[flowKey]struct{})
-		core.scanNewFrames = make(map[frameKey]struct{})
-		core.scanRemovedFrames = make(map[frameKey]struct{})
+		core.scanFrameDelta = make(map[frameKey]int64)
 	}
 	clear(core.scanSeen)
-	clear(core.scanNewFlows)
-	clear(core.scanNewFrames)
-	clear(core.scanRemovedFrames)
+	core.scanNewFlows = 0
+	clear(core.scanFrameDelta)
 	core.scanRows = core.scanRows[:0]
 	core.diagnosticDirty = core.diagnosticDirty[:0]
 	core.diagnosticRetired = core.diagnosticRetired[:0]
@@ -255,20 +283,22 @@ func (tracer *NetFlowTracer) recoverFromStore(core *flowCore, flows flowStore) e
 	var retire []flowKey
 	tracer.processLookup.Reset(tracer.catalog, time.Now())
 	now := monotonicNS()
+	core.clockMono, core.clockWall = now, time.Now()
+	var lastSource [4]uint32
+	sourceSeen := false
 	stage := func(key flowKey, raw flowSnapshot) error {
 		raw = tracer.lifecycle.merge(key, raw)
-		if _, ok := core.scanSeen[key]; ok {
-			return nil
-		}
-		// Bound the scratch identity set even if a rotating map traversal
-		// observes more distinct records than its instantaneous capacity.
-		if len(core.scanSeen) >= max(core.maxFlows, int(flows.capacity())) {
-			return errors.New("netflow scan-state budget full")
-		}
-		core.scanSeen[key] = false
 		final := raw.Lifecycle&2 != 0 || (now != 0 && udpWindowFinal(key, now))
 		info := tracer.flowInfo(key, raw)
-		SrcIPPortRecorder.InsertAndUpdate(info.Saddr)
+		if ConnProtocolIsTCP(info.Meta) && raw.Stats.direction != ConnDirectionIncoming && raw.Stats.direction != ConnDirectionOutgoing {
+			info.listenerRole = projectedListener(info)
+		}
+		// Adjacent records commonly share one local address. Refresh its TTL once
+		// without adding another connection-sized deduplication table.
+		if !sourceSeen || info.Saddr != lastSource {
+			SrcIPPortRecorder.InsertAndUpdate(info.Saddr)
+			lastSource, sourceSeen = info.Saddr, true
+		}
 		if !IPPortFilterIn(&info) {
 			if final {
 				retire = append(retire, key)
@@ -276,61 +306,55 @@ func (tracer *NetFlowTracer) recoverFromStore(core *flowCore, flows flowStore) e
 			return nil
 		}
 		previous, exists := core.state.Flows[key]
-		if exists && ConnProtocolIsTCP(info.Meta) && info.NATDport == 0 && previous.Info.NATDport != 0 {
-			info.NATDaddr, info.NATDport = previous.Info.NATDaddr, previous.Info.NATDport
+		if exists {
+			retainSocketNAT(&info, previous.Info)
+			retainSocketDNS(&info, previous.Info)
 		}
 		if !exists {
-			if len(core.state.Flows)+len(core.scanNewFlows) >= core.maxFlows {
-				return errors.New("netflow connection-state budget full")
-			}
-			core.scanNewFlows[key] = struct{}{}
+			core.scanNewFlows++
 		}
-		direction := raw.Stats.direction
-		if previous.Last.Stats.Direction == ConnDirectionIncoming || previous.Last.Stats.Direction == ConnDirectionOutgoing {
-			direction = previous.Last.Stats.Direction
-		}
-		frame, _ := frameID(info, legacyFlowDirection(direction, info))
-		if replaceableFrame(&core.state, key, info, legacyFlowDirection(direction, info)) {
-			oldKey, _ := frameID(previous.Info, legacyFlowDirection(previous.Last.Stats.Direction, previous.Info))
-			core.scanRemovedFrames[oldKey] = struct{}{}
-		}
-		if _, present := core.state.Frames[frame]; !present {
-			if _, pending := core.scanNewFrames[frame]; !pending {
-				if len(core.state.Frames)+len(core.scanNewFrames)-len(core.scanRemovedFrames) >= core.maxFlows {
-					return errors.New("netflow projection budget full")
-				}
-				core.scanNewFrames[frame] = struct{}{}
-			}
-		}
-		if !flowObservationUnchanged(previous, raw, info, final, core.state.Period) {
-			core.scanRows = append(core.scanRows, flowObservation{key, raw, info, final})
-		}
+		// Metadata and NAT may arrive after the counters. Compare those first,
+		// then avoid recomputing the projection for an unchanged observation.
 		if final {
 			retire = append(retire, key)
 		}
+		if flowObservationUnchanged(&previous, &raw, &info, final, core.state.Period) {
+			return nil
+		}
+		core.scanRows = append(core.scanRows, flowObservation{key, raw, info, final})
 		return nil
 	}
 	entries, err := flows.scan(func(key flowKey, raw flowSnapshot) error {
 		if _, seen := core.scanSeen[key]; seen {
 			return nil
 		}
+		// Mark each observed identity once, including deferred snapshots. The
+		// lifecycle drain stages only these unique records after merging events.
 		if len(core.scanSeen) >= max(core.maxFlows, int(flows.capacity())) {
 			return errors.New("netflow scan-state budget full")
 		}
+		core.scanSeen[key] = false
 		if tracer.lifecycle.deferSnapshot(key, raw) {
-			core.scanSeen[key] = false
 			return nil
 		}
 		return stage(key, raw)
 	})
 	if err == nil {
-		err = tracer.lifecycle.finishDrain(func(key flowKey, raw flowSnapshot) error { delete(core.scanSeen, key); return stage(key, raw) })
+		err = tracer.lifecycle.finishDrain(stage)
 	}
 	tracer.lifecycle.releaseSnapshots()
+	activeRows := len(core.scanRows)
 	if err == nil {
-		err = core.stageRetiredNAT(func(info *ConnectionInfo, birth, at uint64) {
+		core.stageRetiredNAT(func(info *ConnectionInfo, birth, at uint64) {
 			fillConntrackNATFallback(info, dkct.ObservationWindow{Birth: birth, At: at})
 		})
+		err = core.validateProjection()
+	}
+	// Completed identities absent from a successful scan release admission in
+	// this transaction. Otherwise a full table can reject every replacement
+	// generation before ever reaching its old-ledger cleanup.
+	if err == nil && len(core.state.Flows)+core.scanNewFlows-len(core.diagnosticRetired) > core.maxFlows {
+		err = errors.New("netflow connection-state budget full")
 	}
 	exporter.ObserveBPFMap(componentID, "bpfmap_flows", entries, flows.capacity())
 	updateDiagnosticMap("flows", entries, flows.capacity())
@@ -342,46 +366,83 @@ func (tracer *NetFlowTracer) recoverFromStore(core *flowCore, flows flowStore) e
 	}
 	// All fallible traversal/admission work precedes this single-owner commit.
 	// Final records are removed from the kernel only after the commit succeeds.
-	for _, row := range core.scanRows {
-		previous := core.state.Flows[row.Key]
+	diagnose := tracer.diagnostics != nil && tracer.diagnostics.Enabled()
+	mono, wall := uint64(0), time.Time{}
+	if diagnose {
+		mono, wall = monotonicNS(), time.Now()
+	}
+	commit := func(row flowObservation) error {
+		var previous flowLedger
+		if diagnose {
+			previous = core.state.Flows[row.Key]
+		}
+		// Projection and connection admission were validated above.
 		if err := core.observeWithLimits(&core.state, row.Key, row.Raw, row.Info, row.Final, false); err != nil {
 			return err
 		}
-		ledger := core.state.Flows[row.Key]
-		if tracer.lifecycle != nil && row.Key.Birth <= tracer.lifecycle.lossAt {
-			ledger.LifecycleIncomplete = true
+		incomplete := tracer.lifecycle != nil && row.Key.Birth <= tracer.lifecycle.lossAt
+		if diagnose || incomplete {
+			ledger := core.state.Flows[row.Key]
+			ledger.LifecycleIncomplete = ledger.LifecycleIncomplete || incomplete
+			if diagnose {
+				ledger = tracer.observeNetworkFlowAt(func() string { return flowID(row.Key) }, previous, ledger, mono, wall)
+			}
+			core.state.Flows[row.Key] = ledger
 		}
-		if tracer.diagnostics != nil {
-			ledger = tracer.observeNetworkFlowID(func() string { return flowID(row.Key) }, previous, ledger)
-		}
-		core.state.Flows[row.Key] = ledger
 		core.scanSeen[row.Key] = true
 		core.diagnosticDirty = append(core.diagnosticDirty, row.Key)
+		return nil
 	}
-	for key, changed := range core.scanSeen {
-		if changed {
-			continue
-		}
-		if previous, exists := core.state.Flows[key]; exists {
-			ledger := previous
-			if tracer.lifecycle != nil && key.Birth <= tracer.lifecycle.lossAt {
-				ledger.LifecycleIncomplete = true
-			}
-			if tracer.diagnostics != nil {
-				ledger = tracer.observeNetworkFlowID(func() string { return flowID(key) }, previous, ledger)
-			}
-			if ledger != previous {
-				core.state.Flows[key] = ledger
-				core.diagnosticDirty = append(core.diagnosticDirty, key)
-			}
+	// Refine missing final NAT contributions before retiring them. Publish their
+	// last evidence while it still belongs to the ledger; new flows can then use
+	// the reclaimed slots without a temporary second full connection table.
+	for _, row := range core.scanRows[activeRows:] {
+		if err := commit(row); err != nil {
+			return err
 		}
 	}
-
-	for key, ledger := range core.state.Flows {
-		if _, seen := core.scanSeen[key]; !seen && ledger.Final {
-			foldFinalContribution(&core.state, ledger)
-			delete(core.state.Flows, key)
-			core.diagnosticRetired = append(core.diagnosticRetired, key)
+	if len(core.diagnosticDirty) > 0 {
+		publishDiagnosticChanges(core.state, core.diagnosticDirty, nil, nil)
+		core.diagnosticDirty = core.diagnosticDirty[:0]
+	}
+	for _, key := range core.diagnosticRetired {
+		foldFinalContribution(&core.state, core.state.Flows[key])
+		delete(core.state.Flows, key)
+	}
+	kept := core.state.Finals[:0]
+	for _, key := range core.state.Finals {
+		if _, exists := core.state.Flows[key]; exists {
+			kept = append(kept, key)
+		}
+	}
+	clear(core.state.Finals[len(kept):])
+	core.state.Finals = kept
+	if len(kept) == 0 {
+		core.state.Finals = nil
+	}
+	for _, row := range core.scanRows[:activeRows] {
+		if err := commit(row); err != nil {
+			return err
+		}
+	}
+	if diagnose || (tracer.lifecycle != nil && tracer.lifecycle.lossAt != 0) {
+		for key, changed := range core.scanSeen {
+			if changed {
+				continue
+			}
+			if previous, exists := core.state.Flows[key]; exists {
+				ledger := previous
+				if tracer.lifecycle != nil && key.Birth <= tracer.lifecycle.lossAt {
+					ledger.LifecycleIncomplete = true
+				}
+				if diagnose {
+					ledger = tracer.observeNetworkFlowAt(func() string { return flowID(key) }, previous, ledger, mono, wall)
+				}
+				if ledger.EvidencePeriod != previous.EvidencePeriod || ledger.EvidenceMask != previous.EvidenceMask || ledger.LifecycleIncomplete != previous.LifecycleIncomplete {
+					core.state.Flows[key] = ledger
+					core.diagnosticDirty = append(core.diagnosticDirty, key)
+				}
+			}
 		}
 	}
 	if !core.diagnosticsInitialized {
@@ -403,11 +464,11 @@ func (tracer *NetFlowTracer) recoverFromStore(core *flowCore, flows flowStore) e
 	return nil
 }
 
-func flowObservationUnchanged(previous flowLedger, raw flowSnapshot, info ConnectionInfo, final bool, period uint64) bool {
-	if previous.Birth == 0 || previous.Period != period || previous.Info != info || previous.Final != final {
+func flowObservationUnchanged(previous *flowLedger, raw *flowSnapshot, info *ConnectionInfo, final bool, period uint64) bool {
+	if previous.Birth == 0 || previous.Period != period || previous.Info != *info || previous.Final != final {
 		return false
 	}
-	current := cumulativeSnapshot(raw)
+	current := cumulativeSnapshot(*raw)
 	current.TotalEstablished, current.TotalClosed = previous.Last.TotalEstablished, previous.Last.TotalClosed
 	return current == previous.Last && previous.Diagnostics == raw.Diagnostics && previous.Faults == raw.Faults &&
 		previous.AppClose == raw.AppClose && previous.Destroy == raw.Destroy && previous.LastActor == raw.LastActor &&
@@ -415,13 +476,16 @@ func flowObservationUnchanged(previous flowLedger, raw flowSnapshot, info Connec
 }
 
 func (tracer *NetFlowTracer) prepareOutput(core *flowCore, tags map[string]string) error {
+	return tracer.prepareOutputWithPump(core, tags, nil)
+}
+
+func (tracer *NetFlowTracer) prepareOutputWithPump(core *flowCore, tags map[string]string, pump *flowOutputPump) error {
 	if len(core.state.Frames) == 0 {
 		return nil
 	}
 	refreshFrameMaxima(&core.state)
-	next := core.state
 	agg := FlowAgg{}
-	for _, frame := range next.Frames {
+	for _, frame := range core.state.Frames {
 		stats := frame.Stats
 		stats.Extra = &frame.Extra
 		if frame.Samples > 0 {
@@ -433,29 +497,42 @@ func (tracer *NetFlowTracer) prepareOutput(core *flowCore, tags map[string]strin
 			return err
 		}
 	}
-	oldOutboxLen := len(core.state.Outbox)
-	err := exporter.EncodePointStream(inputName, point.Network,
-		func(emit func(*point.Point) error) error { return agg.ForEachPoint(tags, k8sNetInfo, emit) },
-		func(batch exporter.EncodedPoints) error { core.enqueue(&next, batch.Payload, batch.Points); return nil })
+	return tracer.encodeOutput(core, agg.Len(), func(emit func(*point.Point) error) error {
+		return agg.ForEachPoint(tags, k8sNetInfo, emit)
+	}, pump)
+}
+
+// Once streaming starts, the worker may deliver a prefix before encoding ends.
+// Commit the reporting period first: a later encoding error must count its
+// remaining points, never replay already delivered connection/byte deltas.
+func (tracer *NetFlowTracer) encodeOutput(core *flowCore, points int, produce func(func(*point.Point) error) error, pump *flowOutputPump) error {
+	before := core.state.Dropped
+	core.state.Frames = map[frameKey]flowFrame{}
+	core.state.Period++
+	core.state.NextFrameID = 1
+	writer := flowOutputWriter{core: core, pump: pump}
+	encoded := 0
+	err := exporter.EncodePointStream(inputName, point.Network, produce, func(batch exporter.EncodedPoints) error {
+		writer.enqueue(batch)
+		encoded += batch.Points
+		return nil
+	})
 	if err != nil {
-		clear(next.Outbox[oldOutboxLen:])
-		return err
+		missing := max(0, points-encoded)
+		core.state.Dropped.EncodeErrorPoints += uint64(missing)
+		exporter.AddBPFEventDrop(componentID, "output_queue", "encode_error", uint64(missing))
 	}
-	next.Frames = map[frameKey]flowFrame{}
-	next.Period++
-	next.NextFrameID = 1
-	// Even rejected batches advance the period: explicit drops are not replayed.
-	droppedBatches := next.Dropped.QueueFullBatches - core.state.Dropped.QueueFullBatches
-	droppedPoints := next.Dropped.QueueFullPoints - core.state.Dropped.QueueFullPoints
-	core.state = next
-	var queueErr error
+	droppedBatches := core.state.Dropped.QueueFullBatches - before.QueueFullBatches
+	droppedPoints := core.state.Dropped.QueueFullPoints - before.QueueFullPoints
+	diagnosticErr := err
 	if droppedBatches > 0 {
-		queueErr = fmt.Errorf("netflow output queue full: discarded %d batches (%d points), pending %d bytes / %d batches", droppedBatches, droppedPoints, next.OutboxBytes, len(next.Outbox))
+		queueErr := fmt.Errorf("netflow output queue full: discarded %d batches (%d points), pending %d bytes / %d batches", droppedBatches, droppedPoints, core.state.OutboxBytes, len(core.state.Outbox))
 		l.Warnf("%v", queueErr)
 		exporter.AddBPFEventDrop(componentID, "output_queue", "full", droppedPoints)
+		diagnosticErr = errors.Join(err, queueErr)
 	}
-	publishDiagnostics(next, queueErr)
-	return nil
+	publishDiagnostics(core.state, diagnosticErr)
+	return err
 }
 func (tracer *NetFlowTracer) collectFlows(ctx context.Context, core *flowCore, flows, sockets, failures *ebpf.Map, interval time.Duration, tags map[string]string) {
 	defer close(tracer.done)
@@ -502,17 +579,22 @@ func (tracer *NetFlowTracer) collectFlows(ctx context.Context, core *flowCore, f
 			}
 		}
 	}()
-	inFlight := uint64(0)
+	pump := &flowOutputPump{ctx: ctx, work: work, delivered: delivered}
 	lastScan := time.Time{}
 	failureCounts := [6]uint64{}
+	diagnosticFailures, _ := tracer.runtime.LookupMap("bpfmap_diagnostic_failures")
+	var diagnosticCounts [20]uint64
 	previousMisses := map[string]uint64{}
 	cork, _ := tracer.runtime.LookupMap("bpfmap_udp_cork")
 	faultMap, _ := tracer.runtime.LookupMap("bpfmap_flow_faults")
 	auxiliary := map[string]*ebpf.Map{"sockets": sockets, "udp_cork": cork, "flow_faults": faultMap}
+	for _, name := range []string{"connect_failures", "udp_errors", "listener_stats"} {
+		auxiliary[name], _ = tracer.runtime.LookupMap("bpfmap_" + name)
+	}
 	for {
 		var send chan encodedOutput
 		var head encodedOutput
-		if inFlight == 0 && len(core.state.Outbox) > 0 {
+		if pump.inFlight == 0 && len(core.state.Outbox) > 0 {
 			send = work
 			head = core.state.Outbox[0]
 		}
@@ -552,13 +634,14 @@ func (tracer *NetFlowTracer) collectFlows(ctx context.Context, core *flowCore, f
 			}
 			publishDiagnostics(core.state, flushErr)
 			observeFlowFailures(failures, &failureCounts, previousMisses)
+			observeDiagnosticMapFailures(diagnosticFailures, &diagnosticCounts)
 			tracer.observeNetworkEvidence(core.state)
 			return
 		case send <- head:
-			inFlight = head.ID
+			pump.inFlight = head.ID
 		case result := <-delivered:
 			if core.completeOutput(result) {
-				inFlight = 0
+				pump.inFlight = 0
 				publishOutputDiagnostics(core.state)
 			}
 		case <-tracer.wakeup:
@@ -578,6 +661,7 @@ func (tracer *NetFlowTracer) collectFlows(ctx context.Context, core *flowCore, f
 				exporter.IncBPFMapObserveError(componentID, "bpfmap_flows", "handoff")
 			}
 			observeFlowFailures(failures, &failureCounts, previousMisses)
+			observeDiagnosticMapFailures(diagnosticFailures, &diagnosticCounts)
 			tracer.observeNetworkEvidence(core.state)
 			tracer.observeAuxiliaryMapUsage(auxiliary)
 		case <-reporting.C:
@@ -585,7 +669,7 @@ func (tracer *NetFlowTracer) collectFlows(ctx context.Context, core *flowCore, f
 			if err := tracer.recoverFlows(core, flows); err != nil {
 				l.Warnf("netflow reporting recovery: %v", err)
 			}
-			if err := tracer.prepareOutput(core, tags); err != nil {
+			if err := tracer.prepareOutputWithPump(core, tags, pump); err != nil {
 				l.Warnf("netflow output: %v", err)
 				exporter.ObserveAggFlush(componentID, len(core.state.Frames), time.Since(start), "error")
 			} else {

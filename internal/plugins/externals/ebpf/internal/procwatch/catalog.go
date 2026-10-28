@@ -416,11 +416,14 @@ func (c *Catalog) Resolve(pid int) (string, *ProcessInfo, error) {
 		c.markResolveFailure(pid, 0)
 		return "", nil, err
 	}
-	if info, ok := c.lookupActive(pid); ok && info.Name() == name && (info.startTime == 0 || info.startTime == startTime) {
-		c.clearRetry(pid)
-		return info.ExePath(), info, nil
+	if info, ok := c.lookupActive(pid); ok {
+		if info.Name() == name && (info.startTime == 0 || info.startTime == startTime) {
+			c.clearRetry(pid)
+			return info.ExePath(), info, nil
+		}
+		// Invalidate an observed identity mismatch, never a cache miss.
+		c.active.Del(pid)
 	}
-	c.active.Del(pid)
 
 	var envMap map[string]string
 	if c.needProcessEnv() {
@@ -476,11 +479,14 @@ func (c *Catalog) ResolveWithProcFD(pid int, procDirFD int) (string, *ProcessInf
 		c.markResolveFailure(pid, 0)
 		return "", nil, err
 	}
-	if info, ok := c.lookupActive(pid); ok && info.Name() == name && (info.startTime == 0 || info.startTime == startTime) {
-		c.clearRetry(pid)
-		return info.ExePath(), info, nil
+	if info, ok := c.lookupActive(pid); ok {
+		if info.Name() == name && (info.startTime == 0 || info.startTime == startTime) {
+			c.clearRetry(pid)
+			return info.ExePath(), info, nil
+		}
+		// Invalidate an observed identity mismatch, never a cache miss.
+		c.active.Del(pid)
 	}
-	c.active.Del(pid)
 
 	var envMap map[string]string
 	if c.needProcessEnv() {

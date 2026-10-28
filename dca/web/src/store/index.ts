@@ -2,7 +2,7 @@ import { configureStore } from '@reduxjs/toolkit'
 import { combineReducers } from 'redux'
 import storageSession from 'redux-persist/lib/storage/session'
 import autoMergeLevel2 from 'redux-persist/lib/stateReconciler/autoMergeLevel2';
-import { persistStore, persistReducer } from 'redux-persist';
+import { persistStore, persistReducer, PersistedState } from 'redux-persist';
 
 import datakit from './datakit/datakit'
 import user from './user/user'
@@ -10,6 +10,7 @@ import workspace from './workspace/workspace'
 import history from './history/history'
 import { baseApi } from 'src/store/baseApi';
 import { setupListeners } from '@reduxjs/toolkit/query';
+import { migrateSessionState } from './sessionPersistence';
 
 const reducers = combineReducers({
   datakit,
@@ -22,6 +23,8 @@ const reducers = combineReducers({
 const persistConfig = {
   key: 'root',
   storage: storageSession,//storage,
+  blacklist: [baseApi.reducerPath],
+  migrate: (state: PersistedState) => migrateSessionState(state, baseApi.reducerPath),
   stateReconciler: autoMergeLevel2
 };
 

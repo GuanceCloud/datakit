@@ -229,7 +229,8 @@ static int (*bpf_l4_csum_replace)(void *ctx, int off, int from, int to, int flag
 #define PT_REGS_PARM6(x) ((x)->regs[5])
 #define PT_REGS_PARM7(x) ((x)->regs[6])
 #define PT_REGS_PARM8(x) ((x)->regs[7])
-#define PT_REGS_PARM9(x) PT_REGS_STACK_PARM(x, 1)
+/* AAPCS64 keeps the return address in x30; the first stack argument is at SP. */
+#define PT_REGS_PARM9(x) PT_REGS_STACK_PARM(x, 0)
 #define PT_REGS_RET(x) ((x)->regs[30])
 #define PT_REGS_FP(x) ((x)->regs[29]) /* Works only with CONFIG_FRAME_POINTER */
 #define PT_REGS_RC(x) ((x)->regs[0])

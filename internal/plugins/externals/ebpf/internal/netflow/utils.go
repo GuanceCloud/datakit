@@ -649,7 +649,7 @@ func newNetflowRuntimeWithDisabledPrograms(
 ) (*bpfutil.Runtime, error) {
 	// Always replace optional legacy immediates, including on BTF-less kernels.
 	patches = append([]bpfutil.ConstantPatch(nil), patches...)
-	for _, name := range []string{"offset_sk_ack_backlog", "offset_sk_max_ack_backlog", "offset_sk_err", "offset_tcp_snd_una", "offset_tcp_snd_nxt", "offset_tcp_rcv_nxt", "offset_tcp_snd_wnd"} {
+	for _, name := range []string{"offset_sk_ack_backlog", "offset_sk_max_ack_backlog", "offset_sk_err", "offset_tcp_snd_una", "offset_tcp_snd_nxt", "offset_tcp_rcv_nxt", "offset_tcp_snd_wnd", "offset_tcp_total_retrans"} {
 		found := false
 		for _, patch := range patches {
 			if patch.Name == name {
@@ -669,7 +669,13 @@ func newNetflowRuntimeWithDisabledPrograms(
 		extraDisabledPrograms...)
 
 	disabledPrograms = append(disabledPrograms, lifecycleDisabledPrograms(socketTraceFormat)...)
+	disabledPrograms = append(disabledPrograms, retransmitDisabledPrograms(socketTraceFormat)...)
 
+	if removed, err := bpfutil.CleanupStaleKprobes("dknf"); err != nil {
+		l.Warnf("cleanup stale netflow probes: %v", err)
+	} else if removed > 0 {
+		l.Infof("removed %d stale netflow tracefs probes", removed)
+	}
 	var specs []*bpfutil.HookSpec
 	caps := bpfutil.DetectKprobeCapability()
 	maxActive := int(netflowCallCapacity())
@@ -689,7 +695,7 @@ func newNetflowRuntimeWithDisabledPrograms(
 		"kprobe__tcp_set_state",
 		"kprobe__tcp_close",
 		"kprobe__tcp_v4_destroy_sock", "kprobe__sk_destruct",
-		"kprobe__tcp_retransmit_skb",
+		"tracepoint__tcp_retransmit_skb", "kprobe____tcp_retransmit_skb",
 		"kprobe__tcp_retransmit_timer",
 		"kprobe__tcp_send_probe0",
 		"kprobe__tcp_send_active_reset",
@@ -988,7 +994,12 @@ func AddClientServerInf(mtags map[string]string, mfields map[string]any) (map[st
 		return mtags, mfields
 	}
 
-	if v, ok := mtags["dst_domain"]; ok {
+	if direction != DirectionIncoming && direction != DirectionOutgoing {
+		mtags["conn_side"] = DirectionUnknown
+		return mtags, mfields
+	}
+
+	if v, ok := mtags["dst_domain"]; ok && direction == DirectionOutgoing {
 		mtags["server_domain"] = v
 	}
 
@@ -1032,18 +1043,6 @@ func AddClientServerInf(mtags map[string]string, mfields map[string]any) (map[st
 	return mtags, mfields
 }
 
-func IsIncomingFromK8s(k8sNetInfo *cli.K8sInfo, pid int, srcIP string,
-	srcPort uint32, transport string,
-) bool {
-	if k8sNetInfo != nil {
-		if t, ok := k8sNetInfo.IsServer(pid,
-			transport, srcIP, int(srcPort)); ok {
-			return t
-		}
-	}
-	return false
-}
-
 func addNoValueK8s(src bool, mTags map[string]string) map[string]string {
 	if mTags == nil {
 		mTags = map[string]string{}
@@ -1070,6 +1069,10 @@ func addNoValueK8s(src bool, mTags map[string]string) map[string]string {
 		mTags["dst_k8s_deployment_name"] = NoValue
 		mTags["dst_k8s_workload_name"] = NoValue
 		mTags["dst_k8s_workload_type"] = NoValue
+	}
+
+	if mTags["direction"] != DirectionIncoming && mTags["direction"] != DirectionOutgoing {
+		return mTags
 	}
 
 	if (client && src) || (!client && !src) {
@@ -1121,6 +1124,10 @@ func addPodTag(src bool, k8stag *cli.K8sTag, mTags map[string]string) map[string
 		mTags["dst_k8s_workload_type"] = k8stag.Kind.String()
 	}
 
+	if mTags["direction"] != DirectionIncoming && mTags["direction"] != DirectionOutgoing {
+		return mTags
+	}
+
 	if (client && src) || (!client && !src) {
 		mTags["client_k8s_namespace"] = k8stag.NS
 		mTags["client_k8s_pod_name"] = k8stag.PodName
@@ -1167,6 +1174,10 @@ func addSvcTag(src bool, t *cli.PodChainSvc, mTags map[string]string) map[string
 		mTags["dst_k8s_workload_type"] = t.Chain.Tag.Kind.String()
 	}
 
+	if mTags["direction"] != DirectionIncoming && mTags["direction"] != DirectionOutgoing {
+		return mTags
+	}
+
 	if (client && src) || (!client && !src) {
 		mTags["client_k8s_namespace"] = t.Chain.Tag.NS
 		mTags["client_k8s_pod_name"] = NoValue
@@ -1200,10 +1211,6 @@ func AddK8sTags2Map(k8sNetInfo *cli.K8sInfo,
 	if k8sNetInfo != nil {
 		srcK8sFlag := false
 		dstK8sFlag := false
-		if t, ok := k8sNetInfo.IsServer(basekey.PID, basekey.Transport,
-			basekey.SAddr, int(basekey.SPort)); ok && t && mTags["direction"] != DirectionIncoming && mTags["direction"] != DirectionOutgoing {
-			mTags["direction"] = DirectionIncoming
-		}
 		if t, ok := k8sNetInfo.QueryPodInfo(
 			basekey.PID, basekey.SAddr, int(basekey.SPort), basekey.Transport); ok && t != nil {
 			srcK8sFlag = true
@@ -1365,17 +1372,17 @@ func NormalizeDirectionByPorts(direction string, sport, dport uint32) string {
 }
 
 func NormalizeDirectionAndPorts(direction string, sport, dport uint32) (string, uint32, uint32) {
-	direction = NormalizeDirectionByPorts(direction, sport, dport)
-
 	switch direction {
+	// NAT can assign client ports below the local ephemeral range. Once the
+	// role is known, the client port never belongs in a service aggregate key.
 	case DirectionOutgoing:
-		if IsEphemeralPort(sport) {
-			sport = math.MaxUint32
-		}
+		sport = math.MaxUint32
 	case DirectionIncoming:
-		if IsEphemeralPort(dport) {
-			dport = math.MaxUint32
-		}
+		dport = math.MaxUint32
+	default:
+		// Unknown roles have no proven service port. Keep traffic totals in an
+		// address-pair bucket; raw endpoints remain in connection diagnostics.
+		direction, sport, dport = DirectionUnknown, math.MaxUint32, math.MaxUint32
 	}
 
 	return direction, sport, dport
@@ -1402,4 +1409,4 @@ func IPPortFilterIn(conn *ConnectionInfo) bool {
 	return true
 }
 
-func netflowProbePrefix() string { return "dknf_" + strconv.Itoa(os.Getpid()) }
+func netflowProbePrefix() string { return bpfutil.TraceFSOwnerPrefix("dknf") }

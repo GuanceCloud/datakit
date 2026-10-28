@@ -1,0 +1,216 @@
+{
+  "tested_commit": "8a4bc8b9bc2bb38671fb0f9d9bda27fea49dd062",
+  "scope": "Native amd64/i386 Linux 6.1.0-53; 600 seconds NAT/HTTP/64 concurrency/4 CPU hotplug; no BTF. This does not replace customer kernel/CNI or full container/disk resource acceptance.",
+  "validator_sha256": "e96ee9646057740f866c5662df58f12cefc4184dc5cd1f389173223829a66ee7",
+  "build_manifest": {
+    "path": "/home/vico/labs/dk-ebpf-long-8a4bc8b9bc-20261028/build-manifest.json",
+    "sha256": "f9dd48f927b033affb36fe903b6b58c65d56a1bdf96a9c206cf0a628d43f3fde"
+  },
+  "runs": [
+    {
+      "arch": "amd64",
+      "exit": 0,
+      "binary_sha256": "83e522a3b086fb105ae4bc3cd8a66efe1eea55905730586a00f44345ad3fbf7e",
+      "command": [
+        "python3",
+        "/home/vico/worktrees/dk-ebpf-l7-recovery/internal/plugins/externals/ebpf/vm/i386-smoke.py",
+        "--arch",
+        "amd64",
+        "--kernel",
+        "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/amd64-61/vmlinuz",
+        "--busybox",
+        "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/386-61/base-root/bin/busybox",
+        "--binary",
+        "/home/vico/labs/dk-ebpf-long-8a4bc8b9bc-20261028/datakit-ebpf-amd64",
+        "--rootfs",
+        "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/amd64-61/base-root",
+        "--setup",
+        "/home/vico/labs/dk-ebpf-long-8a4bc8b9bc-20261028/setup",
+        "--nat",
+        "--nat-followup",
+        "--nat-identity",
+        "--soak-nat",
+        "--soak-http",
+        "--soak-seconds",
+        "600",
+        "--soak-concurrency",
+        "64",
+        "--duration",
+        "760",
+        "--connections",
+        "100",
+        "--l7",
+        "--l7-delay",
+        "50",
+        "--require-diagnostic-offsets",
+        "--cpus",
+        "4",
+        "--memory",
+        "1536",
+        "--resource-sampling",
+        "15",
+        "--cpu-hotplug",
+        "--output",
+        "/home/vico/labs/dk-ebpf-long-8a4bc8b9bc-20261028/native-amd64-600"
+      ],
+      "application": {
+        "seconds": 600,
+        "concurrency": 64,
+        "connections": 36163,
+        "bytes_per_direction": 231338752,
+        "requests": 1807334
+      },
+      "artifacts": {
+        "/home/vico/labs/dk-ebpf-long-8a4bc8b9bc-20261028/amd64-run.log": "73b6284a255b9eb8b64d711477e8f6d99d70eb57a5432e2dbda8c4ecc7cfc0a0",
+        "/home/vico/labs/dk-ebpf-long-8a4bc8b9bc-20261028/native-amd64-600/serial.log": "527e4c2e0dd794be8476d65e72d4564dd30687682068e2b9d724ee5e39b75a89",
+        "/home/vico/labs/dk-ebpf-long-8a4bc8b9bc-20261028/native-amd64-600/artifacts.log": "3ca82adfa5a77828f67b67c6747a15195d3413098bfe6d066eb0064842039411",
+        "/home/vico/labs/dk-ebpf-long-8a4bc8b9bc-20261028/native-amd64-600/result.json": "008c19b65c4b47f691a2b272068a61982d7e77cfa2fc0a8f25668e597f9c04ed"
+      },
+      "closure": {
+        "VM_DONE": true,
+        "shutdown_timeout": false,
+        "soft_lockup": false,
+        "kernel_panic": false
+      },
+      "status": "passed",
+      "bpf": {
+        "objects": 16,
+        "programs": 293
+      },
+      "strict_soak": {
+        "seconds": 600,
+        "concurrency": 64,
+        "connections": 36163,
+        "bytes_per_direction": 231338752,
+        "dnat": true
+      },
+      "strict_http": {
+        "requests": 1807334,
+        "sides": 3614668,
+        "bytes_each_direction": 231338752,
+        "client_nat_checked": true
+      },
+      "lifecycle": {
+        "tcp_lifecycle_source": "native perf: sock:inet_sock_set_state, tcp:tcp_destroy_sock",
+        "tcp_lifecycle_lost": 0,
+        "tcp_lifecycle_read_errors": 0
+      },
+      "map_failures": {
+        "diagnostic_admission": 0,
+        "flow_admission": 0,
+        "io_correlation": 0,
+        "notification": 13,
+        "socket_admission": 0,
+        "udp_tuple": 0
+      },
+      "recovery": {
+        "buffered": 2353,
+        "delivered": 2353
+      }
+    },
+    {
+      "arch": "386",
+      "exit": 1,
+      "binary_sha256": "b8ca4c872f7f56eb991cdb7ce9b190341399ec8710d222ac8bd4a46e7f7584b9",
+      "command": [
+        "python3",
+        "/home/vico/worktrees/dk-ebpf-l7-recovery/internal/plugins/externals/ebpf/vm/i386-smoke.py",
+        "--arch",
+        "386",
+        "--kernel",
+        "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/386-61/vmlinuz",
+        "--busybox",
+        "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/386-61/base-root/bin/busybox",
+        "--binary",
+        "/home/vico/labs/dk-ebpf-long-8a4bc8b9bc-20261028/datakit-ebpf-386",
+        "--rootfs",
+        "/home/vico/labs/dk-ebpf-acceptance-20261013/guests/386-61/base-root",
+        "--setup",
+        "/home/vico/labs/dk-ebpf-long-8a4bc8b9bc-20261028/setup-386",
+        "--nat",
+        "--nat-followup",
+        "--nat-identity",
+        "--soak-nat",
+        "--soak-http",
+        "--soak-seconds",
+        "600",
+        "--soak-concurrency",
+        "64",
+        "--duration",
+        "760",
+        "--connections",
+        "100",
+        "--l7",
+        "--l7-delay",
+        "50",
+        "--require-diagnostic-offsets",
+        "--cpus",
+        "4",
+        "--memory",
+        "768",
+        "--resource-sampling",
+        "15",
+        "--cpu-hotplug",
+        "--output",
+        "/home/vico/labs/dk-ebpf-long-8a4bc8b9bc-20261028/native-386-600"
+      ],
+      "application": {
+        "seconds": 600,
+        "concurrency": 64,
+        "connections": 35774,
+        "bytes_per_direction": 228794368,
+        "requests": 1787456
+      },
+      "artifacts": {
+        "/home/vico/labs/dk-ebpf-long-8a4bc8b9bc-20261028/386-run.log": "e7ddd028f9370d0f27ef0f6813b80b165f537a160cbb7b65813ac0975784392b",
+        "/home/vico/labs/dk-ebpf-long-8a4bc8b9bc-20261028/native-386-600/serial.log": "02d793e273fd6f4ed7d8c9d1dfbcc98221320819d813c75719ad6bdd212912a2",
+        "/home/vico/labs/dk-ebpf-long-8a4bc8b9bc-20261028/native-386-600/artifacts.log": "159ca4af001aee33898f3c13dbe83ca3d49b1e31153dfa8f3938524d3d1c93bd"
+      },
+      "closure": {
+        "VM_DONE": true,
+        "shutdown_timeout": false,
+        "soft_lockup": false,
+        "kernel_panic": false
+      },
+      "status": "failed; deferred by explicit user instruction",
+      "strict_client_http": {
+        "requests": 1787431,
+        "bytes_each_direction": 228791168
+      },
+      "strict_server_http": {
+        "requests": 1787456,
+        "bytes_each_direction": 228794368
+      },
+      "deficit": {
+        "requests": 25,
+        "bytes_each_direction": 3200
+      },
+      "netflow_accounting": "passed before strict HTTP validator failed",
+      "unproven_root_cause": "One API_USER_READ failure accompanies the client-only deficit; causality was not established before the investigation was deferred."
+    }
+  ],
+  "i386_memory_control": {
+    "binary_sha256": "b8ca4c872f7f56eb991cdb7ce9b190341399ec8710d222ac8bd4a46e7f7584b9",
+    "same_CPUs": 4,
+    "same_RAM_MiB": 1536,
+    "default_vmalloc_KiB": 122880,
+    "default_status": "L7 map creation ENOMEM, failed before full workload",
+    "expanded_kernel_parameter": "vmalloc=256M",
+    "expanded_vmalloc_KiB": 262144,
+    "expanded_status": "startup and strict 8-second/2-worker NAT/HTTP/hotplug check pass; causal control only",
+    "artifacts": {
+      "/home/vico/labs/dk-ebpf-long-8a4bc8b9bc-20261028/i386-memory-control.log": "546ff73e643b7f8d474c651771065796375a8e1d1d3db849b6a0cd00da4bf5bf",
+      "/home/vico/labs/dk-ebpf-long-8a4bc8b9bc-20261028/i386-expanded-control.log": "200266e460ecdb3d69c419e1fc2a309b28c3391476e19c6405e5bc072a2fd672",
+      "/home/vico/labs/dk-ebpf-long-8a4bc8b9bc-20261028/i386-vmalloc-256M-qemu-command.json": "6a19c45fe2e7269f463b4a16046a40a10a8195793539a35709edd2f19856a99f",
+      "/home/vico/labs/dk-ebpf-long-8a4bc8b9bc-20261028/i386-vmalloc-1536-control/serial.log": "e51ffe9ec230368319d21ca0f9c6d56a5c5ce087153e3d3253e52a075018e865",
+      "/home/vico/labs/dk-ebpf-long-8a4bc8b9bc-20261028/i386-vmalloc-1536-expanded/result.json": "65095dcca88c8f6274e62cfbbffa027a61e0e594f4648253c4ac658ea5b1d6e4",
+      "/home/vico/labs/dk-ebpf-long-8a4bc8b9bc-20261028/i386-vmalloc-1536-expanded/serial.log": "143f1fb3e1d590cf6f5ae12a70b5ce3cdc9281d69c8356cadbeae15ce92dd3bc"
+    }
+  },
+  "deferred": "Both i386 memory and L7 investigations explicitly paused by the user. No kernel-parameter change was applied to any host or testing cluster.",
+  "remaining_acceptance": [
+    "same-load baseline/candidate RSS/container/BPF/CPU/disk/loss/output comparison",
+    "final representative ARM/kernel/CNI acceptance, retaining historical 6.8/7.0 evidence",
+    "repeated i386 shutdown/hotplug investigation, deferred with other i386 work"
+  ]
+}

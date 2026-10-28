@@ -157,7 +157,7 @@ func TestConnWatcherProcessTaskDropsInvalidWatcher(t *testing.T) {
 	go func() {
 		watcher.processTask(connWatcherTask{
 			netdata: getNetwrkData(0),
-		})
+		}, &procwatch.GenerationLookup{})
 		close(done)
 	}()
 
@@ -268,7 +268,7 @@ func TestPopulateProcessInfoQueuesResolveOnCacheMiss(t *testing.T) {
 	}
 
 	conn := comm.ConnectionInfo{Pid: pid}
-	if ok := tracer.populateProcessInfo(&conn); !ok {
+	if ok := tracer.populateProcessInfo(&conn, 0, &procwatch.GenerationLookup{}); !ok {
 		t.Fatal("expected collectable process")
 	}
 	if conn.ProcessName != "" || conn.ServiceName != "" {
@@ -292,7 +292,7 @@ func TestPopulateProcessInfoUsesCachedProcessInfo(t *testing.T) {
 	resolveProcessIntoCatalog(t, tracer.catalog, pid)
 
 	conn := comm.ConnectionInfo{Pid: pid}
-	if ok := tracer.populateProcessInfo(&conn); !ok {
+	if ok := tracer.populateProcessInfo(&conn, 0, &procwatch.GenerationLookup{}); !ok {
 		t.Fatal("expected collectable process")
 	}
 	if conn.ProcessName != "python3" {
@@ -323,7 +323,7 @@ func TestPopulateProcessInfoDropsBlacklistedProcess(t *testing.T) {
 	resolveProcessIntoCatalog(t, tracer.catalog, pid)
 
 	conn := comm.ConnectionInfo{Pid: pid}
-	if ok := tracer.populateProcessInfo(&conn); ok {
+	if ok := tracer.populateProcessInfo(&conn, 0, &procwatch.GenerationLookup{}); ok {
 		t.Fatal("expected blacklisted process to be rejected immediately")
 	}
 	if conn.ProcessName != "" || conn.ServiceName != "" {
@@ -463,20 +463,26 @@ func TestConnWatcherQueueSizeIsClamped(t *testing.T) {
 	assert.Equal(t, maxConnWatcherQueueSize, connWatcherQueueSize())
 }
 
-func TestConnWatcherAppendTracePointsCapsBuffer(t *testing.T) {
-	watcher := &ConnWatcher{
-		trace:           &NetTrace{},
-		tracePointLimit: 2,
+func TestConnWatcherBuildTracePointsCapsBuffer(t *testing.T) {
+	watcher := &ConnWatcher{trace: &NetTrace{}, tracePointLimit: 2}
+	conn := &comm.ConnectionInfo{ProcessName: "fixture", ServiceName: "service"}
+	transaction := func() *protodec.ProtoData {
+		return &protodec.ProtoData{
+			HTTP:    &protodec.HTTPTransaction{Method: "GET", Path: "/", Status: 200},
+			L7Proto: protodec.ProtoHTTP, Direction: comm.DOut,
+		}
 	}
-
-	watcher.appendTracePoints([]*point.Point{nil, nil, nil})
+	dropped := transaction()
+	watcher.buildTracePoints([]*protodec.ProtoData{transaction(), transaction(), dropped}, conn)
 	if got := len(watcher.trace.ptsCur); got != 2 {
-		t.Fatalf("expected trace point buffer to be capped at 2, got %d", got)
+		t.Fatalf("trace point buffer=%d, want 2", got)
 	}
-
-	watcher.appendTracePoints([]*point.Point{nil})
+	if dropped.KVs != nil {
+		t.Fatal("rejected transaction constructed fields")
+	}
+	watcher.buildTracePoints([]*protodec.ProtoData{transaction()}, conn)
 	if got := len(watcher.trace.ptsCur); got != 2 {
-		t.Fatalf("expected full trace point buffer to remain capped, got %d", got)
+		t.Fatalf("full trace point buffer grew to %d", got)
 	}
 }
 
@@ -786,7 +792,7 @@ func TestFinalizePipeCloseReleasesQueuedData(t *testing.T) {
 	shard.ensureMaps()
 	shard.open[uniID] = pipe
 
-	trace.finalizePipeClose(uniID, pipe, false)
+	trace.finalizePipeClose(uniID, pipe)
 
 	if len(shard.open) != 0 {
 		t.Fatalf("expected pipe to be removed from open map, got %d entries", len(shard.open))
@@ -989,7 +995,7 @@ func TestAsyncQueueByteBudgetFollowsOwnership(t *testing.T) {
 	if watcher.queueBytes.Load() != before {
 		t.Fatal("failed enqueue changed ownership charge")
 	}
-	watcher.processTask(<-queue)
+	watcher.processTask(<-queue, &procwatch.GenerationLookup{})
 	if watcher.queueBytes.Load() != 0 {
 		t.Fatal("consumed event retained queue charge")
 	}

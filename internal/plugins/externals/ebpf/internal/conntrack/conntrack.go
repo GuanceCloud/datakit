@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/GuanceCloud/cliutils/logger"
+	"github.com/cilium/ebpf"
 	bpfutil "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
 	dkebpf "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/c"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/exporter"
@@ -331,7 +332,21 @@ func ConntrackHooksAvailable() (bool, string, error) {
 	return true, "", nil
 }
 
-func NewConntrackRuntime(patches []bpfutil.ConstantPatch) (*bpfutil.Runtime, error) {
+func localOutputProbes(available func(string) (bool, error)) []*bpfutil.HookSpec {
+	var probes []*bpfutil.HookSpec
+	for _, hook := range []struct{ symbol, program string }{
+		{"__ip_local_out", "kprobe___ip_local_out"},
+		{"__ip6_local_out", "kprobe___ip6_local_out"},
+		{"ip6_xmit", "kprobe__ip6_xmit"},
+	} {
+		if ok, err := available(hook.symbol); err == nil && ok {
+			probes = append(probes, &bpfutil.HookSpec{ID: bpfutil.HookID{Program: hook.program}})
+		}
+	}
+	return probes
+}
+
+func NewConntrackRuntime(patches []bpfutil.ConstantPatch, shared ...map[string]*ebpf.Map) (*bpfutil.Runtime, error) {
 	natHook := "nf_nat_packet"
 	if available, err := bpfutil.HasKernelSymbol("nf_nat_manip_pkt"); err == nil && available {
 		natHook = "nf_nat_manip_pkt"
@@ -349,13 +364,7 @@ func NewConntrackRuntime(patches []bpfutil.ConstantPatch) (*bpfutil.Runtime, err
 		{ID: bpfutil.HookID{Program: "kprobe__" + natHook}},
 		{ID: bpfutil.HookID{Program: "kprobe__nf_ct_delete"}},
 	}
-	if natHook == "nf_nat_manip_pkt" {
-		for _, symbol := range []string{"__ip_local_out", "__ip6_local_out"} {
-			if available, err := bpfutil.HasKernelSymbol(symbol); err == nil && available {
-				probes = append(probes, &bpfutil.HookSpec{ID: bpfutil.HookID{Program: "kprobe_" + symbol}})
-			}
-		}
-	}
+	probes = append(probes, localOutputProbes(bpfutil.HasKernelSymbol)...)
 	if available, err := bpfutil.HasKernelSymbol("nf_conntrack_free"); err == nil && available {
 		probes = append(probes, &bpfutil.HookSpec{ID: bpfutil.HookID{Program: "kprobe__nf_conntrack_free"}})
 	}
@@ -385,7 +394,18 @@ func NewConntrackRuntime(patches []bpfutil.ConstantPatch) (*bpfutil.Runtime, err
 			conntrackTupleMapName: conntrackTupleMapMaxEntries(),
 			ownerMapName:          conntrackTupleMapMaxEntries(),
 			revisionMapName:       conntrackTupleMapMaxEntries(),
+			"bpfmap_sockets":      1,
+			"bpfmap_flows":        1,
 		},
+	}
+
+	if len(shared) > 0 {
+		loadSpec.MapReplacements = shared[0]
+		for _, name := range []string{"bpfmap_sockets", "bpfmap_flows"} {
+			if mp := shared[0][name]; mp != nil {
+				loadSpec.MapMaxEntries[name] = mp.MaxEntries()
+			}
+		}
 	}
 
 	bufLoader := dkebpf.ConntrackBin
@@ -439,4 +459,35 @@ func nativeConntrackHooks(hooks HookSelection, arch string) HookSelection {
 		hooks.InsertSymbol = native[0]
 	}
 	return hooks
+}
+
+// AttachIPVSEvidence adds the complete packet/publication scope as one optional
+// group. Partial attachment is removed so ordinary netfilter NAT stays usable.
+func AttachIPVSEvidence(rt *bpfutil.Runtime) bool {
+	hooks := []bpfutil.HookSpec{
+		{ID: bpfutil.HookID{Program: "kprobe__ip_vs_update_conntrack"}, KernelSymbol: "ip_vs_update_conntrack"},
+		{ID: bpfutil.HookID{Program: "kretprobe__ip_vs_update_conntrack"}, KernelSymbol: "ip_vs_update_conntrack"},
+		{ID: bpfutil.HookID{Program: "kprobe__nf_conntrack_alter_reply"}, KernelSymbol: "nf_conntrack_alter_reply"},
+		{ID: bpfutil.HookID{Program: "kprobe__ipvs_nfct_layout"}, KernelSymbol: "nf_conntrack_alter_reply"},
+	}
+	for _, symbol := range []string{"ip_vs_update_conntrack", "nf_conntrack_alter_reply"} {
+		if ok, err := bpfutil.HasKernelSymbol(symbol); err != nil || !ok {
+			return false
+		}
+	}
+	attached := []bpfutil.HookID{}
+	for _, hook := range hooks {
+		if err := rt.AttachHook(hook); err != nil {
+			for _, id := range attached {
+				if closeErr := rt.DetachHookSpec(id); closeErr != nil {
+					log.Warnf("remove partial IPVS hook: %v", closeErr)
+				}
+			}
+			log.Warnf("IPVS conntrack evidence unavailable: %v", err)
+			return false
+		}
+		attached = append(attached, hook.ID)
+	}
+	log.Info("IPVS packet/reply publication evidence enabled")
+	return true
 }

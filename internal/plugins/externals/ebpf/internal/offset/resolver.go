@@ -26,10 +26,29 @@ type HTTPFlowOffsetPlan struct {
 }
 
 func ResolveKernelOffsets(saved *OffsetGuessC, wantTCPSeq bool, ipv6Disabled bool) (*KernelOffsetPlan, error) {
-	return resolveKernelOffsets(saved, wantTCPSeq, ipv6Disabled, confirmKernelOffsets)
+	return resolveKernelOffsets(saved, wantTCPSeq, ipv6Disabled, confirmKernelOffsets, GuessOffsetTCPSeq)
 }
 
-func resolveKernelOffsets(saved *OffsetGuessC, wantTCPSeq, ipv6Disabled bool, confirm func(*OffsetGuessC, bool, bool) (*KernelOffsetPlan, error)) (*KernelOffsetPlan, error) {
+func resolveKernelOffsets(saved *OffsetGuessC, wantTCPSeq, ipv6Disabled bool, confirm func(*OffsetGuessC, bool, bool) (*KernelOffsetPlan, error), resolveSeq func([]bpfutil.ConstantPatch) ([]bpfutil.ConstantPatch, *OffsetTCPSeqC, error)) (*KernelOffsetPlan, error) {
+	layout := cachedKernelLayout()
+	if currentKernelBTF(layout) && layout.guessErr == nil && len(layout.missing) == 0 {
+		guess := ApplyBTFOffsetToGuess(layout.guess)
+		if wantTCPSeq && layout.seqErr == nil && layout.seq != nil {
+			SetTCPSeqOffset(guess, layout.seq)
+		}
+		if kernelOffsetsReady(guess, false, ipv6Disabled) {
+			l.Infof("resolved kernel offsets from current kernel BTF: %s", layout.source)
+			// Missing optional continuity must not restart or block base accounting.
+			if wantTCPSeq && !kernelOffsetsReady(guess, true, ipv6Disabled) {
+				return completeKernelOffsetPlan(guess, true, resolveSeq), nil
+			}
+			patches := NewConstEditor(guess)
+			if wantTCPSeq {
+				patches = append(patches, NewConstEditorTCPSeq(GetTCPSeqOffset(guess))...)
+			}
+			return &KernelOffsetPlan{Guess: guess, Patches: patches}, nil
+		}
+	}
 	merged := newGuessStatus()
 	if saved != nil {
 		copyOffset(saved, &merged)
@@ -44,9 +63,16 @@ func resolveKernelOffsets(saved *OffsetGuessC, wantTCPSeq, ipv6Disabled bool, co
 			l.Debugf("load kernel offsets from BTF failed: %v", err)
 		}
 	}
-	// BTF and caches only seed the search. A complete-looking layout can still
-	// address an unrelated field, especially in vendor kernels.
+	// Caches and external or incomplete BTF remain candidates until confirmed
+	// against real sockets. Only the running kernel's complete BTF is direct.
 	return confirm(&merged, wantTCPSeq, ipv6Disabled)
+}
+
+// sysfs exposes the running kernel's own types. Named files and overrides
+// may describe a different build, so they still require live confirmation.
+func currentKernelBTF(layout *kernelLayout) bool {
+	return layout != nil && layout.loadErr == nil && layout.source != nil &&
+		layout.source.Method == "sysfs" && layout.source.Path == "/sys/kernel/btf/vmlinux"
 }
 
 func confirmKernelOffsets(merged *OffsetGuessC, wantTCPSeq, ipv6Disabled bool) (*KernelOffsetPlan, error) {
@@ -76,7 +102,7 @@ func completeKernelOffsetPlan(guess *OffsetGuessC, wantTCPSeq bool, resolveSeq f
 	patches := NewConstEditor(guess)
 	plan := &KernelOffsetPlan{Guess: guess, Patches: patches}
 	if wantTCPSeq {
-		_, seqOffset, err := resolveSeq(patches)
+		seqPatches, seqOffset, err := resolveSeq(patches)
 		if err != nil {
 			// Application continuity is optional; independently verified accounting
 			// remains usable. Never retain an unconfirmed sequence candidate.
@@ -85,12 +111,22 @@ func completeKernelOffsetPlan(guess *OffsetGuessC, wantTCPSeq bool, resolveSeq f
 			return plan
 		}
 		SetTCPSeqOffset(guess, seqOffset)
-		plan.Patches = append(patches, NewConstEditorTCPSeq(seqOffset)...)
+		plan.Patches = append(patches, seqPatches...)
 	}
 	return plan
 }
 
 func ResolveConntrackOffsets(saved *OffsetConntrackC) (*ConntrackOffsetPlan, error) {
+	return resolveConntrackOffsets(saved, GuessOffsetConntrack)
+}
+
+func resolveConntrackOffsets(saved *OffsetConntrackC, confirm func(*OffsetConntrackC) ([]bpfutil.ConstantPatch, *OffsetConntrackC, error)) (*ConntrackOffsetPlan, error) {
+	layout := cachedKernelLayout()
+	if currentKernelBTF(layout) && layout.conntrackErr == nil && conntrackOffsetsReady(layout.conntrack) {
+		guess := *layout.conntrack
+		l.Infof("resolved conntrack offsets from current kernel BTF: %s", layout.source)
+		return &ConntrackOffsetPlan{Guess: &guess, Patches: newConntrackConstEditor(&guess)}, nil
+	}
 	merged := newGuessConntrack()
 	if saved != nil {
 		copyOffsetCT(saved, &merged)
@@ -105,7 +141,7 @@ func ResolveConntrackOffsets(saved *OffsetConntrackC) (*ConntrackOffsetPlan, err
 		l.Debugf("load conntrack offsets from BTF failed: %v", err)
 	}
 
-	patches, guess, err := GuessOffsetConntrack(&merged)
+	patches, guess, err := confirm(&merged)
 	if err != nil {
 		return nil, err
 	}
@@ -120,6 +156,16 @@ func ResolveHTTPFlowOffsets(status *OffsetGuessC) (*HTTPFlowOffsetPlan, error) {
 		return nil, fmt.Errorf("HTTP flow requires validated kernel offsets")
 	}
 	seed := *status
+	layout := cachedKernelLayout()
+	if currentKernelBTF(layout) && layout.httpErr == nil && layout.http != nil {
+		patches := NewConstHTTPEditor(layout.http)
+		ApplyConstantPatches(&seed, patches)
+		if httpFlowOffsetsReady(&seed) {
+			ApplyConstantPatches(status, patches)
+			l.Infof("resolved HTTP flow offsets from current kernel BTF: %s", layout.source)
+			return &HTTPFlowOffsetPlan{Patches: patches}, nil
+		}
+	}
 	if !httpFlowOffsetsReady(&seed) {
 		if btfOffset, source, err := GetHTTPFlowOffsetFromBTF(); err == nil {
 			ApplyConstantPatches(&seed, NewConstHTTPEditor(btfOffset))

@@ -22,6 +22,14 @@ struct dk_trace_sock_state
     __s32 newstate;
 };
 
+/* tcp_event_sk_skb stores the skb pointer before the socket pointer. */
+struct dk_trace_tcp_retransmit
+{
+    __u64 common;
+    dk_kernel_ulong skbaddr;
+    dk_kernel_ulong skaddr;
+};
+
 /* Register values are unsigned addresses; signed syscall results need widening.
  */
 #define DK_REGS_RC_SIGNED(x) ((__s64)(dk_kernel_long)PT_REGS_RC(x))

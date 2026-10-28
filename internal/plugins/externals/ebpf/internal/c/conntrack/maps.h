@@ -3,6 +3,11 @@
 #include "bpf_helpers.h"
 #include "utils.h"
 
+/* Reuse the authoritative socket generation and flow storage. NAT evidence
+ * must outlive conntrack removal while its flow awaits userspace consumption. */
+BPF_HASH_MAP(bpfmap_sockets, __u64, struct socket_identity, 65536);
+BPF_HASH_MAP(bpfmap_flows, struct flow_key, struct flow_snapshot, 65536);
+
 /* An index only points to packet-proven ownership. Conflicts belong to one
  * tuple, never to every connection in a namespace. */
 BPF_HASH_MAP(bpfmap_conntrack_tuple, struct nf_origin_tuple, struct nat_index, 65535);

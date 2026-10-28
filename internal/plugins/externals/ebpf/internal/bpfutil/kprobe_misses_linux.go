@@ -19,6 +19,9 @@ func KprobeMisses(prefix string) (map[string]uint64, bool) {
 		if err != nil {
 			continue
 		}
+		if !bytes.Contains(events, []byte(":"+prefix+"_")) {
+			return nil, false
+		}
 		profile, err := ReadFileLimit(filepath.Join(dir, "kprobe_profile"), 1<<20)
 		if err != nil {
 			continue

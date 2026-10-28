@@ -120,29 +120,33 @@ const sampleConfig = `
   #
   metric_exclude_list = [""]
 
-  ## Set dbm to true to collect database activity 
+  ## Master switch for the SQL statistics, execution plans, and session activity configured below
   dbm = false
 
-  ## Config dbm metric 
+  ## Collect SQL execution statistics from pg_stat_statements: calls, execution time, rows processed, etc.
   [inputs.postgresql.dbm_metric]
     enabled = true
     interval = "60s"
     ## Maximum number of normalized SQL bytes stored in the query_text tag (default: 512, maximum: 1024).
     query_text_max_bytes = 512
   
-  ## Config dbm sample 
+  ## Collect execution plans for sampled SQL to inspect scan, join, and other plan operations
   [inputs.postgresql.dbm_sample]
     enabled = true
     ## @param explain_cache_ttl - duration - optional - default: "10m"
-    ## TTL for explain-rate cache.
+    ## Do not fetch another execution plan for the same SQL within this window.
     explain_cache_ttl = "10m"
     ## @param plan_cache_ttl - duration - optional - default: "1h"
-    ## Do not re-emit the same execution plan within this window.
+    ## Do not report the same execution plan for the same SQL again within this window.
     plan_cache_ttl = "1h"
+    ## Optional explain-plan helper (schema.function).
+    ## Unset or empty uses datakit.explain_statement.
+    # explain_function = "datakit.explain_statement"
 
-  ## Config dbm activity
+  ## Collect session activity snapshots from pg_stat_activity: SQL, session states, wait events, blocking, etc.
   [inputs.postgresql.dbm_activity]
     enabled = true
+    ## Session sampling interval, also used for execution plan collection
     interval = "10s"
 
   ## Config database discovery. 
@@ -1394,7 +1398,12 @@ func (ipt *Input) initCfg() {
 				TTL:  int64(explainCacheTTL.Seconds()),
 			}
 			ipt.DbmSample.explainErrorCache = expirable.NewLRU[string, struct{}](5000, nil, 24*time.Hour)
-			if i, err := NewExplainParameterizedQueries(ipt, "datakit.explain_statement"); err != nil {
+
+			ipt.DbmSample.ExplainFunction = strings.TrimSpace(ipt.DbmSample.ExplainFunction)
+			if ipt.DbmSample.ExplainFunction == "" {
+				ipt.DbmSample.ExplainFunction = defaultExplainFunction
+			}
+			if i, err := NewExplainParameterizedQueries(ipt, ipt.DbmSample.ExplainFunction); err != nil {
 				l.Warnf("failed to init explain parameterized queries: %s", err.Error())
 			} else {
 				ipt.DbmSample.explainParameterizedInstance = i
@@ -1838,6 +1847,7 @@ func NewInput(service Service) *Input {
 		},
 		DbmSample: dbmSample{
 			Enabled:         true,
+			ExplainFunction: defaultExplainFunction,
 			ExplainCacheTTL: datakit.Duration{Duration: 10 * time.Minute},
 			PlanCacheTTL:    datakit.Duration{Duration: time.Hour},
 		},

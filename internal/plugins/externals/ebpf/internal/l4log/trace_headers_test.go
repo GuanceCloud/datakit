@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
+	"unsafe"
 
 	"github.com/GuanceCloud/cliutils/point"
 	"golang.org/x/net/http2"
@@ -536,13 +538,14 @@ func TestHTTP2LogFlushesTraceHeadersToPoint(t *testing.T) {
 	}
 	payload := buildTestH2HeadersPayload(t, headers)
 	value := &PValue{
-		sMACEQ: true,
+		sMACEQ:    true,
+		http2Info: NewH2Log(),
 		tcpInfo: TCPLog{
 			direction: directionOutgoing,
 		},
 	}
 
-	if !value.http2Info.ShouldHandle(directionTX, payload) {
+	if !value.http2Info.ShouldHandle(directionTX, payload, 0) {
 		t.Fatal("expected HTTP2 log to handle client preface")
 	}
 	value.http2Info.Handle(directionTX, payload, int64(len(payload)), &PktTCPHdr{Seq: 100, TS: 200}, nil, 0, 1)
@@ -559,12 +562,10 @@ func TestHTTP2LogFlushesTraceHeadersToPoint(t *testing.T) {
 		nsUID:        "ns-h2",
 		ifaceNameMAC: [2]string{"eth0", "aa:bb:cc:dd:ee:ff"},
 	}
-	pts, err := conns.netlogConv2Point(&PMeta{
+	snapshot := conns.detachNetworkLog(&PMeta{
 		SrcIP: "10.0.0.1", DstIP: "10.0.0.2", SrcPort: 12345, DstPort: 8080,
-	}, value, point.CommonLoggingOptions(), true, nil)
-	if err != nil {
-		t.Fatalf("unexpected conversion error: %v", err)
-	}
+	}, value, true, time.Now().UnixNano(), nil)
+	pts := snapshot.points(point.CommonLoggingOptions(), conns.nsUID)
 	if len(pts) != 1 {
 		t.Fatalf("expected one log point, got %d", len(pts))
 	}
@@ -592,10 +593,10 @@ func TestHTTP2LogFlushesTraceHeadersToPoint(t *testing.T) {
 
 func TestHTTP2LogShouldHandlePrefaceOnly(t *testing.T) {
 	var h2log HTTP2Log
-	if h2log.ShouldHandle(directionRX, _http2Magic) {
-		t.Fatal("server-to-client preface must not start HTTP2 detection")
+	if !h2log.ShouldHandle(directionRX, _http2Magic, 0) {
+		t.Fatal("received client preface must start server-side HTTP2 detection")
 	}
-	if h2log.ShouldHandle(directionTX, []byte("GET / HTTP/1.1\r\n\r\n")) {
+	if h2log.ShouldHandle(directionTX, []byte("GET / HTTP/1.1\r\n\r\n"), 0) {
 		t.Fatal("HTTP/1 payload must not start HTTP2 detection")
 	}
 
@@ -607,11 +608,11 @@ func TestHTTP2LogShouldHandlePrefaceOnly(t *testing.T) {
 	})
 	first := splitPayload[:4]
 	second := splitPayload[4:]
-	if !split.ShouldHandle(directionTX, first) {
+	if !split.ShouldHandle(directionTX, first, 0) {
 		t.Fatal("expected split client preface to start HTTP2 detection")
 	}
 	split.Handle(directionTX, first, int64(len(first)), &PktTCPHdr{Seq: 100, TS: 1}, nil, 0, 1)
-	if !split.ShouldHandle(directionTX, second) {
+	if !split.ShouldHandle(directionTX, second, 0) {
 		t.Fatal("expected buffered preface state to keep handling")
 	}
 	split.Handle(directionTX, second, int64(len(second)), &PktTCPHdr{Seq: 104, TS: 2}, nil, 0, 1)
@@ -755,5 +756,16 @@ func assertKVInt(t *testing.T, kvs point.KVs, key string, want int64) {
 
 	if got := kvs.Get(key); got == nil || got.GetI() != want {
 		t.Fatalf("unexpected %s field: got %+v, want %d", key, got, want)
+	}
+}
+
+func TestRecordedHeaderDoesNotRetainTruncatedBacking(t *testing.T) {
+	input := strings.Repeat("x", 32<<10)
+	got := normalizeL7LogHeaderValue(input)
+	if len(got) != maxL7HeaderValueLen {
+		t.Fatal("header limit changed")
+	}
+	if unsafe.StringData(got) == unsafe.StringData(input) {
+		t.Fatal("short value retained oversized source allocation")
 	}
 }

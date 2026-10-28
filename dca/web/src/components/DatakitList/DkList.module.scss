@@ -170,3 +170,12 @@
     line-height: 24px;
   }
 }
+.heading { margin: 4px 0 18px; h1 { font-size: 27px; margin: 0 0 6px; color: #202936; font-weight: 650; } p { color: #8390a2; margin: 0; font-size: 14px; } }
+.container { padding: 24px 26px; min-height: 100%; box-sizing: border-box;
+  .search.item { background: #fff; padding: 16px; height: auto; border: 1px solid #e0e5ed; border-bottom: 0; border-radius: 6px 6px 0 0; }
+  .operation { background: #fff; padding: 12px 16px; border: 1px solid #e0e5ed; border-top: 0; border-bottom: 0; }
+  .list-container { background: #fff; border: 1px solid #e0e5ed; border-top: 0; border-radius: 0 0 6px 6px; padding-bottom: 0; overflow: hidden; flex: 0 0 auto; }
+  :global(.ant-table-thead > tr > th) { background: #f7f9fc; color: #68768b; font-weight: 500; }
+  :global(.ant-pagination) { padding: 0 16px; }
+}
+@media (max-width: 760px) { .container { padding: 18px 14px; } }

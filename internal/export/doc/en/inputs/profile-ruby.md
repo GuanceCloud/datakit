@@ -3,7 +3,6 @@ title     : 'Profiling Ruby'
 summary   : 'Profile Ruby applications'
 tagsGroup: 'Observability Tools'
 tags:
-  - 'LANGUAGE'
   - 'PROFILE'
 __int_icon: 'icon/profiling'
 ---

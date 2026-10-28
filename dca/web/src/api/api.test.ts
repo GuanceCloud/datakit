@@ -2,14 +2,28 @@ jest.mock('src/store/baseApi', () => ({
   getMsg: jest.fn((err) => err.message || err.errorCode),
 }));
 
-import { downloadLogFile, getDatakitConfig, getLogTail, saveDatakitConfig } from './api';
+import { changeSNMPProfile, downloadLogFile, getDatakitConfig, getLogTail, getSNMPProfile, getSNMPProfiles, reloadSNMPDatakit, saveDatakitConfig } from './api';
 import { type IDatakit } from '../store/type';
 
 describe('datakit api query params', () => {
   const datakit = { id: 'dk-1' } as IDatakit;
 
+  beforeEach(() => {
+    require('src/store/baseApi').getMsg.mockImplementation((err: any) => err.message || err.errorCode);
+  });
+
   afterEach(() => {
     jest.restoreAllMocks();
+  });
+
+  it.each(['list', 'detail', 'save', 'reload'])('preserves the unsupported error code for SNMP %s', async operation => {
+    jest.spyOn(global, 'fetch').mockResolvedValue({ status: 200,
+      json: async () => ({ code: 500, success: false, errorCode: 'invalid.action', message: 'legacy action unavailable' }),
+    } as Response);
+    const profile = { fileName: 'custom.yaml', category: 'custom' as const, path: '/profiles/custom.yaml', revision: 'r1' };
+    const result = operation === 'list' ? await getSNMPProfiles(datakit) : operation === 'detail' ? await getSNMPProfile(datakit, profile)
+      : operation === 'save' ? await changeSNMPProfile(datakit, profile, 'save') : await reloadSNMPDatakit(datakit);
+    expect(result).toEqual(['legacy action unavailable', null, 'invalid.action']);
   });
 
   it('encodes query parameter values', async () => {
@@ -28,6 +42,25 @@ describe('datakit api query params', () => {
     expect(url).toContain('datakit_id=dk-1');
     expect(url).toContain('path=%2Fusr%2Flocal%2Fdatakit%2Fconf.d%2Fa%26b%20%231.conf');
     expect(url).not.toContain('/usr/local/datakit/conf.d/a&b #1.conf');
+  });
+
+  it('recognizes browser session expiry while preserving the DataKit token distinction', async () => {
+    const { getMsg } = require('src/store/baseApi');
+    getMsg.mockImplementation((err: any) => err.message || err.errorCode);
+    const listener = jest.fn();
+    window.addEventListener('dca-session-expired', listener);
+    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({ status: 200,
+      json: async () => ({ code: 401, success: false, errorCode: 'session.expired' }),
+    } as Response);
+    const [expired] = await getDatakitConfig(datakit, '/config.conf');
+    expect(expired).toBe('session.expired');
+    expect(listener).toHaveBeenCalledTimes(1);
+    fetchMock.mockResolvedValue({ status: 200,
+      json: async () => ({ code: 401, success: false, errorCode: 'datakit.token.invalid' }),
+    } as Response);
+    await getDatakitConfig(datakit, '/config.conf');
+    expect(listener).toHaveBeenCalledTimes(1);
+    window.removeEventListener('dca-session-expired', listener);
   });
 
   it('does not log request bodies on successful requests', async () => {

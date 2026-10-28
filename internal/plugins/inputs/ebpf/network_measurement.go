@@ -17,7 +17,7 @@ type NetworkDiagnosticM struct{}
 
 func (*NetworkDiagnosticM) Info() *inputs.MeasurementInfo {
 	fields := map[string]interface{}{}
-	for _, name := range []string{"diagnostics_enabled", "tcp_socket_errno_available", "tcp_queue_snapshots_available", "udp_collection_available", "udp6_counters_available", "dns_capture_available", "namespace_full_scan_available", "kprobe_profile_available", "listener_queue_snapshots_available", "interface_counters_available", "interface_full_scan_available", "tcp_state_changes_available", "tcp_socket_destroy_available", "tcp_rto_timer_fires_available", "tcp_probe0_calls_available", "tcp_active_reset_calls_available", "tcp_received_resets_available", "tcp_lifecycle_cpu_coverage_available"} {
+	for _, name := range []string{"diagnostics_enabled", "tcp_socket_errno_available", "tcp_queue_snapshots_available", "tcp_retransmit_counter_available", "tcp_retransmit_events_available", "udp_collection_available", "udp6_counters_available", "dns_capture_available", "namespace_full_scan_available", "kprobe_profile_available", "listener_queue_snapshots_available", "interface_counters_available", "interface_full_scan_available", "tcp_state_changes_available", "tcp_socket_destroy_available", "tcp_rto_timer_fires_available", "tcp_probe0_calls_available", "tcp_active_reset_calls_available", "tcp_received_resets_available", "tcp_lifecycle_cpu_coverage_available"} {
 		fields[name] = &inputs.FieldInfo{DataType: inputs.Bool, Type: inputs.Gauge, Unit: inputs.Bool, Desc: "Availability of this evidence channel; missing or false does not mean no network faults."}
 	}
 	for _, name := range []string{"connection_evidence_complete", "problem_groups", "diagnostic_state_bytes", "diagnostic_queue_bytes", "diagnostic_queue_oldest_age_seconds", "netflow_pending_bytes", "netflow_pending_batches", "netflow_queue_oldest_age_seconds", "namespace_candidates", "namespace_samples", "namespace_counter_sample_at_ns", "interface_namespaces_sampled", "interfaces_expected", "interfaces_sampled", "diagnostic_max_groups", "diagnostic_log_bytes_per_minute", "diagnostic_log_points_per_minute", "sample_at_ns", "sample_age_seconds"} {
@@ -71,7 +71,11 @@ type NetworkEventM struct{}
 func (*NetworkEventM) Info() *inputs.MeasurementInfo {
 	fields := map[string]interface{}{}
 	for _, name := range []string{"message", "collector_session", "event_id", "scope", "netns", "process_name", "service", "transport", "conn_side", "local_ip", "remote_ip", "event_status", "status", "interface"} {
-		fields[name] = &inputs.FieldInfo{DataType: inputs.String, Type: inputs.String, Unit: inputs.NoUnit, Desc: "Network evidence context. message contains ebpf_network_event/v1 and up to three representative samples. event_status is observed, ongoing, or recovered."}
+		fields[name] = &inputs.FieldInfo{DataType: inputs.String, Type: inputs.String, Unit: inputs.NoUnit, Desc: "Network evidence context. message contains ebpf_network_event/v1 and up to three representative samples. event_status is observed, ongoing, recovered, or closed. Severe connection issues retain up to three snapshots for one connection."}
+	}
+	fields["connection_id"] = &inputs.FieldInfo{DataType: inputs.String, Type: inputs.String, Unit: inputs.NoUnit, Desc: "Socket-generation identity for tcp_connection_issue logs; a field, never a metric tag."}
+	for _, name := range []string{"k8s_pod_name", "k8s_namespace", "k8s_workload_name"} {
+		fields[name] = &inputs.FieldInfo{DataType: inputs.String, Type: inputs.String, Unit: inputs.NoUnit, Desc: "Local Pod ownership from the cached PID mapping when a severe connection issue first appears. Retained through closure; omitted when no mapping is available. Log fields, never metric tags."}
 	}
 	for _, name := range []string{"pid", "service_port", "occurrences", "occurrences_total", "first_seen_ns", "last_seen_ns"} {
 		fields[name] = &inputs.FieldInfo{DataType: inputs.Int, Type: inputs.Gauge, Unit: inputs.NoUnit, Desc: "Context or observed event count, not unique connections. Timestamps are Unix nanoseconds."}

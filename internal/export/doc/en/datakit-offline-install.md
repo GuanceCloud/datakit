@@ -171,11 +171,11 @@ The address of the following files can be downloaded through wget and other down
 
 After downloading, you should have a few files as below (*[OS-ARCH]* here refers to the platform-specific installation package):
 
-- *datakit-[OS-ARCH].tar.gz*
-- *dk_upgrader-[OS-ARCH].tar.gz*
+- *datakit-[OS-ARCH]-{{.Version}}.tar.gz*
+- *dk_upgrader-[OS-ARCH]-{{.Version}}.tar.gz*
 - *installer-[OS-ARCH]` or `installer-[OS-ARCH].exe*
 - *data.tar.gz*
-- *datakit-apm-inject-[OS-ARCH].tar.gz*
+- *datakit-apm-inject-[OS-ARCH]-{{.Version}}.tar.gz*
 
 Copy these files to the corresponding machine (via USB flash drive or `scp` and other commands).
 
@@ -374,6 +374,17 @@ nginx -s reload # reload configuration
       wget https://static.<<<custom_key.brand_main_domain>>>${sources[$i]} -O ${sources[$i]}
     done
     ```
+
+Keep the version in the `dk_upgrader` package name and match it to the DataKit version being installed, for example *dk_upgrader-linux-amd64-{{.Version}}.tar.gz*. The installer downloads the versioned package first. Only if that file returns HTTP 404 does it try *dk_upgrader-linux-amd64.tar.gz* in the same directory, for compatibility with older offline sources that only provide the package without a version suffix.
+
+If an older installer still requests the `dk_upgrader` package without a version suffix and receives HTTP 404, copy the matching versioned package on the file server to provide a compatibility file. For Linux amd64 with files stored in */datakit*, run:
+
+```shell
+cp /datakit/dk_upgrader-linux-amd64-{{.Version}}.tar.gz \
+   /datakit/dk_upgrader-linux-amd64.tar.gz
+```
+
+Confirm that `http://[Nginx-Server]:8080/datakit/dk_upgrader-linux-amd64.tar.gz` is downloadable, then rerun the original installation command. Substitute the appropriate OS and architecture for other platforms.
 
 #### Install {#advance-install}
 

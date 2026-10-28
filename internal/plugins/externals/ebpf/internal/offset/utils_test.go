@@ -375,3 +375,44 @@ func TestNamespaceCandidateUsesNativePointerStride(t *testing.T) {
 	assert.Zero(t, check.sknetOk)
 	assert.Zero(t, check.netnsInumOk)
 }
+
+func TestNestedNamespaceOffsetDoesNotDiscardValidPointer(t *testing.T) {
+	conn := &Conninfo{NetNS: 4026533000}
+	base := &OffsetGuessC{offset_sk_net: 48, offset_ns_common_inum: 276}
+	check := &OffsetCheck{}
+	assert.False(t, tryGuess(base, check, conn, GUESS_NS_COMMON_INUM))
+	assert.Equal(t, uint64(48), base.offset_sk_net)
+	assert.Equal(t, uint64(280), base.offset_ns_common_inum)
+	base.netns = conn.NetNS
+	assert.True(t, tryGuess(base, check, conn, GUESS_NS_COMMON_INUM))
+	assert.Equal(t, uint64(48), base.offset_sk_net)
+	ct := &OffsetConntrackC{offset_ct_net: 144, offset_ct_ns_common_inum: 276}
+	assert.False(t, tryGuessConntrack(ct, check, conn, GUESS_NS_COMMON_INUM))
+	assert.Equal(t, uint64(144), ct.offset_ct_net)
+	assert.Equal(t, uint64(280), ct.offset_ct_ns_common_inum)
+	ct.netns = conn.NetNS
+	assert.True(t, tryGuessConntrack(ct, check, conn, GUESS_NS_COMMON_INUM))
+	assert.Equal(t, uint64(144), ct.offset_ct_net)
+}
+
+func TestNamespaceInodeSearchKeepsExistingTotalBudget(t *testing.T) {
+	stride := uint64(8)
+	if runtime.GOARCH == "386" {
+		stride = 4
+	}
+	conn := &Conninfo{NetNS: 4026533000}
+	for _, readError := range []int64{0, ERR_G_SK_NET} {
+		base := &OffsetGuessC{offset_sk_net: 48, offset_ns_common_inum: MAXOFFSET, err: readError}
+		ct := &OffsetConntrackC{offset_ct_net: 144, offset_ct_ns_common_inum: MAXOFFSET, err: readError}
+		check := &OffsetCheck{sknetOk: 3, netnsInumOk: 3, ctNetOk: 3}
+		assert.False(t, tryGuess(base, check, conn, GUESS_NS_COMMON_INUM))
+		assert.Equal(t, uint64(48)+stride, base.offset_sk_net)
+		assert.Zero(t, base.offset_ns_common_inum)
+		assert.Zero(t, check.sknetOk)
+		assert.Zero(t, check.netnsInumOk)
+		assert.False(t, tryGuessConntrack(ct, check, conn, GUESS_NS_COMMON_INUM))
+		assert.Equal(t, uint64(144)+stride, ct.offset_ct_net)
+		assert.Zero(t, ct.offset_ct_ns_common_inum)
+		assert.Zero(t, check.ctNetOk)
+	}
+}

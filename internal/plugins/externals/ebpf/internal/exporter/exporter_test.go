@@ -3,6 +3,7 @@ package exporter
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -158,7 +159,7 @@ func TestSenderRetriesIdenticalPayload(t *testing.T) {
 }
 
 func TestSenderMemoryBudgetIncludesInflight(t *testing.T) {
-	sender := &Sender{ctx: context.Background(), ch: make(chan *task, 2), maxQueueBytes: 4}
+	sender := &Sender{ctx: context.Background(), ch: make(chan *task, 2), maxQueueBytes: 4, enqueueTimeout: time.Millisecond}
 	first := &task{payload: []byte("four"), points: 1}
 	_, err := sender.enqueueTask(first)
 	require.NoError(t, err)
@@ -268,4 +269,107 @@ func TestMinuteSamplingBudgetCanUseSubPercentRate(t *testing.T) {
 	cat := point.Logging.String()
 	rates := calRate(map[string]float64{cat: 0}, map[string]float64{cat: 1_000_000}, map[string]float64{cat: 100})
 	require.Equal(t, 0.0001, rates[cat])
+}
+
+func TestSenderWaitsForByteBudgetAndWakesAllProducers(t *testing.T) {
+	sender := &Sender{ctx: context.Background(), ch: make(chan *task, 4), maxQueueBytes: 10, enqueueTimeout: time.Second}
+	first := &task{payload: make([]byte, 10), points: 1}
+	_, err := sender.enqueueTask(first)
+	require.NoError(t, err)
+	<-sender.ch // The in-flight request keeps the byte reservation.
+	results := make(chan error, 3)
+	for i := 0; i < 3; i++ {
+		go func() {
+			_, err := sender.enqueueTask(&task{payload: []byte("x"), points: 1})
+			results <- err
+		}()
+	}
+	require.Eventually(t, func() bool {
+		sender.queueMu.Lock()
+		defer sender.queueMu.Unlock()
+		return sender.space != nil
+	}, time.Second, time.Millisecond)
+	select {
+	case err := <-results:
+		t.Fatalf("producer returned before byte budget was released: %v", err)
+	default:
+	}
+	sender.releaseTask(first)
+	for i := 0; i < 3; i++ {
+		select {
+		case err := <-results:
+			require.NoError(t, err)
+		case <-time.After(time.Second):
+			t.Fatal("producer stranded after space became available")
+		}
+	}
+	require.Equal(t, 3, sender.queueBytes)
+	for len(sender.ch) > 0 {
+		sender.releaseTask(<-sender.ch)
+	}
+	require.Zero(t, sender.queueBytes)
+}
+
+func TestSenderCanceledBudgetWaitDoesNotReserveBytes(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sender := &Sender{ctx: ctx, ch: make(chan *task, 2), maxQueueBytes: 4}
+	first := &task{payload: []byte("full"), points: 1}
+	_, err := sender.enqueueTask(first)
+	require.NoError(t, err)
+	candidate := &task{payload: []byte("x"), points: 1}
+	results := make(chan error, 1)
+	go func() { _, err := sender.enqueueTask(candidate); results <- err }()
+	require.Eventually(t, func() bool {
+		sender.queueMu.Lock()
+		defer sender.queueMu.Unlock()
+		return sender.space != nil
+	}, time.Second, time.Millisecond)
+	cancel()
+	require.ErrorIs(t, <-results, context.Canceled)
+	require.False(t, candidate.reserved)
+	require.Equal(t, 4, sender.queueBytes)
+	sender.releaseTask(<-sender.ch)
+	require.Zero(t, sender.queueBytes)
+}
+
+func TestSenderConsumesResponseBodyForKeepAlive(t *testing.T) {
+	var connections atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			t.Error(err)
+		}
+		if _, err := io.WriteString(w, "{\"status\":\"OK\"}"); err != nil {
+			t.Error(err)
+		}
+	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+	transport := newHTTPTransport()
+	defer transport.CloseIdleConnections()
+	sender := &Sender{httpCli: &http.Client{Transport: transport, Timeout: time.Second}}
+	for i := 0; i < 5; i++ {
+		_, err := sender.postData(context.Background(), []byte("payload"), point.Protobuf, srv.URL)
+		require.NoError(t, err)
+	}
+	require.Equal(t, int32(1), connections.Load())
+}
+
+func TestCapturedDetailNeverWaitsOnByteBudget(t *testing.T) {
+	sender := &Sender{ctx: context.Background(), ch: make(chan *task, 2), maxQueueBytes: 4, enqueueTimeout: time.Hour}
+	first := &task{payload: []byte("full"), points: 1}
+	_, err := sender.enqueueTask(first)
+	require.NoError(t, err)
+	started := time.Now()
+	reason, err := sender.enqueueTaskWithWait(&task{payload: []byte("x"), points: 1}, false)
+	require.Error(t, err)
+	require.Equal(t, "byte_limit", reason)
+	require.Less(t, time.Since(started), time.Second)
+	sender.releaseTask(<-sender.ch)
+	require.Zero(t, sender.queueBytes)
 }

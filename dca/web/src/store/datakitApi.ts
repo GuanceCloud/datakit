@@ -29,12 +29,16 @@ type DatakitPageResponse<T> = IDatakitResponse<
     pageInfo?: PageInfo
   }
 >
-interface DatakitListParams extends PageQuery {
+export interface DatakitListParams extends PageQuery {
+  // Used in RTK Query's cache key; authorization still comes from the session.
+  workspaceUUID?: string
   search?: string
   version?: string
   isOnline?: string
   minLastUpdateTime?: number
   filter?: string
+  sortBy?: 'id' | 'host_name' | 'updated_at'
+  sortOrder?: 'asc' | 'desc'
 }
 
 const datakitApi = baseApi.injectEndpoints({
@@ -49,13 +53,15 @@ const datakitApi = baseApi.injectEndpoints({
         }
       }),
       getDatakitList: builder.query<DatakitPageResponse<IDatakit[]>, DatakitListParams>({
-        query: ({ pageIndex = 1, pageSize = 10, search = "", filter = "", minLastUpdateTime }) => {
+        query: ({ pageIndex = 1, pageSize = 10, search = "", filter = "", minLastUpdateTime, sortBy, sortOrder }) => {
           const url = buildDatakitURL("/api/datakit/list", {
             pageIndex,
             pageSize,
             search,
             filter,
             minLastUpdateTime,
+            sortBy,
+            sortOrder,
           })
           return {
             url,
@@ -64,16 +70,25 @@ const datakitApi = baseApi.injectEndpoints({
         },
         keepUnusedDataFor: 0,
       }),
-      getDatakitListByID: builder.query<IDatakitResponse<IDatakit[]>, { ids: string }>({
-        query: ({ ids }) => {
+      getDatakitListByID: builder.query<IDatakitResponse<IDatakit[]>, { ids?: string, conn_ids?: string }>({
+        query: ({ ids, conn_ids }) => {
           const url = buildDatakitURL("/api/datakit/listByID", {
             ids,
+            conn_ids,
           })
           return {
             url,
             method: "get",
           }
         },
+        keepUnusedDataFor: 0,
+      }),
+      getHostFacets: builder.query<IDatakitResponse<{ items: { value: string, count: number }[], hasMore: boolean }>, { workspaceUUID?: string, field?: string, q?: string, search?: string, filter?: string, offset?: number }>({
+        query: ({ workspaceUUID, ...params }) => ({ url: buildDatakitURL('/api/datakit/facets', params) }),
+        keepUnusedDataFor: 0,
+      }),
+      getHostSelection: builder.query<IDatakitResponse<IDatakit[]>, { workspaceUUID?: string, search?: string, filter?: string }>({
+        query: ({ workspaceUUID, ...params }) => ({ url: buildDatakitURL('/api/datakit/selection', params) }),
         keepUnusedDataFor: 0,
       }),
       getSearchValue: builder.query<IDatakitResponse<ISearchValue>, void>({
@@ -108,10 +123,11 @@ const datakitApi = baseApi.injectEndpoints({
           }
         },
       }),
-      upgradeDatakit: builder.query<IDatakitResponse<any>, IDatakit>({
+      upgradeDatakit: builder.query<IDatakitResponse<any>, IDatakit & { targetVersion: string }>({
         query: (datakit) => {
+          if (!datakit.targetVersion) throw new Error('DataKit upgrade target version is required')
           return {
-            url: getURL(datakit, "upgrade"),
+            url: buildDatakitURL('/api/datakit/upgrade', { datakit_id: datakit.id, version: datakit.targetVersion }),
             method: "POST"
           }
         },
@@ -131,6 +147,8 @@ const datakitApi = baseApi.injectEndpoints({
 })
 
 export const {
+  useLazyGetHostFacetsQuery,
+  useLazyGetHostSelectionQuery,
   useLazyGetDatakitStatQuery,
   useLazyGetFilterQuery,
   useLazyReloadDatakitQuery,

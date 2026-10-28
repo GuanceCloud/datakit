@@ -38,6 +38,22 @@ DataKit 的 `ddtrace` 采集器是一个 **DataDog Trace 协议接收端**：应
 1. 显式将应用侧的 trace 目标设置为 DataKit 地址和端口，例如 `DD_AGENT_HOST=<datakit-host>`、`DD_TRACE_AGENT_PORT=9529`。上游 Datadog Agent 的常见默认端口是 `8126`，不要依赖默认值，也不要把 StatsD 的 `8125` 当作 trace 端口。
 1. 为服务设置稳定的 `DD_SERVICE`、`DD_ENV` 和 `DD_VERSION`；这三个维度决定服务、环境和版本在链路视图中的归属。
 
+## 接收 OpenLineage {#openlineage}
+
+启用 `ddtrace` 采集器后，DataKit 同时在其 HTTP 端口（默认 `9529`）开放 `POST /openlineage/api/v1/lineage`。此接口与上面的 DDTrace trace 接口独立，不受 `endpoints` 列表影响，也无需额外开关。OpenLineage HTTP 客户端可将基础 URL 设为 `http://<datakit-host>:9529/openlineage`，请求路径设为 `/api/v1/lineage`。
+
+每次请求发送一个 OpenLineage JSON 事件，`Content-Type` 为 `application/json`，可使用 `Content-Encoding: gzip`。事件格式和直连方式参见 [OpenLineage 数据接入](https://docs.<<<custom_key.brand_main_domain>>>/integrations/openlineage/){:target="_blank"}。例如：
+
+```shell
+curl -X POST 'http://127.0.0.1:9529/openlineage/api/v1/lineage' \
+  -H 'Content-Type: application/json' \
+  --data-binary @event.json
+```
+
+DataKit 按原始字节同步转发到 DataWay 的 `/v1/write/openlineage`，不解析或改写事件。请求使用 DataKit 已配置的 DataWay token；调用方无需在 URL、`Authorization` 或 `X-Token` 中提供 token，传入的这些凭证也不会被转发。请按需限制 DataKit HTTP 端口的可访问范围。
+
+`max_lineage_body_mb` 控制 DataKit 接收的请求体大小，默认 `64` MiB，按解压前字节数计算；DataWay 和下游仍可能有各自的限制。DataKit 返回 DataWay 的 HTTP 状态，保留成功响应体（包括 `error_code` 为 `dataway.cached` 的缓存确认），并透传 `Retry-After` 响应头。`503` 表示当前无法安全确认接收，调用方应按 `Retry-After` 重试。`2xx` 表示 DataWay 已接收或缓存，不代表 Kodo 已完成异步校验与血缘入库。DataKit 当前不为这条链路提供本地缓存。
+
 ## 按语言接入 {#doc-example}
 
 <!-- markdownlint-disable MD046 MD032 MD030 -->
@@ -144,6 +160,22 @@ DataKit 的 `ddtrace` 采集器是一个 **DataDog Trace 协议接收端**：应
 `sampling_priority_drop_excludes` 用于配置不在 DDTrace 早期判断处删除的上游拒绝采样优先级，支持 `-3`、`-1` 和 `0`。默认为空数组，保持对这三个值的现有删除行为；例如配置 `[0]` 后，priority=0 的 trace 将进入 DataKit 后续过滤和采样流程，而不是强制保留。该配置不能恢复上游未发送的 span，并且可能明显增加上报数据量。
 
 DataKit 自身指标 `datakit_input_ddtrace_sampling_priority_trace_total` 和 `datakit_input_ddtrace_sampling_priority_span_total` 通过 `priority`、`action` (`drop`/`bypass`) 和 `service` 标签记录这一决策。它们能证明 DataKit 收到并删除或放行了多少数据，但不能证明 priority=0 的值一定来自 W3C `traceparent`。
+
+### 客户端 Stats 接收（预览） {#client-stats}
+
+`client_stats_enable = true` 会注册 `POST /v0.6/stats`，接收 dd-trace-java 的 MessagePack 客户端聚合统计。此功能默认关闭，`GET /v0.6/stats` 仍返回 404。请求体上限为 2 MiB；超限返回 413，数据或 DDSketch 无效返回 400，指标输出失败返回 503。成功接收后按 `RuntimeID + Sequence` 在内存中去重（最多 4096 个、保留两小时）；该去重不保证跨 DataKit 重启的 exactly-once。
+
+```toml
+[[inputs.ddtrace]]
+client_stats_enable = true
+client_stats_tag_whitelist = ["db.system"]
+```
+
+可用环境变量 `ENV_INPUT_DDTRACE_CLIENT_STATS_ENABLE=true` 和 `ENV_INPUT_DDTRACE_CLIENT_STATS_TAG_WHITELIST='["db.system"]'` 设置。标签白名单只控制 Java 载荷中的 `PeerTags` 和 `AdditionalMetricTags`，输出时这些标签带 `extra_` 前缀；默认不复制。每包最多 32 个桶、256 个聚合条目，每条最多 16 个扩展标签，字符串最长 512 字节。这些限制在分配结构体数组之前检查，重复字段也消耗同一累计预算。最多并发处理 4 个请求，以限制接收开销。指标序列总量上限为 4096；新增序列超过上限时返回 429，而不是静默丢弃。
+
+计数输出到 `ddtrace_client_stats`：`hits`、`errors`、`top_level_hits`、`duration_ns` 和 `bucket_duration_ns`。这些都是**每个 Java 时间桶的增量**，时间戳采用载荷的 `Start`（纳秒）。分布输出到 `ddtrace_client_stats_latency`：按 `status=ok/error` 和 `le` 输出累计字段 `latency_bucket`，`le` 单位为微秒，包含 `+Inf` 桶。DDSketch 转固定桶时以 sketch bin 的代表值归桶，阈值附近存在近似误差。服务端请求量应筛选 `span_kind=server` 并汇总 `hits`；错误率应以 `sum(errors)/sum(hits)` 计算。不要对单进程 P99 求平均，也不要把这些指标与从 Span 派生的 `tracing_metrics` 相加。
+
+启用后，`/info` 宣告 `/v0.6/stats`、Agent 版本 `7.65.0` 和 `client_drop_p0s=true`，让未修改的 dd-trace-java Agent 在开启 Stats 计算时自动上报。这里的版本号是供 Java Agent 能力发现使用的兼容值，并非 DataKit 的发布版本。Java Agent 可以在客户端提前丢弃采样器或用户拒绝的 P0 Trace，从而减少 DataKit 的接收及丢弃自监控计数。Java 仍可能将错误 Trace 强制送入发送队列，而不改变其拒绝采样优先级；DataKit 对这些 Trace 继续执行原有优先级过滤。显式保留的 Trace 仍正常接收。开启客户端 Stats 时，带有 `_dd.span_sampling.mechanism=8` 的单 Span 采样结果会通过 DataKit 的优先级过滤和采样器，其余被拒绝的 Span 不会因此被保留；如果需要这些计数包含 P0 Trace，请关闭此功能。若 `sampling_priority_drop_excludes` 非空或 `tracing_metric_qps_enable=true`，接收接口仍可用，但 DataKit 不宣告较高版本及客户端丢弃能力，Java Agent 因而不会自动上报。Java 端设置 `DD_TRACE_STATS_COMPUTATION_ENABLED=false` 也会关闭自动上报。
 
 ### 链路指标统计与上报间隔 {#tracing-metric-interval}
 

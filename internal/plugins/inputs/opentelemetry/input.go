@@ -84,6 +84,7 @@ type Input struct {
 	ptsOpts         []point.Option
 	jmarshaler      jsonMarshaler
 	labels          []string
+	securityContext *securityContextProcessor
 }
 
 func (*Input) Catalog() string { return inputName }
@@ -99,11 +100,16 @@ func (*Input) SampleMeasurement() []inputs.Measurement {
 		&JVMMeasurement{},
 		&itrace.TraceMeasurement{Name: inputName},
 		&itrace.TracingMetricMeasurement{Source: "opentelemetry", Name: "OpenTelemetry"},
+		&securityContextEventMeasurement{},
+		&securityContextObjectMeasurement{},
 	}
 }
 
 func (ipt *Input) setup() *Input {
 	log = logger.SLogger(inputName)
+	if ipt.securityContext == nil {
+		ipt.securityContext = newSecurityContextProcessor()
+	}
 
 	switch ipt.JSONMarshaler {
 	case "gojson":
@@ -281,6 +287,7 @@ func (ipt *Input) Run() {
 	log.Infof("%s agent is running...", inputName)
 
 	ticker := time.NewTicker(time.Second * 60)
+	defer ticker.Stop()
 	for {
 		select {
 		case <-datakit.Exit.Wait():
@@ -292,6 +299,8 @@ func (ipt *Input) Run() {
 			log.Info("opentelemetry return")
 			return
 		case <-ticker.C:
+			ipt.retrySecurityContextInventories()
+			ipt.securityContextProcessor().prune()
 			if ipt.TracingMetricEnable {
 				ipt.gatherMetrics()
 			}
@@ -300,6 +309,9 @@ func (ipt *Input) Run() {
 }
 
 func (ipt *Input) exit() {
+	if ipt.securityContext != nil {
+		ipt.securityContext.close()
+	}
 	if ipt.GRPCConfig != nil {
 		ipt.GRPCConfig.stop()
 		log.Info("grpc server stop")
@@ -354,6 +366,7 @@ func defaultInput() *Input {
 		CleanMessage:     true,
 		CustomerTagsAll:  true,
 		LogMaxLen:        500,
+		securityContext:  newSecurityContextProcessor(),
 		// TracingMetricEnable: true,
 		TracingMetricTagBlacklist: []string{"resource"},
 	}

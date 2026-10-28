@@ -55,18 +55,17 @@ static __always_inline void read_netns_inum(struct sock *sk, struct offset_guess
 
     struct net *sknet = NULL;
 
-    DK_READ_KERNEL_PTR(&sknet, (__u8 *)sk + status->offset_sk_net);
-    int err = bpf_probe_read(&status->netns, sizeof(__u32), (__u8 *)sknet + status->offset_ns_common_inum);
+    int err = DK_READ_KERNEL_PTR(&sknet, (__u8 *)sk + status->offset_sk_net);
     if (err != 0 || sknet == NULL ||
-        ((unsigned long)sknet & (DK_KPTR_SIZE - 1)) != 0 ||
-        status->offset_ns_common_inum > 200 || status->offset_sk_net > 128)
+        ((unsigned long)sknet & (DK_KPTR_SIZE - 1)) != 0)
     {
         status->err = ERR_G_NS_INUM;
+        return;
     }
-    else
-    {
-        status->err = 0;
-    }
+    // Candidate position is not a pointer-validity test. Userspace owns the
+    // bounded search; net.ns.inum legitimately moved beyond 256 on new kernels.
+    err = bpf_probe_read(&status->netns, sizeof(__u32), (__u8 *)sknet + status->offset_ns_common_inum);
+    status->err = err != 0 ? ERR_G_NS_INUM : 0;
 }
 
 SEC("kprobe/sock_common_getsockopt")
@@ -108,7 +107,7 @@ int kprobe__sock_common_getsockopt(struct pt_regs *ctx)
     {
         struct net *sknet = NULL;
         DK_READ_KERNEL_PTR(&sknet, (__u8 *)skt_sk + status.offset_sk_net);
-        if (sknet != NULL && status.offset_ns_common_inum < 256)
+        if (sknet != NULL)
         {
             bpf_probe_read(&status.netns_skt, sizeof(__u32), (__u8 *)sknet + status.offset_ns_common_inum);
         }

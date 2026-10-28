@@ -22,6 +22,7 @@ import (
 const (
 	dbmPlanObjectName             = "db_exec_plan"
 	defaultPlanSignatureCacheSize = 10000
+	defaultExplainFunction        = "datakit.explain_statement"
 )
 
 type dbmPlanObjectMeasurement struct{}
@@ -157,7 +158,7 @@ func (ipt *Input) getPlan(
 		obfuscatedStatement = TrimLeadingSetStmts(obfuscatedStatement)
 	}
 
-	if !canExplainStatement(obfuscatedStatement) {
+	if !canExplainStatement(obfuscatedStatement, ipt.DbmSample.ExplainFunction) {
 		l.Debugf("explain statement not supported: %s", obfuscatedStatement)
 		return "", nil
 	}
@@ -219,7 +220,7 @@ func (ipt *Input) runExplain(datname, statement, obfuscatedStatement string) (st
 	}
 
 	// Bind sampled SQL so its contents cannot terminate an outer SQL string literal.
-	query := "SELECT datakit.explain_statement($1)"
+	query := fmt.Sprintf(explainQuery, ipt.DbmSample.ExplainFunction)
 	var explainResult string
 	rows, err = conn.Query(ctx, query, statement)
 	if err != nil {
@@ -249,10 +250,10 @@ var supportedExplainStatements = map[string]struct{}{
 	"with":    {},
 }
 
-func canExplainStatement(obfuscateSQL string) bool {
+func canExplainStatement(obfuscateSQL, explainFunction string) bool {
 	obfuscateSQL = strings.TrimSpace(obfuscateSQL)
 
-	if strings.HasPrefix(obfuscateSQL, "SELECT datakit.explain_statement") {
+	if strings.HasPrefix(obfuscateSQL, "SELECT "+explainFunction) {
 		return false
 	}
 	if strings.HasPrefix(obfuscateSQL, "autovacuum:") {

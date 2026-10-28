@@ -28,7 +28,11 @@ type ctIdentity struct {
 }
 
 func recordIdentity(record natRecord) ctIdentity {
-	return ctIdentity{record.Origin, record.Target, record.Port}
+	key := record.Origin
+	if record.Kind == 1 {
+		key = ownerKey(record)
+	}
+	return ctIdentity{key, record.Target, record.Port}
 }
 
 // Enter on a dedicated thread. A failed restore leaves that thread locked so
@@ -148,12 +152,14 @@ func dumpConntrack(ctx context.Context, ns namespaceFile) (map[ctIdentity]bool, 
 				if entries > 65535 {
 					return nil, started, fmt.Errorf("conntrack dump entry limit exceeded")
 				}
-				identity, relevant, err := parseConntrack(message.Data, ns.id)
+				identities, relevant, err := parseConntrackIdentities(message.Data, ns.id)
 				if err != nil {
 					return nil, started, err
 				}
-				if relevant {
-					live[identity] = true
+				for i, identity := range identities {
+					if relevant[i] {
+						live[identity] = true
+					}
 				}
 			}
 		}
@@ -264,18 +270,19 @@ func parseCTTuple(data []byte, family uint16) (ctTuple, error) {
 	}
 	return tuple, nil
 }
-func parseConntrack(data []byte, ns uint32) (ctIdentity, bool, error) {
-	var identity ctIdentity
+func parseConntrackIdentities(data []byte, ns uint32) ([2]ctIdentity, [2]bool, error) {
+	var identities [2]ctIdentity
+	var relevant [2]bool
 	if len(data) < 4 {
-		return identity, false, fmt.Errorf("short nfgenmsg")
+		return identities, relevant, fmt.Errorf("short nfgenmsg")
 	}
 	family := uint16(data[0])
 	if family != unix.AF_INET && family != unix.AF_INET6 {
-		return identity, false, nil
+		return identities, relevant, nil
 	}
 	attrs, err := attributes(data[4:])
 	if err != nil {
-		return identity, false, err
+		return identities, relevant, err
 	}
 	var origin, reply ctTuple
 	seen := map[uint16]bool{}
@@ -284,12 +291,12 @@ func parseConntrack(data []byte, ns uint32) (ctIdentity, bool, error) {
 			continue
 		}
 		if seen[attr.kind] {
-			return identity, false, fmt.Errorf("duplicate conntrack tuple")
+			return identities, relevant, fmt.Errorf("duplicate conntrack tuple")
 		}
 		seen[attr.kind] = true
 		tuple, err := parseCTTuple(attr.data, family)
 		if err != nil {
-			return identity, false, err
+			return identities, relevant, err
 		}
 		if attr.kind == 1 {
 			origin = tuple
@@ -298,22 +305,27 @@ func parseConntrack(data []byte, ns uint32) (ctIdentity, bool, error) {
 		}
 	}
 	if !seen[1] || !seen[2] {
-		return identity, false, fmt.Errorf("missing conntrack tuple")
+		return identities, relevant, fmt.Errorf("missing conntrack tuple")
 	}
 	if origin.protocol != unix.IPPROTO_TCP && origin.protocol != unix.IPPROTO_UDP {
-		return identity, false, nil
+		return identities, relevant, nil
 	}
 	if origin.protocol != reply.protocol || origin.sport == 0 || origin.dport == 0 || reply.sport == 0 || origin.src == [4]uint32{} || origin.dst == [4]uint32{} || reply.src == [4]uint32{} {
-		return identity, false, fmt.Errorf("incomplete conntrack identity")
+		return identities, relevant, fmt.Errorf("incomplete conntrack identity")
 	}
-	if origin.dst == reply.src && origin.dport == reply.sport {
-		return identity, false, nil
+	key := originTupleKey{SrcIP: origin.src, DstIP: origin.dst, SrcPort: origin.sport, DstPort: origin.dport, Family: family, Protocol: origin.protocol, NetNS: ns}
+	identities[0] = ctIdentity{Origin: key, Target: reply.src, Port: reply.sport}
+	relevant[0] = origin.dst != reply.src || origin.dport != reply.sport
+	if origin.protocol == unix.IPPROTO_TCP && reply.dst != [4]uint32{} && reply.dport != 0 && (relevant[0] || origin.src != reply.dst || origin.sport != reply.dport) {
+		key.SrcIP, key.DstIP, key.SrcPort, key.DstPort, key.Pad = reply.dst, reply.src, reply.dport, reply.sport, 1
+		identities[1] = ctIdentity{Origin: key, Target: reply.src, Port: reply.sport}
+		relevant[1] = true
 	}
-	identity = ctIdentity{Origin: originTupleKey{SrcIP: origin.src, DstIP: origin.dst, SrcPort: origin.sport, DstPort: origin.dport, Family: family, Protocol: origin.protocol, NetNS: ns}, Target: reply.src, Port: reply.sport}
 	// Zones intentionally merge only for absence checks: any matching live zone
 	// prevents retirement. Dumps never infer a socket's unknown conntrack zone.
-	return identity, true, nil
+	return identities, relevant, nil
 }
+
 func (o *natObserver) calibrate(ctx context.Context, records []ownerSnapshot, refs map[originTupleKey]natRevision) (map[ctIdentity]bool, uint32, uint64) {
 	wanted := map[uint32]bool{}
 	for _, item := range records {

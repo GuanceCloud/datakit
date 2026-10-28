@@ -23,17 +23,25 @@ func dictionaryString(bts []byte, dict []string) (string, []byte, error) {
 	if err != nil {
 		return "", bts, err
 	}
-	idx := int(ui)
-	if idx >= len(dict) {
-		return "", bts, fmt.Errorf("dictionary index %d out of range", idx)
+	if uint64(ui) >= uint64(len(dict)) {
+		return "", bts, fmt.Errorf("dictionary index %d out of range", ui)
 	}
-	return dict[idx], bts, nil
+	return dict[ui], bts, nil
 }
 
 // UnmarshalMsgDictionary decodes a trace using the specification from the v0.5 endpoint.
 // For details, see the documentation for endpoint v0.5 in pkg/trace/api/version.go.
 func (t *DDTraces) UnmarshalMsgDictionary(bts []byte) error {
-	var err error
+	rootSize, _, err := msgp.ReadArrayHeaderBytes(bts)
+	if err != nil {
+		return err
+	}
+	if rootSize != 2 {
+		return errors.New("encoded v0.5 payload needs exactly 2 elements in array")
+	}
+	if err := validateMsgpackStructure(bts); err != nil {
+		return err
+	}
 	if _, bts, err = msgp.ReadArrayHeaderBytes(bts); err != nil {
 		return err
 	}

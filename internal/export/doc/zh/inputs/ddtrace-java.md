@@ -3,7 +3,6 @@ title     : 'DDTrace Java'
 summary   : '使用 DDTrace Java Agent 采集 Java 应用链路'
 tagsGroup: '可观测工具'
 tags:
-  - '语言'
   - '指标'
   - '链路追踪'
   - '性能分析'

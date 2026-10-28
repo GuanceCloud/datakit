@@ -62,6 +62,14 @@ create table if not exists global_host_tags (
 	workspace_uuid text not null,
 	tags JSON not null default '{}'
 );
+
+create table if not exists collector_inventory (
+	conn_id text primary key,
+	workspace_uuid text not null,
+	inputs json not null,
+	updated_at integer not null
+);
+create index if not exists collector_inventory_workspace on collector_inventory(workspace_uuid);
 `
 )
 
@@ -108,6 +116,11 @@ func (db *DB) Init() error {
 // maxUpdatedAtInterval. It runs at startup and periodically afterwards, long
 // running DCA processes would otherwise never clean up.
 func (db *DB) DeleteExpired() error {
+	defer func() {
+		if _, err := db.Exec("delete from collector_inventory where conn_id not in (select conn_id from datakit)"); err != nil {
+			l.Errorf("clean collector inventories: %s", err)
+		}
+	}()
 	if _, err := db.Exec("delete from datakit where updated_at < ?",
 		time.Now().Add(-maxUpdatedAtInterval).UnixMilli()); err != nil {
 		return fmt.Errorf("delete old datakit error:%w ", err)
@@ -263,6 +276,9 @@ func (db *DB) UpdateByConnID(dk *ws.DataKit, connID string) error {
 func (db *DB) UpdateGlobalHostTags(dk *ws.DataKit) error {
 	if dk == nil {
 		return nil
+	}
+	if err := db.updateCollectorInventory(dk); err != nil {
+		return err
 	}
 
 	// delete old global host tags

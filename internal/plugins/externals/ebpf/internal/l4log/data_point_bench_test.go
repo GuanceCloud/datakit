@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func benchmarkConnContext() (*PMeta, *PValue, *TCPConns, map[string]string, *HTTPLogElem, *PktChunk) {
+func benchmarkConnContext() (*PMeta, *PValue, *TCPConns, *HTTPLogElem, *PktChunk) {
 	key := &PMeta{
 		SrcIP:   "10.0.0.1",
 		DstIP:   "10.0.0.2",
@@ -17,7 +17,9 @@ func benchmarkConnContext() (*PMeta, *PValue, *TCPConns, map[string]string, *HTT
 		VNIID:   7,
 	}
 	value := &PValue{
-		sMACEQ: true,
+		httpInfo:  &HTTPLog{},
+		http2Info: NewH2Log(),
+		sMACEQ:    true,
 		tcpInfo: TCPLog{
 			synSeq:         100,
 			synAckSeq:      200,
@@ -32,7 +34,6 @@ func benchmarkConnContext() (*PMeta, *PValue, *TCPConns, map[string]string, *HTT
 		hostNetwork:  true,
 		virtualNIC:   false,
 	}
-	tags := buildCommTags(key, value, conns)
 	httpElem := &HTTPLogElem{
 		Direction:     DOutging,
 		TraceID:       "trace",
@@ -65,27 +66,23 @@ func benchmarkConnContext() (*PMeta, *PValue, *TCPConns, map[string]string, *HTT
 		RxBytes:       1024,
 		RetransmitsTx: 1,
 		RetransmitsRx: 2,
-		TCPSreries: []PktTCPHdr{
+		TCPSreries: []packetTCPHeader{
 			{TS: 100},
 		},
 	}
-	return key, value, conns, tags, httpElem, chunk
+	return key, value, conns, httpElem, chunk
 }
 
-func BenchmarkBuildCommTags(b *testing.B) {
-	key, value, conns, tags, httpElem, chunk := benchmarkConnContext()
-	_ = tags
-	_ = httpElem
-	_ = chunk
-
+func BenchmarkBuildCommKVs(b *testing.B) {
+	key, value, conns, _, _ := benchmarkConnContext()
 	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
-		_ = buildCommTags(key, value, conns)
+	for b.Loop() {
+		_ = buildCommKVs(key, value, conns)
 	}
 }
 
 func BenchmarkBuildHTTPLog(b *testing.B) {
-	key, value, conns, _, httpElem, _ := benchmarkConnContext()
+	key, value, conns, httpElem, _ := benchmarkConnContext()
 	baseKVs := buildCommKVs(key, value, conns)
 
 	b.ReportAllocs()
@@ -99,16 +96,13 @@ func BenchmarkBuildHTTPLog(b *testing.B) {
 }
 
 func BenchmarkBuildTCPLog(b *testing.B) {
-	key, value, conns, tags, httpElem, chunk := benchmarkConnContext()
-	_ = tags
-	_ = httpElem
-	_ = chunk
+	key, value, conns, _, _ := benchmarkConnContext()
 	baseKVs := buildCommKVs(key, value, conns)
 
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		_, _, _, _, _, chunk := benchmarkConnContext()
-		if _, _, ok, err := buildTCPLog(chunk, time.Now().UnixNano(), baseKVs, value); err != nil {
+		_, _, _, _, chunk := benchmarkConnContext()
+		if _, _, ok, err := buildTCPLog(chunk, time.Now().UnixNano(), baseKVs, snapshotTCPLog(&value.tcpInfo)); err != nil {
 			b.Fatal(err)
 		} else if !ok {
 			b.Fatal("expected tcp log point")

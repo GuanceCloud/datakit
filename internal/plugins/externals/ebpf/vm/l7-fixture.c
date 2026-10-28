@@ -244,6 +244,13 @@ static void *concurrent_writer(void *arg)
     int *fd_id = arg;
     for (int i = fd_id[1]; i < CONCURRENT_REQUESTS; i += 4)
     {
+      // Leave a live keep-alive socket idle beyond userspace expiry while
+      // unrelated NAT traffic advances the retirement watermark.
+      if (i == CONCURRENT_REQUESTS / 2 + fd_id[1]) {
+        const char *idle = getenv("L7_IDLE_SECONDS");
+        if (idle != NULL && atoi(idle) > 0)
+          sleep((unsigned int)atoi(idle));
+      }
         char request[128];
         int n = snprintf(request, sizeof(request),
                          "GET /concurrent-%d HTTP/1.1\r\nHost: native.test\r\n\r\n", i);

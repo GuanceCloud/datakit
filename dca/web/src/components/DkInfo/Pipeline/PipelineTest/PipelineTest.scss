@@ -132,3 +132,13 @@ $marginBottom: 15px;
     }
   }
 }
+.pipeline_test-container {
+  .pipeline-test-heading { padding: 14px; border-bottom: 1px solid #e1e6ef; strong { display: block; color: #273347; margin-bottom: 5px; } span { font-size: 12px; color: #7c8b9f; overflow-wrap: anywhere; } p { margin: 8px 0 0; font-size: 12px; color: #8490a2; line-height: 1.6; } }
+  .setting-content .add-sample { width: 100%; }
+  .text .text-content .delete { border: 0; color: #7e8b9f; }
+  .result .header { flex-wrap: wrap; height: auto; gap: 8px; padding: 10px 0; }
+  .sample-tabs li button { width: 100%; border: 0; background: none; color: inherit; cursor: pointer; }
+  .result-content { overflow-wrap: anywhere; }
+  .pipeline-test-empty { padding: 18px 8px; color: #929eae; font-size: 12px; }
+  .pipeline-test-error { padding: 10px; background: #fff1ef; color: #c33d34; }
+}

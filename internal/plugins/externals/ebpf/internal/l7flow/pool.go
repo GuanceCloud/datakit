@@ -4,8 +4,6 @@
 package l7flow
 
 import (
-	"sync"
-
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/l7flow/comm"
 )
 
@@ -29,32 +27,58 @@ var (
 	netwrksyncPool4k  = newNetDataPool(netDataSize4k)
 )
 
-func newNetDataPool(size int) *sync.Pool {
-	return &sync.Pool{
-		New: func() interface{} {
-			return &comm.NetwrkData{
-				Payload: make([]byte, 0, size),
-			}
-		},
+// Explicit free lists bound idle retention independently of GC cycles. Active
+// event ownership is charged to the async/decoder budgets, never to this cache.
+// Seven size classes retain at most 3.5 MiB altogether, with no shared
+// accounting atomic in the per-event fast path.
+const netDataPoolIdleBytes = 512 << 10
+
+type netDataPool struct {
+	size   int
+	charge int64
+	free   chan *comm.NetwrkData
+}
+
+func newNetDataPool(size int) *netDataPool {
+	charge := ownedNetworkDataBytes + int64(size) + 64
+	return &netDataPool{size: size, charge: charge, free: make(chan *comm.NetwrkData, int(netDataPoolIdleBytes/charge))}
+}
+
+func (p *netDataPool) get() *comm.NetwrkData {
+	select {
+	case data := <-p.free:
+		return data
+	default:
+		return &comm.NetwrkData{Payload: make([]byte, 0, p.size)}
+	}
+}
+
+func (p *netDataPool) put(data *comm.NetwrkData) {
+	if cap(data.Payload) != p.size {
+		return
+	}
+	select {
+	case p.free <- data:
+	default:
 	}
 }
 
 func getNetwrkData(bufLen int) *comm.NetwrkData {
 	switch {
 	case bufLen <= netDataSize64:
-		return netwrksyncPool64.Get().(*comm.NetwrkData)
+		return netwrksyncPool64.get()
 	case bufLen <= netDataSize128:
-		return netwrksyncPool128.Get().(*comm.NetwrkData)
+		return netwrksyncPool128.get()
 	case bufLen <= netDataSize256:
-		return netwrksyncPool256.Get().(*comm.NetwrkData)
+		return netwrksyncPool256.get()
 	case bufLen <= netDataSize512:
-		return netwrksyncPool512.Get().(*comm.NetwrkData)
+		return netwrksyncPool512.get()
 	case bufLen <= netDataSize1k:
-		return netwrksyncPool1k.Get().(*comm.NetwrkData)
+		return netwrksyncPool1k.get()
 	case bufLen <= netDataSize2k:
-		return netwrksyncPool2k.Get().(*comm.NetwrkData)
+		return netwrksyncPool2k.get()
 	case bufLen <= netDataSize4k:
-		return netwrksyncPool4k.Get().(*comm.NetwrkData)
+		return netwrksyncPool4k.get()
 	default:
 		return nil
 	}
@@ -69,19 +93,19 @@ func putNetwrkData(data *comm.NetwrkData) {
 
 	switch {
 	case cap(data.Payload) <= netDataSize64:
-		netwrksyncPool64.Put(data)
+		netwrksyncPool64.put(data)
 	case cap(data.Payload) <= netDataSize128:
-		netwrksyncPool128.Put(data)
+		netwrksyncPool128.put(data)
 	case cap(data.Payload) <= netDataSize256:
-		netwrksyncPool256.Put(data)
+		netwrksyncPool256.put(data)
 	case cap(data.Payload) <= netDataSize512:
-		netwrksyncPool512.Put(data)
+		netwrksyncPool512.put(data)
 	case cap(data.Payload) <= netDataSize1k:
-		netwrksyncPool1k.Put(data)
+		netwrksyncPool1k.put(data)
 	case cap(data.Payload) <= netDataSize2k:
-		netwrksyncPool2k.Put(data)
+		netwrksyncPool2k.put(data)
 	case cap(data.Payload) <= netDataSize4k:
-		netwrksyncPool4k.Put(data)
+		netwrksyncPool4k.put(data)
 	default:
 	}
 }
@@ -90,4 +114,12 @@ func resetNetwrkData(data *comm.NetwrkData) *comm.NetwrkData {
 	payload := data.Payload[:0]
 	*data = comm.NetwrkData{Payload: payload}
 	return data
+}
+
+func netDataPoolIdleSize() int64 {
+	var total int64
+	for _, p := range []*netDataPool{netwrksyncPool64, netwrksyncPool128, netwrksyncPool256, netwrksyncPool512, netwrksyncPool1k, netwrksyncPool2k, netwrksyncPool4k} {
+		total += int64(len(p.free)) * p.charge
+	}
+	return total
 }

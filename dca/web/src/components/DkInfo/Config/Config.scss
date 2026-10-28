@@ -1,229 +1,68 @@
-$primay-color: #ffebdf;
-
 .collect-config {
-  padding: 5px 5px 5px 10px;
   display: flex;
   height: 100%;
+  min-height: 0;
+  padding: 12px;
+  background: #f5f7fb;
 
   .config-menu {
-    min-width: 150px;
-    border: 1px solid #e1e4e8;
-    min-height: 300px;
-    overflow: auto;
-    padding: 8px;
-
-    .create-folder {
-      text-align: center;
-      margin-bottom: 10px;
-      height: 30px;
-    }
-
-    .title {
-      font-weight: 500;
-      color: #222222;
-    }
-
-    .enable-container {
-      margin-bottom: 10px;
-
-      &>.title {
-        border-bottom: 1px solid #e1e4e8;
-        margin-bottom: 10px;
-      }
-
-      .list {
-        margin-top: 10px;
-
-        .list-item {
-          padding: 0 0 10px 0;
-
-          .title {
-            display: flex;
-            align-items: center;
-            font-weight: 400;
-            cursor: pointer;
-
-            .name {
-              padding-left: 5px;
-            }
-
-            .icon {
-              color: #8f8f8f;
-              font-size: 10px;
-            }
-          }
-
-          .content {
-            padding: 10px 0 0 10px;
-            transition: all 0.1s;
-            opacity: 1;
-            visibility: visible;
-
-            .content-item {
-              cursor: pointer;
-              font-weight: 300;
-
-              &:hover {
-                background: #EFF1F3;
-              }
-
-              &:nth-child(2n) {
-                margin-top: 5px;
-              }
-            }
-
-            .selected {
-              background: #EFF1F3;
-            }
-          }
-
-          .hidden {
-            visibility: hidden;
-            opacity: 0;
-            height: 0;
-            padding: 0
-          }
-        }
-      }
-    }
-
-    .config-list-container {
-      max-height: 500px;
-
-      &>.title {
-        border-bottom: 1px solid #e1e4e8;
-        margin-bottom: 10px;
-      }
-
-      .list {
-        padding: 0;
-        cursor: pointer;
-
-        .item {
-          font-weight: 400;
-          margin-bottom: 10px;
-
-          &:hover {
-            background: #EFF1F3;
-          }
-        }
-
-        .active {
-          background: #EFF1F3;
-        }
-      }
-
-      .create-config-modal {
-        .create-config-item {
-          align-items: center;
-          margin-bottom: 12px;
-          margin-top: 20px;
-
-          .create-config-text {
-            margin-bottom: 10px;
-          }
-
-          .create-config-path {
-            padding-top: 20px;
-            color: #222;
-          }
-        }
-      }
-    }
-  }
-
-  .config-resize {
-    min-width: 10px;
-    cursor: col-resize;
-  }
-
-  .config-detail {
-    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
     min-width: 200px;
-
-    .refresh {
-      position: absolute;
-      top: 0;
-      right: 10px;
+    max-width: 360px;
+    min-height: 300px;
+    overflow: hidden;
+    border: 1px solid #e1e6ef;
+    border-radius: 6px;
+    background: #fff;
+    > .ant-input-affix-wrapper { width: calc(100% - 24px); margin: 0 12px 12px; flex-shrink: 0; }
+  }
+  .config-directory-header {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 16px 12px;
+    strong { color: #273347; font-size: 13px; }
+    > span { color: #919bac; font-size: 11px; }
+  }
+  .config-source-tabs {
+    display: flex; gap: 10px; padding: 0 12px; border-bottom: 1px solid #e9edf3; flex-shrink: 0;
+    button { padding: 10px 0; border: 0; border-bottom: 2px solid transparent; background: none; color: #7e8b9f; cursor: pointer; white-space: nowrap;
+      &[aria-selected=true] { border-color: var(--dca-accent, #315fca); color: var(--dca-accent, #315fca); }
+      small { background: #f1f4f8; padding: 1px 4px; border-radius: 3px; }
     }
-
-    flex: 1;
-
-    .setting {
-      display: flex;
-      border: 1px solid #e1e4e8;
-      justify-content: space-between;
-      align-items: center;
-      height: 45px;
-      border-bottom: none;
-      padding-right: 12px;
-
-      .path {
-        color: #888888;
-        max-width: 800px;
-        padding-left: 15px;
-      }
-
-      .edit {
-        display: flex;
-
-        button {
-          display: flex;
-          align-items: center;
-        }
-      }
+  }
+  .config-directory-scroll { flex: 1; min-height: 0; overflow: auto; padding: 10px 6px; }
+  .config-file-button {
+    display: flex; align-items: center; gap: 8px; width: 100%; min-height: 38px; padding: 8px 10px;
+    border: 0; border-radius: 4px; background: none; color: #66758b; font: inherit; text-align: left; cursor: pointer;
+    &:hover { background: #f4f6fa; }
+    &.selected { background: var(--dca-selection-bg, #edf2ff); color: var(--dca-accent, #315fca); }
+    > .anticon { flex-shrink: 0; color: #9aa6b6; }
+    .config-file-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  }
+  .config-file-status { flex: 0 0 5px; width: 5px; height: 5px; border-radius: 50%; background: #a4adba;
+    &.status-0 { background: #e06b62; } &.status-1 { background: #64ac8c; } &.status-2 { background: #d7a342; }
+  }
+  .config-collector-group { margin-top: 10px; > div > div .config-file-button { padding-left: 24px; } }
+  .config-group-toggle {
+    display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; background: none; border: 0; color: #65748a; font: inherit; cursor: pointer;
+    > .anticon { font-size: 10px; color: #94a0b2; }
+    small { margin-left: auto; color: #98a3b3; font-size: 11px; }
+  }
+  .config-template-hint { display: flex; align-items: start; gap: 8px; color: #8b97a9; padding: 8px; font-size: 12px; line-height: 1.6; }
+  .config-template-list { margin: 0; padding: 0; list-style: none;
+    button { display: flex; gap: 8px; width: 100%; padding: 10px; border: 0; border-radius: 4px; background: none; color: #65748a; font: inherit; text-align: left; cursor: pointer;
+      &:hover, &.active { background: var(--dca-selection-bg, #edf2ff); color: var(--dca-accent, #315fca); }
     }
-
-
-    .content {
-      overflow: auto;
-      height: calc(100% - 45px);
-
-      // max-width: 1500px;
-      .content-body {
-        height: 100%;
-        display: flex;
-
-        .content-code,
-        .content-sample {
-          flex: 1;
-          padding: 10px;
-          background: #f9f9f9;
-          border: 1px solid #e1e4e8;
-          min-width: 500px;
-        }
-
-        .sample {
-          max-width: 50%;
-        }
-
-        .content-sample {
-          position: relative;
-          border-left: none;
-
-          .close {
-            position: absolute;
-            right: 20px;
-            top: 20px;
-            color: #666666;
-          }
-        }
-      }
-    }
-
-    .help {
-      display: flex;
-      color: #2f61cc;
-      cursor: pointer;
-
-      .sample {
-        margin-right: 20px;
-      }
-
-      .disabled {
-        color: #ccc;
-        cursor: default;
-      }
-    }
+  }
+  .config-directory-footer { flex-shrink: 0; border-top: 1px solid #e9edf3; padding: 10px; .ant-btn { justify-content: flex-start; } .config-profile-arrow { margin-left: auto; } }
+  .config-no-results { color: #98a3b3; padding: 12px; font-size: 12px; }
+  .config-resize { min-width: 10px; cursor: col-resize; position: relative; &::after { content: '⋮'; position: absolute; top: 45%; width: 100%; text-align: center; color: #b8c1cf; } &:focus-visible { outline: 2px solid var(--dca-accent, #315fca); } }
+  .config-detail { flex: 1; min-width: 0; min-height: 0; }
+  @media(max-width: 780px) {
+    flex-direction: column; height: auto;
+    .config-menu { width: 100% !important; flex-basis: auto !important; max-width: none; max-height: 280px; }
+    .config-resize { display: none; }
+    .config-detail { min-height: 580px; margin-top: 12px; }
   }
 }
+.config-file-missing { color: #cf1322; font-size: 12px; white-space: nowrap; }

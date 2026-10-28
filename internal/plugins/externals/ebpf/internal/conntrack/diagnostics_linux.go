@@ -26,6 +26,9 @@ type natDebugMaps struct{ peers, failures *ebpf.Map }
 var debugMaps natDebugMaps
 
 type natDiagnosticOwner struct {
+	PacketAlias     bool   `json:"packet_alias,omitempty"`
+	PacketSource    string `json:"packet_source_ip,omitempty"`
+	PacketPort      uint16 `json:"packet_source_port,omitempty"`
 	SourceNS        uint32 `json:"source_netns"`
 	NatNS           uint32 `json:"nat_netns"`
 	Source          string `json:"source_ip"`
@@ -99,7 +102,11 @@ func natSnapshot(limit int, port uint16) natDiagnosticSnapshot {
 		if err := maps.revisions.Lookup(&key, &revision); err != nil {
 			result.Partial = true
 		}
-		result.Owners = append(result.Owners, natDiagnosticOwner{SourceNS: stable.SourceNS, NatNS: stable.Origin.NetNS,
+		packetSource := ""
+		if stable.Kind == 1 {
+			packetSource = diagnosticIP(stable.PacketSource, stable.Origin.Family)
+		}
+		result.Owners = append(result.Owners, natDiagnosticOwner{PacketAlias: stable.Kind == 1, PacketSource: packetSource, PacketPort: stable.PacketPort, SourceNS: stable.SourceNS, NatNS: stable.Origin.NetNS,
 			Source: diagnosticIP(stable.Origin.SrcIP, stable.Origin.Family), Destination: diagnosticIP(stable.Origin.DstIP, stable.Origin.Family),
 			SourcePort: stable.Origin.SrcPort, DestinationPort: stable.Origin.DstPort, Backend: diagnosticIP(stable.Target, stable.Origin.Family), BackendPort: stable.Port,
 			Protocol: stable.Origin.Protocol, Ingress: strings.TrimRight(string(stable.Ingress[:]), "\x00"), Invalid: stable.Invalid,

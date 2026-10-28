@@ -3,7 +3,7 @@ title     : 'Zabbix Export'
 summary   : 'Zabbix real-time data exporter'
 tagsGroup: 'Observability Tools'
 tags:
-  - 'MONITORING PLATFORM'
+  - 'Monitoring Tools'
   - 'METRICS'
 __int_icon      : 'icon/zabbix'
 dashboard :

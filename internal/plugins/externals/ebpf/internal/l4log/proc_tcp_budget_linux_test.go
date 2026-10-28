@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
 )
@@ -61,22 +60,6 @@ func TestProcTCPLimitsAndCompleteFamilyPublication(t *testing.T) {
 	write("tcp", testTCPHeader+strings.Repeat(testTCPEstablished, procTCPReadBudget/len(testTCPEstablished)+1))
 	if ports, err := parseTCPStFromFile(filepath.Join(root, "tcp"), false, true); !errors.Is(err, bpfutil.ErrFileReadBudget) || ports != nil {
 		t.Fatal("oversized table accepted", len(ports), err)
-	}
-}
-
-func TestPortListenSnapshotExpiresAndSameContentRefreshes(t *testing.T) {
-	ports := &portListen{}
-	entries := []*tcpPortInf{{IP: "0.0.0.0", Port: 80, St: string(TCPListen)}}
-	ports.Update("1", entries)
-	ports.portListen["1"].updatedAt = time.Now().Add(-time.Minute)
-	if got := ports.Query("1", &PMeta{SrcPort: 80}, false, true); got != directionUnknown {
-		t.Fatal("expired listener used", got)
-	}
-	if ports.Update("1", entries) {
-		t.Fatal("same content rebuilt listener index")
-	}
-	if got := ports.Query("1", &PMeta{SrcPort: 80}, false, true); got != directionIncoming {
-		t.Fatal("same content did not refresh", got)
 	}
 }
 

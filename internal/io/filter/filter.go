@@ -44,8 +44,8 @@ type filter struct {
 
 	dumpDir string
 
-	// Mutex to R/W on rules: rules are updated(Write) from remote center, or
-	// applied to(Read) filter points
+	// Protect rules, their raw text and checksum, and the pull interval while
+	// refreshing rules or applying them to points.
 	mtx *sync.RWMutex
 
 	pullInterval time.Duration
@@ -112,7 +112,7 @@ func filtered(conds fp.WhereConditions, data fp.KVs) bool {
 }
 
 func (f *filter) doFilter(category point.Category, pts []*point.Point) ([]*point.Point, int) {
-	l.Debugf("doFilter: %+#v", f)
+	l.Debugf("doFilter: category=%s, points=%d", category, len(pts))
 
 	start := time.Now()
 

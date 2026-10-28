@@ -42,37 +42,19 @@ func TestHTTPElemLimitEnv(t *testing.T) {
 	}
 }
 
-func TestHTTPLogDropsPendingPacketsAtLimit(t *testing.T) {
-	h := &HTTPLog{}
-	ln := &PktTCPHdr{Seq: 100, TS: 1}
-
-	if err := h.Handle(nil, directionTX, []byte("GET /"), 5, ln, nil, 0, 1); err != nil {
-		t.Fatalf("first handle failed: %v", err)
+func TestHTTPBytewiseHeaderUsesConstantAccounting(t *testing.T) {
+	header := []byte("GET /bytewise HTTP/1.1\r\nHost: example.test\r\nX-Header: a-header-longer-than-the-former-64-packet-limit\r\n\r\n")
+	var h HTTPLog
+	for i := range header {
+		if err := h.Handle(nil, directionTX, header[i:i+1], 1, &PktTCPHdr{Seq: 100 + uint32(i), TS: int64(i + 1)}, nil, 0, 1); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if got := len(h.txState.pendingPackets); got != 1 {
-		t.Fatalf("pending packets = %d, want 1", got)
+	if h.disabled || len(h.elems) != 1 || h.elems[0].txBytes != int64(len(header)) || h.elems[0].txPkts != int64(len(header)) {
+		t.Fatalf("bytewise header lost: disabled=%v elems=%+v", h.disabled, h.elems)
 	}
-	h.txState.maxPendingPackets = 1
-
-	ln.Seq += 5
-	if err := h.Handle(nil, directionTX, []byte("x"), 1, ln, nil, 0, 2); err != nil {
-		t.Fatalf("second handle failed: %v", err)
-	}
-	if len(h.txState.pendingPackets) != 0 || h.txState.header.active {
-		t.Fatalf("expected pending HTTP state to be dropped, got packets=%d active=%v",
-			len(h.txState.pendingPackets), h.txState.header.active)
-	}
-}
-
-func TestHTTPPendingPacketLimitEnv(t *testing.T) {
-	t.Setenv(httpPendingPacketLimitEnv, "bad")
-	if got := httpPendingPacketLimit(); got != defaultHTTPPendingPackets {
-		t.Fatalf("invalid pending packet limit = %d, want %d", got, defaultHTTPPendingPackets)
-	}
-
-	t.Setenv(httpPendingPacketLimitEnv, strconv.Itoa(maxHTTPPendingPackets+1))
-	if got := httpPendingPacketLimit(); got != maxHTTPPendingPackets {
-		t.Fatalf("clamped pending packet limit = %d, want %d", got, maxHTTPPendingPackets)
+	if h.txState.header.pending != nil || h.txState.message.pending.bytes != 0 {
+		t.Fatal("completed header retained accounting or payload")
 	}
 }
 

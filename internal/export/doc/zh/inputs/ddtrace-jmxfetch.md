@@ -3,7 +3,6 @@ title     : 'DDTrace JMX'
 summary   : '通过 DDTrace Java Agent 采集 JVM JMX 指标'
 tagsGroup: '可观测工具'
 tags:
-  - '语言'
   - '指标'
 __int_icon: 'icon/ddtrace'
 ---

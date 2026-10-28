@@ -18,7 +18,7 @@ func (pipe *FlowPipe) reconcileMemoryBudget() bool {
 		return true
 	}
 	used := flowPipeBaseBytes
-	used += pipe.sort.bufferedBytes()
+	used += pipe.sort.sourceIndexBytes() + pipe.sort.bufferedBytes() + int64(cap(pipe.sort.li))*int64(unsafe.Sizeof((*comm.NetwrkData)(nil)))
 	for _, d := range pipe.detectRecords {
 		if d != nil {
 			used += ownedNetworkDataBytes + int64(cap(d.Payload))

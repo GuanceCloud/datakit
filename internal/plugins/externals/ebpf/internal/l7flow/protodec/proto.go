@@ -202,6 +202,12 @@ type threadTrace interface {
 	GetInnerID(pid int32, thrID [2]uint64, ts uint64) int64
 }
 
+// GapRecoverer advances only missing ranges whose framing was already known.
+// Returning false leaves the caller's conservative stream quarantine intact.
+type GapRecoverer interface {
+	RecoverGap(direction comm.NICDirection, bytes uint32) bool
+}
+
 type ProtoDecPipe interface {
 	Proto() L7Protocol
 

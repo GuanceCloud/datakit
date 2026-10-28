@@ -1,6 +1,6 @@
 import { Button } from "antd";
 import TextArea from "antd/lib/input/TextArea";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { testPipeline } from "src/api/api";
 import { JsonView, allExpanded, defaultStyles } from 'react-json-view-lite'
 import 'react-json-view-lite/dist/index.css'
@@ -8,12 +8,25 @@ import './PipelineTest.scss'
 import { alertError } from "src/helper/helper";
 import { CloseOutlined, PlusOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
+import { pipelineCategoryLabel, pipelineDataCategory, pipelineDirectory } from "../pipelineLocation";
 
 export default function PipelineTest({ datakit, fileName, category, pipeline }) {
   const { t } = useTranslation()
   const [textArr, setTextArr] = useState<string[]>([""])
-  const [parsedText, setParsedText] = useState<any>({})
+  const [parsedText, setParsedText] = useState<any>(null)
   const [checkedSampleIndex, setCheckedSampleIndex] = useState<number>(0)
+  const [running, setRunning] = useState(false)
+  const [testError, setTestError] = useState('')
+  const request = useRef({ version: 0 })
+
+  useEffect(() => {
+    const tracker = request.current
+    tracker.version++
+    setParsedText(null)
+    setTestError('')
+    setRunning(false)
+    return () => { tracker.version++ }
+  }, [pipeline, fileName, category, datakit.id, textArr])
 
   const test = async (index?: number) => {
     if (!textArr) {
@@ -24,27 +37,35 @@ export default function PipelineTest({ datakit, fileName, category, pipeline }) 
       index = checkedSampleIndex
     }
 
-    if (textArr[index].length === 0) {
+    if (!textArr[index]?.length) {
       return
     }
 
-    let trueCatetory = category
+    const dataCategory = pipelineDataCategory(category)
 
-    const [err, data] = await testPipeline(datakit, {
-      category: trueCatetory,
+    const currentRequest = ++request.current.version
+    setRunning(true)
+    setTestError('')
+    try {
+      const [err, data] = await testPipeline(datakit, {
+      category: dataCategory,
       pipeline: {
-        [trueCatetory]: { [fileName]: pipeline }
+        [dataCategory]: { [fileName]: pipeline }
       },
       script_name: fileName,
       data: [textArr[index]]
     })
-    if (err) {
-      return alertError(err)
-    }
-    if (!data) {
-      setParsedText({})
-    } else {
-      setParsedText(data)
+      if (currentRequest !== request.current.version) return
+      if (err) {
+        setParsedText(null)
+        setTestError(String(err))
+        return alertError(err)
+      }
+      setParsedText(data || {})
+    } catch (error) {
+      if (currentRequest === request.current.version) { setTestError(String(error)); alertError(error) }
+    } finally {
+      if (currentRequest === request.current.version) setRunning(false)
     }
   }
   useEffect(() => {
@@ -73,25 +94,30 @@ export default function PipelineTest({ datakit, fileName, category, pipeline }) 
     if (textArr.length === 1) {
       return
     }
-    textArr.splice(index, 1)
-    setTextArr([...textArr])
+    const remaining = textArr.filter((_, item) => item !== index)
+    setTextArr(remaining)
+    setCheckedSampleIndex(current => Math.max(0, Math.min(current > index ? current - 1 : current, remaining.length - 1)))
   }
   return (
     <div className="pipeline_test-container">
+      <div className="pipeline-test-heading"><strong>{t('editor_workspace.test_samples')}</strong><span>{fileName}</span><span>{t("pipeline.data_category")}: {pipelineCategoryLabel(category, t)} · {t("pipeline.script_directory")}: {pipelineDirectory(category)}</span>
+        <p>{t('editor_workspace.test_draft')}</p></div>
       <div className="text">
         {
           textArr.map((v, i) => {
             return <div className="text-content" key={i}>
               <TextArea
+                aria-label={`${t('sample')}${i + 1}`}
+                placeholder={t('editor_workspace.sample_placeholder')}
                 value={v}
                 autoSize={{ minRows: 3, maxRows: 3 }}
                 onChange={({ target: { value } }) => setText(i, value)}
               ></TextArea>
               {
                 textArr.length > 1 &&
-                <div className="delete" onClick={() => deleteSample(i)}>
+                <button type="button" className="delete" aria-label={`${t('delete')} ${t('sample')}${i + 1}`} onClick={() => deleteSample(i)}>
                   <CloseOutlined />
-                </div>
+                </button>
               }
             </div>
 
@@ -100,11 +126,11 @@ export default function PipelineTest({ datakit, fileName, category, pipeline }) 
       </div>
 
       <div className="setting-content">
-        <div className={textArr.length >= 3 ? "add-sample disabled" : "add-sample"} onClick={addSample}>
+        <button type="button" disabled={textArr.length >= 3} className={textArr.length >= 3 ? "add-sample disabled" : "add-sample"} onClick={addSample}>
           <PlusOutlined /> {t("pipeline.add_sample")}
-        </div>
-        <div className="test-button" onClick={() => { test() }}>
-          <Button size="small"><span className="fth-iconfont-play1"></span> &nbsp;{t("pipeline.start_test")}</Button>
+        </button>
+        <div className="test-button">
+          <Button size="small" onClick={() => test()} loading={running} disabled={running || !textArr[checkedSampleIndex]?.length}><span className="fth-iconfont-play1"></span> &nbsp;{t(running ? 'editor_workspace.test_running' : "pipeline.start_test")}</Button>
         </div>
 
       </div>
@@ -118,17 +144,18 @@ export default function PipelineTest({ datakit, fileName, category, pipeline }) 
                   key={i}
                   className={checkedSampleIndex === i ? "active" : ""}
                   onClick={() => setCheckedSampleIndex(i)}
-                >{t("sample")}{i + 1}</li>
+                ><button type="button" aria-pressed={checkedSampleIndex === i}>{t("sample")}{i + 1}</button></li>
               })
             }
           </ul>
         </div>
         <div className="result-content">
-          <JsonView
+          {testError && <div role="alert" className="pipeline-test-error">{testError}</div>}
+          {parsedText === null ? <div className="pipeline-test-empty">{t('editor_workspace.test_empty')}</div> : <JsonView
             data={parsedText}
             shouldExpandNode={allExpanded}
             style={defaultStyles}
-          />
+          />}
         </div>
       </div>
     </div>

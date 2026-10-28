@@ -1,159 +1,121 @@
-import React from 'react';
-import { act, render } from '@testing-library/react';
+import { act, render } from '@testing-library/react'
+import CodeMirror from 'codemirror'
+import DCAEditor from './DCAEditor'
 
-const mockCodeMirror = jest.fn();
+describe('CodeMirror document synchronization', () => {
+  let text: string
+  let options: Record<string, any>
+  let handlers: Record<string, Function>
+  let editor: any
 
-jest.mock('react-codemirror2', () => ({
-  Controlled: (props: any) => {
-    mockCodeMirror(props);
-    return <div data-testid="codemirror" />;
-  },
-}));
-
-jest.mock('codemirror/lib/codemirror.css', () => ({}));
-jest.mock('codemirror/theme/base16-light.css', () => ({}));
-jest.mock('codemirror/mode/toml/toml', () => ({}));
-jest.mock('codemirror/mode/javascript/javascript', () => ({}));
-jest.mock('codemirror/addon/selection/active-line', () => ({}));
-jest.mock('codemirror/addon/scroll/scrollpastend', () => ({}));
-
-const DCAEditor = require('./DCAEditor').default;
-
-describe('DCAEditor', () => {
   beforeEach(() => {
-    jest.useFakeTimers();
-    mockCodeMirror.mockClear();
-  });
+    text = ''
+    options = {}
+    handlers = {}
+    editor = {
+      getValue: jest.fn(() => text),
+      setValue: jest.fn(value => { text = value; handlers.changes?.() }),
+      clearHistory: jest.fn(), setCursor: jest.fn(), addOverlay: jest.fn(), focus: jest.fn(), execCommand: jest.fn(),
+      getOption: jest.fn(name => options[name]),
+      setOption: jest.fn((name, value) => { options[name] = value }),
+      on: jest.fn((event, callback) => { handlers[event] = callback }),
+      off: jest.fn(), toTextArea: jest.fn(),
+    }
+    jest.spyOn(CodeMirror, 'fromTextArea').mockImplementation((_, initial) => {
+      options = { ...initial }
+      return editor
+    })
+  })
+  afterEach(() => jest.restoreAllMocks())
 
-  afterEach(() => {
-    jest.runOnlyPendingTimers();
-    jest.useRealTimers();
-  });
+  it('synchronizes completed operations without replacing the document or clearing undo history', () => {
+    const setValue = jest.fn()
+    const view = render(<DCAEditor value="first" setValue={setValue} />)
+    expect(setValue).not.toHaveBeenCalled()
+    editor.setValue.mockClear()
+    editor.clearHistory.mockClear()
+    text = 'first\n  second'
+    act(() => handlers.changes())
+    expect(setValue).toHaveBeenCalledWith(text)
+    view.rerender(<DCAEditor value={text} setValue={setValue} />)
+    expect(editor.setValue).not.toHaveBeenCalled()
+    expect(editor.clearHistory).not.toHaveBeenCalled()
+    view.rerender(<DCAEditor value="saved baseline" setValue={setValue} />)
+    expect(editor.setValue).toHaveBeenCalledWith('saved baseline')
+    expect(editor.clearHistory).toHaveBeenCalledTimes(1)
+    expect(setValue).toHaveBeenCalledTimes(1)
+  })
 
-  it('merges default options with editable mode and forwards value changes', () => {
-    const setValue = jest.fn();
-    render(
-      <DCAEditor
-        value="hostname = 'demo'"
-        setValue={setValue}
-        editorOptions={{ readOnly: false, mode: 'javascript' }}
-      />
-    );
+  it('focuses on entering edit mode but preserves search focus on later option updates', () => {
+    const view = render(<DCAEditor value="source" editorOptions={{ readOnly: true }} />)
+    expect(editor.focus).not.toHaveBeenCalled()
+    view.rerender(<DCAEditor value="source" editorOptions={{ readOnly: false }} />)
+    expect(editor.focus).toHaveBeenCalledTimes(1)
+    view.rerender(<DCAEditor value="source" editorOptions={{ readOnly: false, lineWrapping: false }} />)
+    expect(editor.focus).toHaveBeenCalledTimes(1)
+    expect(options).toMatchObject({ indentUnit: 2, indentWithTabs: false, readOnly: false, lineWrapping: false })
+  })
 
-    const props = mockCodeMirror.mock.calls.at(-1)?.[0];
-    expect(props.value).toBe("hostname = 'demo'");
-    expect(props.options).toEqual(expect.objectContaining({
-      mode: 'javascript',
-      lineNumbers: true,
-      lineWrapping: true,
-      dragDrop: false,
-      readOnly: false,
-      cursorBlinkRate: 500,
-    }));
+  it('does not reload syntax mode or keyboard maps on cursor and document status renders', () => {
+    const view = render(<DCAEditor value="source" editorOptions={{ readOnly: false, mode: 'pipeline' }} />)
+    editor.setOption.mockClear()
+    view.rerender(<DCAEditor value="source" editorOptions={{ readOnly: false, mode: 'pipeline' }} />)
+    expect(editor.setOption).not.toHaveBeenCalled()
+    view.rerender(<DCAEditor value="source" editorOptions={{ readOnly: false, mode: 'toml' }} />)
+    expect(editor.setOption.mock.calls).toEqual([['mode', 'toml']])
+  })
 
-    props.onBeforeChange({}, {}, 'new value');
-    expect(setValue).toHaveBeenCalledWith('new value');
-  });
+  it('allows Escape then Tab and readonly Tab to leave the editor', () => {
+    render(<DCAEditor value="source" editorOptions={{ readOnly: false }} />)
+    const tab: any = { key: 'Tab' }
+    handlers.keydown(editor, { key: 'Escape' })
+    handlers.keydown(editor, tab)
+    expect(tab.codemirrorIgnore).toBe(true)
+    const ordinaryTab: any = { key: 'Tab' }
+    handlers.keydown(editor, ordinaryTab)
+    expect(ordinaryTab.codemirrorIgnore).toBeUndefined()
+    options.readOnly = true
+    handlers.keydown(editor, ordinaryTab)
+    expect(ordinaryTab.codemirrorIgnore).toBe(true)
+  })
 
-  it('configures the editor on mount, adds overlay, and forwards editorDidMount', () => {
-    const focus = jest.fn();
-    const setCursor = jest.fn();
-    const addOverlay = jest.fn();
-    const editorDidMount = jest.fn();
+  it('uses current shortcut callbacks and removes the editor when unmounted', () => {
+    const oldSave = jest.fn()
+    const newSave = jest.fn()
+    const view = render(<DCAEditor value="source" onSave={oldSave} />)
+    const keys = options.extraKeys
+    view.rerender(<DCAEditor value="source" onSave={newSave} />)
+    keys['Ctrl-S']()
+    expect(oldSave).not.toHaveBeenCalled()
+    expect(newSave).toHaveBeenCalledTimes(1)
+    view.unmount()
+    expect(editor.off).toHaveBeenCalledWith('changes', expect.any(Function))
+    expect(editor.toTextArea).toHaveBeenCalledTimes(1)
+  })
 
-    render(
-      <DCAEditor
-        value="source"
-        editorDidMount={editorDidMount}
-      />
-    );
+  it('opens native search and replacement when a custom search panel is not supplied', () => {
+    const view = render(<DCAEditor value="source" editorOptions={{ readOnly: false, mode: 'yaml' }} />)
+    for (const key of ['Ctrl-F', 'Cmd-F']) options.extraKeys[key](editor)
+    expect(editor.execCommand.mock.calls).toEqual([['findPersistent'], ['findPersistent']])
+    editor.execCommand.mockClear()
+    for (const key of ['Ctrl-H', 'Cmd-Alt-F']) options.extraKeys[key](editor)
+    expect(editor.execCommand.mock.calls).toEqual([['replace'], ['replace']])
+    view.rerender(<DCAEditor value="source" editorOptions={{ readOnly: true, mode: 'yaml' }} />)
+    editor.execCommand.mockClear()
+    options.extraKeys['Ctrl-H'](editor)
+    expect(editor.execCommand).toHaveBeenCalledWith('findPersistent')
+    expect(editor.execCommand).not.toHaveBeenCalledWith('replace')
+  })
 
-    const props = mockCodeMirror.mock.calls.at(-1)?.[0];
-    const editor = {
-      focus,
-      setCursor,
-      addOverlay,
-    };
-    const callback = jest.fn();
-
-    act(() => {
-      props.editorDidMount(editor, 'source', callback);
-      jest.runAllTimers();
-    });
-
-    expect(setCursor).toHaveBeenCalledWith(0);
-    expect(addOverlay).toHaveBeenCalledWith(expect.objectContaining({
-      token: expect.any(Function),
-    }));
-    expect(focus).toHaveBeenCalled();
-    expect(editorDidMount).toHaveBeenCalledWith(editor, 'source', callback);
-
-    const stream = {
-      pos: 0,
-      string: '{{ value }} tail',
-      skipToEnd: jest.fn(),
-    };
-    const tokenFn = addOverlay.mock.calls[0][0].token;
-    expect(tokenFn(stream)).toBe('notelink');
-    expect(stream.pos).toBe('{{ value }}'.length);
-  });
-
-  it('refocuses on empty change and adjusts cursor after paste selection', () => {
-    render(<DCAEditor value="demo" />);
-
-    const props = mockCodeMirror.mock.calls.at(-1)?.[0];
-    const focus = jest.fn();
-    const setCursor = jest.fn();
-    const getSelection = jest.fn(() => 'pasted-value');
-    const listSelections = jest.fn(() => [{
-      anchor: { line: 1, ch: 3 },
-      head: { line: 2, ch: 5 },
-    }]);
-
-    const editor = {
-      focus,
-      setCursor,
-      getSelection,
-      listSelections,
-    };
-
-    props.onChange(editor, {}, '');
-    expect(focus).toHaveBeenCalled();
-
-    const event = {
-      clipboardData: {
-        items: [{
-          getAsString: (cb: (value: string) => void) => cb('pasted-value'),
-        }],
-      },
-    };
-
-    props.onPaste(editor, event);
-    expect(setCursor).toHaveBeenCalledWith({ line: 2, ch: 5 });
-  });
-
-  it('ignores incomplete paste events and mismatched pasted content', () => {
-    render(<DCAEditor value="demo" />);
-
-    const props = mockCodeMirror.mock.calls.at(-1)?.[0];
-    const setCursor = jest.fn();
-    const editor = {
-      getSelection: jest.fn(() => 'selection'),
-      listSelections: jest.fn(() => [{ anchor: { line: 0, ch: 0 }, head: { line: 0, ch: 1 } }]),
-      setCursor,
-    };
-
-    expect(() => props.onPaste(editor, {})).not.toThrow();
-
-    const event = {
-      clipboardData: {
-        items: [{
-          getAsString: (cb: (value: string) => void) => cb('different'),
-        }],
-      },
-    };
-
-    props.onPaste(editor, event);
-    expect(setCursor).not.toHaveBeenCalled();
-  });
-});
+  it('keeps find and replace routed to the current custom workspace panel', () => {
+    const onFind = jest.fn()
+    const view = render(<DCAEditor value="source" onFind={onFind} />)
+    for (const key of ['Ctrl-F', 'Cmd-F', 'Ctrl-H', 'Cmd-Alt-F']) options.extraKeys[key](editor)
+    expect(onFind).toHaveBeenCalledTimes(4)
+    expect(editor.execCommand).not.toHaveBeenCalled()
+    const updated = jest.fn()
+    view.rerender(<DCAEditor value="source" onFind={updated} />)
+    options.extraKeys['Ctrl-F'](editor)
+    expect(updated).toHaveBeenCalledTimes(1)
+  })
+})

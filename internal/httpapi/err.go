@@ -52,6 +52,7 @@ var (
 	ErrInvalidProtobufPoint = newErr(errors.New("invalid protobuf point"), http.StatusBadRequest)
 	ErrStrictPoint          = newErr(errors.New("point got warning"), http.StatusBadRequest)
 	ErrReadTimeout          = newErr(errors.New("read timeout"), http.StatusRequestTimeout)
+	ErrWriteNotAccepted     = newErr(errors.New("write not accepted"), http.StatusServiceUnavailable)
 
 	ErrDialtestingInvalidTask           = newErr(errors.New("InvalidTask"), http.StatusBadRequest)
 	ErrDialtestingInternalNetworkDenied = newErr(errors.New("InternalNetworkDenied"), http.StatusBadRequest)

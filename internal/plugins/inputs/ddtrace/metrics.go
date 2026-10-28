@@ -20,6 +20,10 @@ var (
 	samplingPriorityTraceDecision *p8s.CounterVec
 	samplingPrioritySpanDecision  *p8s.CounterVec
 	droppedQPSSpans               *p8s.CounterVec
+	clientStatsRequests           *p8s.CounterVec
+	clientStatsBuckets            p8s.Counter
+	clientStatsEntries            p8s.Counter
+	clientStatsDuration           p8s.Histogram
 )
 
 func metricsSetup() {
@@ -93,6 +97,23 @@ func metricsSetup() {
 		},
 		[]string{"reason"},
 	)
+
+	clientStatsRequests = p8s.NewCounterVec(p8s.CounterOpts{
+		Namespace: "datakit", Subsystem: "input_ddtrace", Name: "client_stats_requests_total",
+		Help: "Client stats POST requests by outcome",
+	}, []string{"outcome"})
+	clientStatsBuckets = p8s.NewCounter(p8s.CounterOpts{
+		Namespace: "datakit", Subsystem: "input_ddtrace", Name: "client_stats_buckets_total",
+		Help: "Client stats buckets accepted",
+	})
+	clientStatsEntries = p8s.NewCounter(p8s.CounterOpts{
+		Namespace: "datakit", Subsystem: "input_ddtrace", Name: "client_stats_entries_total",
+		Help: "Client stats aggregate entries accepted",
+	})
+	clientStatsDuration = p8s.NewHistogram(p8s.HistogramOpts{
+		Namespace: "datakit", Subsystem: "input_ddtrace", Name: "client_stats_processing_seconds",
+		Help: "Client stats POST processing duration",
+	})
 }
 
 // nolint: gochecknoinits
@@ -107,5 +128,9 @@ func init() {
 		samplingPriorityTraceDecision,
 		samplingPrioritySpanDecision,
 		droppedQPSSpans,
+		clientStatsRequests,
+		clientStatsBuckets,
+		clientStatsEntries,
+		clientStatsDuration,
 	)
 }

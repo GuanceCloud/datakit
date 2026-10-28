@@ -938,3 +938,360 @@ new validation run or a claim about all production workloads.
 
 These results apply to that fixture. Customer-scale kernels, connection
 lifetimes and fault rates still require resource, coverage and volume baselines.
+
+
+## 2026-10-14 L7 recovery from dev
+
+The recovery branch starts at dev 561ba9e297. Runtime candidate
+6faffe2ffb0a2f3d526dc5b604592a81c3fbc8ec passed the original 600-second
+combined amd64 Linux 6.1.0-53 CPU-hotplug scenario with strict L7 continuity
+checks retained. Binary SHA-256:
+be969b0a875c227be0fe3bedd29112b0c73dc037afd42333c6d9eea74ca8ba66.
+
+| Accounting | Result |
+| --- | --- |
+| DNAT soak, 32 workers / 600 seconds | 18,303 connections, exact |
+| Application bytes | 116,974,592 in each direction, exact |
+| NAT | soak, preexisting/veth repair and separate namespace identity cases passed |
+| Concurrent L7 | 128 requests / 256 client-server sides, exact |
+| OpenSSL | 4 modes / 8 sides, 4,063 request and 40 response bytes, exact |
+| Zero-copy L7 | fixed/chunked/mapped/header/shutdown cases passed |
+| CPU coverage | 0, 1, 2, 3; complete at final snapshot |
+| Recovery | 249 buffered / 249 delivered; no recovery admission loss |
+| Continuity | wire_gap, close_wire_gap, source_gap and output_failed all absent |
+
+Exact command (run only in the isolated privileged validation environment):
+
+```sh
+python3 /home/vico/worktrees/dk-ebpf-l7-recovery/internal/plugins/externals/ebpf/vm/i386-smoke.py --arch amd64 --kernel /home/vico/labs/dk-ebpf-acceptance-20261013/guests/amd64-61/vmlinuz --busybox /home/vico/labs/dk-ebpf-acceptance-20261013/guests/386-61/base-root/bin/busybox --binary /home/vico/labs/dk-ebpf-acceptance-20261013/datakit-ebpf-l7-recovery-v2-candidate-amd64 --rootfs /home/vico/labs/dk-ebpf-acceptance-20261013/guests/amd64-61/base-root --setup /home/vico/labs/dk-ebpf-acceptance-20261013/guests/amd64-61/base-root/setup --nat --nat-followup --nat-identity --soak-nat --soak-seconds 600 --soak-concurrency 32 --duration 780 --connections 100 --l7 --l7-delay 50 --require-diagnostic-offsets --full-network-metrics --cpus 4 --memory 1536 --resource-sampling 30 --output /home/vico/labs/dk-ebpf-acceptance-20261013/guests/l7-recovery-v2-long-amd64 --cpu-hotplug --network-diagnostics
+```
+
+Full accounting is guests/l7-recovery-v2-long-amd64/result.json; command and
+binary identity are logs/l7-recovery-v2-long-amd64-command.json in the lab.
+Raw serial.log is retained alongside that result. Baseline failed samples remain
+under guests/review-20261014-native-complex-amd64 (wire_gap=12,
+close_wire_gap=3, source_gap=1, output_failed=153).
+
+The old-kernel direct hash-value attempt failed native Linux 4.15 verification
+and is retained under guests/l7-recovery-short-386. The corrected array/ownership
+implementation loads all 65 legacy apiflow programs there. Independent native
+amd64 Linux 6.1 and i386 Linux 4.15 syscall fixtures both passed: all 2,048 admitted
+records delivered in order, the 2,049th rejected explicitly, and a failed ACK did
+not reopen perf. Both kernels also passed actual 1,000-record batch and orderly
+stream-shutdown draining tests. None of these isolated tests skipped.
+
+The first full 4.15 guest overlay had mismatched 6.1 modules and exited before
+traffic; this is recorded, not counted as an acceptance pass. Native complex
+traffic passed with a matching i386 6.1 overlay: 120 seconds / 32 workers,
+3,680 connections and 23,408,640 bytes per direction, with exact NAT and L7
+accounting. Customer paired
+RSS/map/CPU/disk-I/O/loss/data-volume validation and native arm64/kernel/CNI
+coverage remain separate requirements. Arbitrary HTTP header/HPACK/other
+protocol gaps still require conservative framing protection; see L7-RECOVERY.md.
+
+## 2026-10-18: current transaction candidate native rerun
+
+The current transaction candidate passes the strict combined native scenarios
+with the same accounting checks retained:
+
+| Case | Load duration / concurrency | Connections | Bytes per direction | Process RSS high-water |
+| --- | --- | --- | --- | --- |
+| native-amd64-final | 600 s / 32 | 18,208 | 116,441,088 | 174.72 MiB |
+| native-386-final | 180 s / 32 | 5,411 | 34,589,824 | 137.41 MiB |
+| native-amd64-128 | 120 s / 128 | 14,720 | 93,537,024 | 221.35 MiB |
+
+All three runs match connection/byte/NAT/L7 totals, including ten zero-copy
+rounds, 128 concurrent L7 requests / 256 client/server sides, CPU hotplug,
+diagnostics and shutdown. The 600-second amd64 run also includes a 220-second
+keepalive idle pause. All perf, packet-socket, sender and admission loss/error
+counters are zero; final CPU coverage is complete and the TCP stats map ends
+at two entries.
+
+These results replace the historical strict-L7 failure as evidence for this
+candidate's targeted fixture. Native HTTP/1 and bidirectional HTTP/2 packet
+capture/encoding tests and a real-wire race run also pass. See
+[transaction-native-validation-20261018.json](https://gitlab.jiagouyun.com/cloudcare-tools/datakit/-/blob/2428eafad1f93597398b25e7ecb496e26b054e50/internal/plugins/externals/ebpf/vm/transaction-native-validation-20261018.json)
+for exact candidate source/binary identity, full commands, raw log hashes and
+failed baseline samples; see the latest MEMORY-VALIDATION.md section for
+component-test pacing and resource scope. Customer paired resource/data-volume
+comparison, native arm64 and representative kernel/CNI acceptance remain open.
+
+## 2026-10-18 default-cadence burst follow-up
+
+The current Go-only completion-consumption candidate passes a fresh native
+Linux 6.1.0-53-686 KVM run: 4096 HTTP/1 transactions and 8192 HTTP/2 endpoint
+records without per-batch consumer pacing, no ring drops or retained owners,
+and a 60-second/concurrency-32 IPVS/NAT/connection/byte/L7/hotplug regression.
+Full commands, exact source/binary hashes and loss/map counters are retained
+in [default-gather-validation-20261018.json](https://gitlab.jiagouyun.com/cloudcare-tools/datakit/-/blob/2428eafad1f93597398b25e7ecb496e26b054e50/internal/plugins/externals/ebpf/vm/default-gather-validation-20261018.json).
+This does not replace customer all-plugin resource acceptance or represent a
+new long-duration candidate run. Existing BPF objects were loaded, not rebuilt.
+
+## 2026-10-19: continuous HTTP, NAT views and failed-payload repair
+
+Earlier sustained runs combined a bounded L7 fixture with raw TCP soak traffic.
+The new `--soak-http` fixture sends independently checked HTTP requests and
+responses for the entire soak, rotates connections every 50 transactions and
+repeats CPU offline/online while those transactions are active. Strict checks
+cover both endpoint counts/bytes/status and the client's translated endpoint.
+Lost, duplicated, byte-mismatched, wrong-status and wrong-NAT control mutations
+are all rejected by the validator on both architectures.
+
+The original 600-second i386 baseline completed 891,454 application transactions
+but exported 891,365 client and 891,411 server transactions; 38,186 client
+transactions lacked NAT tags. A diagnostic reproduction identified a completed
+128-byte write with no captured payload at transaction 32: the exact remaining
+19 client transactions were lost. Keeping socket NAT proof repaired that client
+path, but a separate 600-second rerun still lost 22 server transactions.
+
+Fault injection then established the other endpoint's root cause: local IPVS
+server I/O uses its backend address while replies at the packet socket can use
+the service VIP. Injecting capture failures at the 32nd request/response on both
+endpoints completed 44,846 application transactions but exported only 27,830
+server transactions. The corrected existing-cache NAT-view binding passed the
+same class of injection: 3,452 intentional failed payload reads, 43,238 client
+transactions and 43,238 server transactions, with exact bytes and NAT tags.
+
+These failure binaries/logs remain in `/home/vico/labs/dk-ebpf-soak-20261019`.
+Injection is confined to a local test object; production objects were restored.
+All eBPF/input package unit tests, three L7 race rounds, lint and all three
+collector builds pass. Native Linux 4.15 i386 verification loads all 65 legacy
+API-flow programs, among 156 programs across 11 compatible objects; this is a
+verifier check, separate from a traffic run. Native arm64 and customer paired
+resource/data-volume/kernel/CNI acceptance remain outside these local results.
+
+Final continuous-traffic acceptance on the same implementation passes:
+
+| Native kernel / NAT | Application transactions | Client / server transactions | Connections | Bytes per direction | Sampled RSS peak | Collector CPU |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| amd64 Linux 6.1 / netfilter | 905,425 | 905,425 / 905,425 | 18,118 | 115,894,400 | 180.96 MiB | 0.162 cores |
+| i386 Linux 6.1 / IPVS | 901,262 | 901,262 / 901,262 | 18,046 | 115,361,536 | 146.49 MiB | 0.248 cores |
+
+Both runs use four vCPUs, 1,536 MiB guest RAM, a 600-second HTTP soak,
+32 workers, no BTF, active CPU hotplug and a 220-second keepalive idle case.
+The connection count exceeds the fixture's 16,384-port ephemeral range.
+Client NAT tags, HTTP status, connection/byte totals, TLS/vector/zero-copy
+fixtures and final shutdown all pass. Native checks load all 291 programs
+across 16 objects on each Linux 6.1 guest. The TCP lifecycle lost/read-error and
+flow/socket/diagnostic admission counters are zero; online CPU coverage is
+complete. Netflow wakeup notifications fail 47/29 times, but snapshot-based
+accounting remains exact. i386 also records one user-payload read failure
+without an application/L7 accounting gap. General recovery/drop counters are
+retained; this is not a claim that every counter or arbitrary stream gap is zero.
+
+RSS is sampled from the collector process; CPU is the process average over
+guest uptime 150–650 seconds and excludes BPF time charged to applications.
+The initramfs fixture cannot measure production physical-disk I/O. Resource
+figures are local controlled-load results, not a customer 1.5 GiB reduction claim.
+
+[continuous-http-nat-validation-20261019.json](https://gitlab.jiagouyun.com/cloudcare-tools/datakit/-/blob/2428eafad1f93597398b25e7ecb496e26b054e50/internal/plugins/externals/ebpf/vm/continuous-http-nat-validation-20261019.json)
+records full commands, binary/object/source identities, raw log/result hashes,
+retained failed controls and strict validator mutations. One post-build comment
+clarification is recorded explicitly; executable statements and layouts are
+unchanged. The corresponding production changes are described in
+[L7-RECOVERY.md](L7-RECOVERY.md).
+
+
+## 2026-10-27: NAT publication and cross-CPU recovery accounting
+
+The local customer-fix candidate passed fresh native Linux 6.1 runs with BTF
+hidden, continuous HTTP, CPU offline/online, DNAT follow-up and namespace
+identity checks, TLS, vector I/O, and zero-copy metadata safety checks:
+
+| Native architecture | HTTP load / workers | HTTP transactions per endpoint | Connections | Bytes per direction | Sampled process RSS peak |
+| --- | --- | ---: | ---: | ---: | ---: |
+| amd64 | 600 s / 64 | 1,817,446 | 36,373 | 232,633,088 | 191.14 MiB |
+| i386 | 60 s / 32 | 88,075 | 1,785 | 11,273,600 | 110.58 MiB |
+
+Both endpoints match the independent application totals, including the client
+NAT endpoint. All 295 programs across 16 objects load on each guest. TCP
+lifecycle lost/read errors and flow/socket/diagnostic admission failures are
+zero. No wire/source gap or stream quarantine is present. Recovery buffers and
+delivers 4,342/4,342 amd64 and 2,506/2,506 i386 records. Netflow wakeup
+notification failures are 4 and 94 respectively; snapshot accounting remains
+exact. Recovery `no_entry` is a transport decision counter, not a count of lost
+application transactions.
+
+The retained failing NAT sample proves that the userspace ESTABLISHED marker
+occupied a NAT publication bit and invalidated a correct kernel mapping. The
+marker now uses an independent low bit. A separate retained 600-second sample
+has 1,755,763 application requests but 1,755,273 client and 1,755,353 server
+transactions. Its parser could expire while an earlier CPU record was still
+inside the transport-recovery wait. The parser deadline now includes that wait,
+the polling interval and the consumer tick; deterministic red/green coverage
+and the fresh long run above exercise the repaired ordering.
+
+The zero-copy validator no longer requires the removed packet-capture backend
+to reconstruct HTTP headers it never observes. It still checks exact TCP bytes,
+observed fixed-body/header transactions, explicit framing-gap counters and all
+normal HTTP/TLS/NAT accounting. It rejects fabricated unseen-header transactions.
+Seven negative controls cover dropped/duplicate HTTP, incorrect NAT, fabricated
+headers, missing TCP bytes, a restored packet backend and missing gap counters.
+The global wire/source continuity guard remains strict.
+
+[final-accounting-validation-20261027.json](final-accounting-validation-20261027.json)
+records full commands, binary/validator/raw-result hashes, production source
+identity and retained failing controls. These no-BTF runs precede only the final
+current-sysfs-BTF resolver fast path; that separate path is validated on native
+arm64. The candidate remains local and uncommitted. Process RSS/CPU excludes
+kernel map memory, parent DataKit and BPF CPU charged to applications; initramfs
+I/O cannot establish customer disk overhead. Customer same-load and representative
+kernel/CNI acceptance remain separate requirements.
+
+
+## 2026-10-27: arm64 startup regression and current-kernel BTF
+
+On native Ubuntu arm64 Linux 6.8.0-147-generic, official 2.14.3 starts through
+its BTF path; 2.15.0 and 2.16.1 reproduce the IPv6 cork discovery failure.
+In an isolated PID namespace, 2.14.3 starts, while 2.15.0 reports a missed TCP
+offset event. The new mandatory socket confirmation exposes a preexisting
+ARM ninth-argument ABI error and assumes that userspace PID/TID equals the
+kernel probe identity.
+
+The candidate fixes the ARM stack argument location and rejects changing
+TCP_INFO reference samples without advancing offset candidates. It also uses
+complete BTF from the current kernel's fixed sysfs path directly for base/TCP
+sequence and HTTP fields. External BTF, incomplete fields and cached candidates
+still require live confirmation; no process scan or namespace helper was added.
+Startup failures also reach the existing configured collector log.
+
+The exact final ARM binary passes two independent 200-request HTTP tests, with
+and without PID namespace isolation: 200 transactions at each endpoint, one
+established/closed connection, and matching 21,400/20,600 directional bytes.
+A forced no-BTF cold start with the test-created cache removed also passes;
+all 34 base offsets agree with the current-kernel BTF path. Earlier repeated
+native socket confirmation passed 100/100 after the TCP reference repair.
+Commands, source/binary identities, original version failures and cleanup are
+included in the same JSON evidence above. No test process or kprobe remains.
+
+The user's Apple VM Linux 6.18 environment was unavailable. PID namespace tests
+share the host network namespace and run the fixture outside the collector PID
+namespace; they establish startup and transaction/byte accounting, not complete
+process/Kubernetes metadata support in every container configuration.
+
+
+## 2026-10-28: BTF reuse and bounded no-BTF startup
+
+Startup now uses complete conntrack offsets from the same current-kernel BTF
+layout as base and HTTP offsets. An optional missing L7 sequence field no longer
+forces verified base offsets through a second private-socket discovery.
+
+Native ARM 6.8 investigation found that the old no-BTF sequence scanner only
+searched upward from srtt_us=1672, but write_seq is at 1572. It exhausted its
+31.262-second scan, delayed netflow readiness to about 34.9 seconds and disabled
+HTTP. The replacement uses the existing bounded private-socket/SYN/changed-value
+confirmation. It forwards verified fields so the later diagnostics stage only
+confirms the remaining retransmit field. The old 64 MiB temporary packet ring,
+65,536-entry packet tuple map, 4,096-entry sequence-control hash map and two old
+programs per object were removed; the existing 1 MiB private validation ring
+remains temporary. This is startup allocation, not a steady-state RSS claim.
+
+The same investigation found a stable-but-wrong base counter match: delivered
+at 1684 was accepted as segs_in at 1736. A first greeting/echo attempt also
+mistook segs_out at 1536 for segs_in. Both failed native controls are retained.
+The final private workload receives a multi-segment greeting before echo
+exchanges; equal Segs_in/Segs_out/Delivered reference values do not advance or
+confirm candidates. Search limits remain unchanged. Ten native ARM no-BTF cold
+runs match the current BTF offsets, and a real accepted old cache is corrected
+from 1684 to 1736 on warm startup.
+
+Measured ARM startup to HTTP readiness with the same feature configuration:
+
+| Case | Before | After |
+| --- | --- | --- |
+| Current-kernel BTF, cold | 0.828 s | 0.746 s |
+| Current-kernel BTF, warm | 0.746 s | 0.746 s |
+| No BTF, cold, HTTP requested | netflow at 34.926 s; HTTP unavailable | 4.232 s; HTTP available |
+| No BTF, accepted old erroneous cache | erroneous segs_in seed | 3.164 s; correct segs_in |
+
+The earlier startup candidate also passed strict native Linux 6.1 regression
+on its production source: amd64 with BTF completes 90,302 HTTP transactions at each endpoint,
+1,824 connections and 11,558,656 bytes per direction; i386 without BTF completes
+85,839 HTTP transactions per endpoint, 1,728 connections and 10,987,392 bytes
+per direction. Both use 60 seconds / 32 workers with CPU hotplug, NAT identity
+and follow-up, TLS/vector/zero-copy contracts and final shutdown. All 291
+programs across 16 objects load on each guest. Lifecycle lost/read errors and
+flow/socket/diagnostic admission failures are zero. Netflow notification
+failures are 35/38; snapshot accounting remains exact.
+
+[startup-offset-validation-20261028.json](startup-offset-validation-20261028.json)
+retains full commands, source/binary/raw-log hashes, failed controls, native
+checks and ARM timing evidence. The final ARM binary also passes two independent
+200-request HTTP checks: ordinary no-BTF and BTF with an isolated PID namespace.
+Each has exactly 200 client/server transactions, one established/closed
+connection and matching 21,400/20,600 directional bytes. Cold timing removes the
+collector offset cache without flushing OS page cache; it is one timing trial
+per configuration, not a cross-environment latency guarantee. At that earlier run the ARM
+host had no conntrack/NAT modules loaded, so actual NAT accounting used the native VM
+results above; the dual-host extension below adds native ARM NAT evidence. Test processes, temporary probes and authentication helpers were
+cleaned up. The user Apple VM 6.18 kernel and customer
+same-load resource/CNI acceptance remain outside these local results. No
+collector configuration or deployment was changed.
+
+
+## 2026-10-28 dual ARM host extension
+
+The final ARM candidate **0f629455eb7d** includes three focused root fixes:
+nested namespace offsets beyond the old fixed thresholds; IPv6 TCP's direct
+LOCAL_OUT path; and HTTP keepalive background-reader thread attribution.
+The IPv6 change adds one optional ip6_xmit hook and reuses the existing
+socket generation and same-skb proof. It adds no map, field offset, scan or
+wait. Untracked sockets clear stale tokens; proof does not transfer to a
+replacement skb.
+
+| Temporary ARM environment | Offset verification | Native collection result |
+| --- | --- | --- |
+| Ubuntu 24.04.5, 6.8.0-147-generic | 10 cold no-BTF rounds, all 36 offsets match current BTF; cold no-BTF and isolated-PID-namespace BTF HTTP pass | IPv4/IPv6 TCP/UDP and DNAT pass with/without BTF; HTTP, OpenSSL and synchronous Go thread correlation pass |
+| Ubuntu 26.04.1, 7.0.0-38-generic | 10 cold no-BTF rounds, all 36 offsets match BTF; ct_net=136, nested namespace inode=280; cold and intentionally wrong-cache warm paths pass | IPv4/IPv6 TCP/UDP and DNAT pass with/without BTF; L7 remains affected by the kernel regression below |
+
+Each native NAT case checks 12 family/protocol/endpoint groups. Per family it
+sends 200 HTTP requests over one connection (21,400/20,600 application bytes),
+10 short TCP connections (640/960 bytes), and 100 UDP datagrams of 32 bytes in
+each direction. Counts, bytes, UDP packets, namespace and backend IP/port must
+all match. Before the IPv6 fix, short-connection NAT owners/labels were missing
+on both kernels; after it all ten owners appear immediately and every final
+group passes. Cases stop normally after a six-second bound and validate the
+shutdown flush; they do not add a production delay. Kernel 7 netflow/conntrack
+readiness is 0.403 s with current BTF and 3.868 s cold without BTF. Wrong-cache
+warm readiness is 0.504/2.814 s, with erroneous segs_in=1756 corrected to 1824.
+
+On 6.8 the same final binary also passes two 200-request HTTP checks: cold no-BTF
+and current BTF inside an isolated PID namespace. OpenSSL's four read/write
+API/binding combinations produce eight correct endpoint transactions, each
+with 4063/40 plaintext bytes. A synchronous Go frontend/backend test has 200
+requests per hop, 800 observed endpoint spans with GoIDs and 200 matching
+incoming/outgoing thread IDs. Its old split-header regression fails and the
+new unit/native checks pass. Go crypto/tls plaintext is not implemented: ten
+successful encrypted requests have L4 bytes and no plaintext HTTP output.
+Asynchronous Go HTTP writer goroutines do not gain automatic causal propagation;
+their failed correlation control is retained and is not called full-chain
+success.
+
+Kernel 7 L7 loss is independently reproduced with a PID/FD-filtered native
+observer and 256 writes pinned to each CPU. On 6.8, named and raw syscall
+tracepoints both see 256/256 on all four CPUs. On 7.0.0-38, the named write entry
+sees 256 only on CPU 0 and 0 on CPUs 1–3; the raw control sees 256 everywhere.
+The faulty stable backport returns before running BPF on the other CPUs.
+This matches the [upstream kernel regression report](https://github.com/actions/runner-images/issues/15003)
+and [Ubuntu bug 2170225](https://bugs.launchpad.net/ubuntu/+source/linux/+bug/2170225).
+Map/ring capacity does not repair this trigger gap. No kernel upgrade,
+CPU-pinning workaround or extra packet-capture path was applied; this kernel
+needs a fix before L7 completeness can be claimed.
+
+Final-source native Linux 6.1 regressions also pass on amd64/BTF and i386/no-BTF:
+60 seconds with 32 workers, CPU hotplug, NAT identity/follow-up, concurrent
+requests, TLS/vector/zero-copy contracts and all 293 programs across 16 objects.
+Strict HTTP endpoint totals are 70,535/54,762, connection totals 1432/1116 and
+bytes per direction 9,028,480/7,009,536 respectively. Lifecycle lost/read errors
+and flow/socket/diagnostic admission failures are zero. i386 has seven
+notification failures; the authoritative snapshots still account exactly.
+
+The dual_host_extension in
+[startup-offset-validation-20261028.json](startup-offset-validation-20261028.json)
+records final source/object/binary hashes, commands, failed controls and archived
+raw evidence. Relevant race/unit tests and lint pass. Test processes, temporary
+probes, TLS key, copied VM roots/images and private network namespaces are
+cleaned up. Host network rules are unchanged; automatically loaded netfilter
+modules remain loaded. SSH authentication sessions are closed. No release or
+cluster configuration was changed. The exact customer Apple VM 6.18 kernel and
+customer same-load resource/CNI acceptance are outside these results.
