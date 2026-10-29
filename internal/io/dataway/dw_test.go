@@ -597,7 +597,7 @@ func TestWriteWithCache(t *T.T) {
 		f := dw.newFlusher(cat)
 
 		// try clean cache, but API still failed, and again put to cache
-		assert.Contains(t, f.cleanFailCache().Error(), "internal error")
+		assert.ErrorContains(t, f.cleanFailCache(), "retryable_status")
 
 		mfs, err := reg.Gather()
 		assert.NoError(t, err)

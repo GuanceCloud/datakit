@@ -41,6 +41,7 @@ func TestSocketFailuresKeepSimultaneousTasksAndDrainOnce(t *testing.T) {
 			for i, task := range tasks {
 				key := socketErrorKey{At: stamp, Task: task}
 				value := failedConnectC{Start: 90, End: stamp, Socket: uint64(i + 1), Errno: -111, Actor: uint32(task >> 32)}
+				copy(value.Cmd[:], "event-comm")
 				expected[value.Socket] = value
 				require.NoError(t, mp.Update(&key, unsafe.Pointer(&value), ebpf.UpdateNoExist))
 			}

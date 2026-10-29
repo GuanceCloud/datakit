@@ -2,6 +2,24 @@
 
 <!-- cspell:ignore upgrader undercounted unsampled -->
 
+## 2.17.1(2026/10/29) {#cl-2.17.1}
+
+### Bug Fixes {#cl-2.17.1-fix}
+
+- Fixed uploads incorrectly reporting success and losing data during failed retries (#3314)
+- Fixed log encoding issues that could drop subsequent logs or stall processing (#3316)
+- Fixed missing process names in eBPF early connection failure records (#3317)
+
+### Improvements {#cl-2.17.1-opt}
+
+- Improved upload retries, failure logs, and monitoring metrics to simplify troubleshooting (#3314)
+
+### Compatibility Adjustments {#cl-2.17.1-brk}
+
+- Upload response validation is stricter, and redirects are no longer followed. Configure the final upload address; no DataWay upgrade is required (#3314)
+
+---
+
 ## 2.17.0(2026/10/28) {#cl-2.17.0}
 
 This release is an iterative release, with the following main updates:

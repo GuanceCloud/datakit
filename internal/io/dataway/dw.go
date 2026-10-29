@@ -235,7 +235,7 @@ func (dw *Dataway) UpdateGlobalTags(tags map[string]string) {
 //
 // During Init(), we also accept options to update dataway's field after NewDefaultDataway().
 func (dw *Dataway) Init(opts ...DWOption) error {
-	l = logger.SLogger("dataway")
+	l = logger.SLogger("dataway", logger.WithRateLimiter(1, ""))
 
 	for _, opt := range opts {
 		if opt != nil {
@@ -337,7 +337,7 @@ func (dw *Dataway) SinkHeaderValueFromTags(tags map[string]string) string {
 var defaultInvalidDatawayURL = "https://guance.openway.com?token=YOUR-WORKSPACE-TOKEN"
 
 func (dw *Dataway) doInit() error {
-	l = logger.SLogger("dataway")
+	l = logger.SLogger("dataway", logger.WithRateLimiter(1, ""))
 	// 如果 env 已传入了 dataway 配置, 则不再追加老的 dataway 配置,
 	// 避免俩边配置了同样的 dataway, 造成数据混乱
 	if dw.DeprecatedURL != "" && len(dw.URLs) == 0 {
@@ -619,6 +619,7 @@ func (dw *Dataway) Write(opts ...compact.WriteOption) error {
 		compact.WithHTTPHeader(HeaderXStorageIndexName, w.IndexName)(w)
 	}
 
+	var uploadErr error
 	if w.Callback == nil { // set default callback
 		if w.NoWAL {
 			if len(dw.eps) == 0 {
@@ -627,7 +628,12 @@ func (dw *Dataway) Write(opts ...compact.WriteOption) error {
 
 			// NOTE: only send to 1st dataway endpoint.
 			w.Callback = func(w *compact.Writer, b *compact.Body) error {
-				return dw.writePointData(dw.eps[0], w, b)
+				if err := dw.writePointData(dw.eps[0], w, b); err != nil && uploadErr == nil {
+					uploadErr = err
+				}
+				// BuildPointsBody ignores callback errors. Retain the first failure
+				// for the caller while continuing to send the remaining parts.
+				return nil
 			}
 		} else {
 			w.Callback = dw.enqueueBody // enqueu to WAL
@@ -660,7 +666,7 @@ func (dw *Dataway) Write(opts ...compact.WriteOption) error {
 		}
 	}
 
-	return nil
+	return uploadErr
 }
 
 func (dw *Dataway) writePointData(ep *endpoint.EndPoint, w *compact.Writer, b *compact.Body) error {

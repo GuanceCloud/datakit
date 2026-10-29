@@ -6,6 +6,7 @@
 package io
 
 import (
+	"bytes"
 	"context"
 	stdio "io"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/GuanceCloud/cliutils"
 	"github.com/GuanceCloud/cliutils/aggregate"
+	"github.com/GuanceCloud/cliutils/logger"
 	"github.com/GuanceCloud/cliutils/point"
 	"github.com/GuanceCloud/pipeline-go/constants"
 	"github.com/GuanceCloud/pipeline-go/lang"
@@ -29,6 +31,8 @@ import (
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/metrics"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/pipeline"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/pipeline/plval"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 )
 
 type mockFeederOutputer struct {
@@ -493,6 +497,12 @@ func TestFeedDoesNotTailSamplePointsDroppedByPipeline(t *T.T) {
 
 func TestFeedFallsBackWithProcessedPointsWhenTailSamplingFails(t *T.T) {
 	resetTailSamplingFallbackMetrics(t)
+	var logs bytes.Buffer
+	core := zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), zapcore.Lock(zapcore.AddSync(&logs)), zap.DebugLevel)
+	oldLog := log
+	log = logger.DefaultSLogger("feed-upload-test")
+	log.SetSugar(zap.New(core).Sugar())
+	t.Cleanup(func() { log = oldLog })
 
 	loadPipelineTestScript(t, constants.NSConfd, point.Logging, "prepare-tail-log.p", `
 add_key("trace_id", "trace-from-pipeline")
@@ -536,6 +546,8 @@ create_point("pipeline_metric", {"origin": "logging"}, {"value": 1}, 0, "M")
 		tailSamplingFallbackPkgVec.WithLabelValues("logging", point.SLogging)))
 	assert.Equal(t, float64(1), prometheusCounterValue(t,
 		tailSamplingFallbackPtsVec.WithLabelValues("logging", point.SLogging)))
+	assert.NotContains(t, logs.String(), `"level":"warn"`, "the endpoint already rate-limits upload failures")
+	assert.NotContains(t, logs.String(), `"level":"error"`)
 }
 
 func Test_correctPointTime(t *T.T) {

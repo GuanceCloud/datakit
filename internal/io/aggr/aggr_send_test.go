@@ -6,6 +6,7 @@
 package aggr
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -24,9 +25,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GuanceCloud/cliutils/aggregate"
+	"github.com/GuanceCloud/cliutils/logger"
 	"github.com/GuanceCloud/cliutils/point"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io/dataway"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 )
 
 func TestSendWorkerCount(t *testing.T) {
@@ -1037,6 +1041,49 @@ func BenchmarkWalkDataPacketPartsBySize64MiB(b *testing.B) {
 			b.Fatalf("fixture did not trigger splitting: parts=%d", parts)
 		}
 	}
+}
+
+func TestAggrRejectsInvalidSuccess(t *testing.T) {
+	var logs bytes.Buffer
+	core := zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), zapcore.Lock(zapcore.AddSync(&logs)), zap.DebugLevel)
+	oldLog := log
+	log = logger.DefaultSLogger("aggr-upload-test")
+	log.SetSugar(zap.New(core).Sugar())
+	t.Cleanup(func() { log = oldLog })
+	for _, truncated := range []bool{false, true} {
+		ag := newTailSamplingTestAggregator(t, 1<<20, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if truncated {
+				w.Header().Set("Content-Length", "100")
+			}
+			_, _ = io.WriteString(w, "<html>blocked</html>")
+		}))
+		require.Error(t, ag.SendMetricBatches(point.SMetric, map[uint64]*aggregate.Batchs{1: buildMetricBatchs(2, 32)}))
+		require.Error(t, ag.sendTailSamplingPackageContext(context.Background(), 1, buildTailSamplingDataPacket(2, 32)))
+		ag.metricEnabled = true
+		ag.metricConfig = newTracingMetricConfig()
+		require.NoError(t, ag.metricConfig.Setup())
+		ag.tailSamplingEnabled = true
+		ag.tailSamplingConfig = &aggregate.TailSamplingConfigs{
+			Version: 1,
+			Tracing: &aggregate.TraceTailSampling{},
+			Logging: &aggregate.LoggingTailSampling{GroupDimensions: []*aggregate.LoggingGroupDimension{{GroupKey: "session_id"}}},
+			RUM:     &aggregate.RUMTailSampling{GroupDimensions: []*aggregate.RUMGroupDimension{{GroupKey: "session_id"}}},
+		}
+		for i := 0; i < 10; i++ {
+			for cat, pts := range map[point.Category][]*point.Point{
+				point.Tracing: newAPMPoints(), point.Logging: newLoggingPoints(), point.RUM: newRUMPoints(),
+			} {
+				result, err := ag.Process(cat, cat.String(), pts)
+				require.Error(t, err)
+				require.NotNil(t, result)
+				assert.False(t, result.Consumed)
+				assert.Equal(t, pts, result.Points, "failed uploads must preserve the original points for fallback")
+			}
+		}
+	}
+	assert.NotContains(t, logs.String(), "tkn_trace", "upload logs must omit URL credentials")
+	assert.NotContains(t, logs.String(), `"level":"error"`, "the endpoint already rate-limits classified upload errors")
+	assert.NotContains(t, logs.String(), `"level":"warn"`)
 }
 
 func newTailSamplingTestAggregator(t *testing.T, maxRawBodySize int, handler http.Handler) *Aggregator {

@@ -29,7 +29,7 @@ github.com/DataDog/sketches-go/ddsketch/mapping
 github.com/DataDog/sketches-go/ddsketch/pb/sketchpb
 github.com/DataDog/sketches-go/ddsketch/stat
 github.com/DataDog/sketches-go/ddsketch/store
-# github.com/GuanceCloud/cliutils v1.1.22-0.20261021060536-0d1b463fbda3
+# github.com/GuanceCloud/cliutils v1.1.22-0.20261029103354-65215f81c3c4
 ## explicit; go 1.25.0
 github.com/GuanceCloud/cliutils
 github.com/GuanceCloud/cliutils/aggregate

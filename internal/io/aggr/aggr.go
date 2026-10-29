@@ -192,7 +192,7 @@ func (ag *Aggregator) Process(cat point.Category, input string, pts []*point.Poi
 			}
 
 			if err := ag.sendMetricBatches(cat.String(), batchMap, group.sinkHeaders); err != nil {
-				log.Errorf("send metric batches failed: %v", err)
+				log.Debugf("send metric batches failed: %v", err)
 			}
 		}
 	}
@@ -212,7 +212,7 @@ func (ag *Aggregator) Process(cat point.Category, input string, pts []*point.Poi
 		res.SelectedPoints += res.TailSamplingPoints
 		res.TailSamplingPackages = countTailSamplingPackages(packages)
 		if err := ag.SendTailSamplingPackages(packages); err != nil {
-			log.Errorf("process tracing points failed: %v", err)
+			log.Debugf("process tracing points failed: %v", err)
 			return res, err // Return original result instead of nil to avoid data loss
 		}
 		log.Debugf("process tracing points done: input=%s pts=%d packages=%d consumed=true", input, len(pts), len(packages))
@@ -230,7 +230,7 @@ func (ag *Aggregator) Process(cat point.Category, input string, pts []*point.Poi
 		res.SelectedPoints += res.TailSamplingPoints
 		res.TailSamplingPackages = countTailSamplingPackages(packages)
 		if err := ag.SendTailSamplingPackages(packages); err != nil {
-			log.Errorf("process logging points failed: %v", err)
+			log.Debugf("process logging points failed: %v", err)
 			return res, err
 		}
 		log.Debugf("process logging points done: input=%s pts=%d packages=%d passthrough=%d", input, len(pts), len(packages), len(passedThrough))
@@ -247,7 +247,7 @@ func (ag *Aggregator) Process(cat point.Category, input string, pts []*point.Poi
 		res.SelectedPoints += res.TailSamplingPoints
 		res.TailSamplingPackages = countTailSamplingPackages(packages)
 		if err := ag.SendTailSamplingPackages(packages); err != nil {
-			log.Errorf("process rum points failed: %v", err)
+			log.Debugf("process rum points failed: %v", err)
 			return res, err
 		}
 		log.Debugf("process rum points done: input=%s pts=%d packages=%d passthrough=%d", input, len(pts), len(packages), len(passedThrough))

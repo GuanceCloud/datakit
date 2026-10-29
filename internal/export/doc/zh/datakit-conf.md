@@ -392,14 +392,26 @@ DataWay/Kodo、DataKit Operator 两种中心选举后端及选举白名单的配
 Dataway 部分有如下几个配置可以配置，其它部分不建议改动：
 
 - `timeout`：上传<<<custom_key.brand_name>>>的超时时间，默认 30s
-- `max_retry_count`：设置 Dataway 发送的重试次数（默认 1 次，最大 10 次）[:octicons-tag-24: Version-1.17.0](changelog.md#cl-1.17.0)
-- `retry_delay`：设置重试间隔基础步长，默认 1s。所谓基础步长，即第一次 1s，第二次 2s，第三次 4s，以此类推（以 2^n 递增）[:octicons-tag-24: Version-1.17.0](changelog.md#cl-1.17.0)
+- `max_retry_count`：设置单次发送的最大尝试次数，包含首次请求（默认 1 次，最大 10 次）；失败缓存补发不受此次数限制 [:octicons-tag-24: Version-1.17.0](changelog.md#cl-1.17.0)
+- `retry_delay`：重试间隔基础步长，默认 1s。上传重试采用指数退避，并增加不超过当前间隔 25% 的随机抖动，单次退避最长 1 分钟 [:octicons-tag-24: Version-1.17.0](changelog.md#cl-1.17.0)
 - `max_raw_body_size`：控制单个上传包的最大大小（压缩前），单位字节 [:octicons-tag-24: Version-1.17.1](changelog.md#cl-1.17.1)
 - `content_encoding`：Point 数据上传编码，可选 `v1`（行协议）或 `v2`（Protobuf），当前默认 `v2` [:octicons-tag-24: Version-1.17.1](changelog.md#cl-1.17.1)
 - `compression`：选择 Point 数据上传的压缩算法，默认 `gzip`。可选值、配置示例及兼容性说明参见[选择数据上传的压缩算法](datakit-conf.md#dataway-compression)
 - `payload_obfuscation`：默认空（关闭）。仅支持 `gzip-caesar-v1` 且 `compression` 必须为 `gzip`；配置错误时会禁用混淆并继续运行。该功能不是加密，仍须使用 HTTPS
 
 Kubernetes 下部署相关配置参见[这里](datakit-daemonset-deploy.md#env-dataway)。
+
+#### 上传响应校验与重试 {#dataway-upload-response}
+
+日志、指标、链路等公共 Point 上传接口禁止自动重定向，请配置最终写入地址。408、429、5xx、网络错误以及异常 2xx 均作为可重试失败；其他 4xx 保持不可重试，聚合接口的协议协商沿用原有处理。
+
+Point 和聚合数据上传接受空正文或合法 JSON，兼容 `error_code` 为空、`null` 或 `dataway.cached`。HTML、Cloudflare Challenge、无效 JSON、非成功 `error_code`、正文读取失败及超过 64 KiB 的响应不会被视为成功。配置拉取等普通 HTTP 请求不应用这些写入限制。
+
+使用 WAL 的公共上传链路会把失败包存入失败缓存（FC），补发仍失败时保留原包，验证成功后才消费缓存。`Retry-After` 支持秒数和 HTTP 日期，最长等待 5 分钟，也约束同一上报目标的后续发送和 FC 补发；等待和请求可随 DataKit 退出取消。显式绕过 WAL 的调用仍向调用方返回错误，由其处理失败。
+
+异常日志记录状态码、判定结果、pkgID、响应类型及 CF-Ray，每个上报目标每 30 秒最多输出一条；成功日志在 debug 级别输出。日志不记录响应正文、token 或完整 URL。启用 pkgID 时，首次发送与 FC 补发复用相同标识。指标说明参见[上传观测](datakit-metrics.md#upload-results)。
+
+这些校验不需要升级 DataWay，也不能识别与合法成功完全相同的空正文 200 或 JSON。服务端已接收但响应丢失时，重试可能产生重复；缓存容量、过期和写盘失败仍可能导致丢弃，应结合丢弃指标排查。
 
 #### 选择数据上传的压缩算法 {#dataway-compression}
 

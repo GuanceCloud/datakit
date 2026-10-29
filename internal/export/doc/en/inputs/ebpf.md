@@ -148,6 +148,8 @@ DNS enrichment matches the client IP and answer address within the observation s
 
 DNSFlow separates routine summaries from diagnostic detail while retaining the `dnsflow` measurement and existing field types:
 
+A `<nil>` client namespace or Pod means that Kubernetes metadata was not matched; it does not identify node traffic by itself. A node client IP can also represent hostNetwork traffic or a DNS forwarder after SNAT. Use `client_ip`, `server_ip` and available Pod tags to distinguish the observed legs; client, forwarding and upstream observations of one resolution must not be summed as unique application queries.
+
 | `aggregation_scope` | Grouping | Retained information |
 | --- | --- | --- |
 | `service` | Routine queries by client namespace, workload kind/name, DNS server IP/port, query type, response code, transport and address family | Count and average/maximum latency; client IP, Pod name and `query_domain` are `*`, without attributing a whole group to one replica |

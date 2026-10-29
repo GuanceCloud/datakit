@@ -668,6 +668,8 @@ static __always_inline int udp_return(struct pt_regs *ctx, void *map, int receiv
             __u64 ptr = call.sk;
             struct socket_identity *id = bpf_map_lookup_elem(&bpfmap_sockets, &ptr);
             error.conn.pid = id ? id->conn.pid : tid >> 32;
+            if (error.conn.pid == error.actor)
+                bpf_get_current_comm(error.cmd, sizeof(error.cmd));
             /* An asynchronous UDP error may belong to an earlier datagram.
              * Do not claim that the current I/O peer caused it. */
             struct socket_error_key event_key = {.at = error.end, .task = tid};

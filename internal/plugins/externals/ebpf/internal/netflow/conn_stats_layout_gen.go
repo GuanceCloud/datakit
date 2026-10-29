@@ -155,13 +155,14 @@ type failedConnectC struct {
 	Pad    uint32
 	Actor  uint32
 	_pad0  [4]byte
+	Cmd    [16]byte
 }
 
 // Both directions must be non-negative: Go and the BPF LP64 layout must match
 // even when the collector itself is built for a 32-bit architecture.
 var (
-	_ [96 - unsafe.Sizeof(failedConnectC{})]byte
-	_ [unsafe.Sizeof(failedConnectC{}) - 96]byte
+	_ [112 - unsafe.Sizeof(failedConnectC{})]byte
+	_ [unsafe.Sizeof(failedConnectC{}) - 112]byte
 	_ [0 - unsafe.Offsetof(failedConnectC{}.Start)]byte
 	_ [unsafe.Offsetof(failedConnectC{}.Start) - 0]byte
 	_ [8 - unsafe.Offsetof(failedConnectC{}.End)]byte
@@ -178,6 +179,8 @@ var (
 	_ [unsafe.Offsetof(failedConnectC{}.Pad) - 84]byte
 	_ [88 - unsafe.Offsetof(failedConnectC{}.Actor)]byte
 	_ [unsafe.Offsetof(failedConnectC{}.Actor) - 88]byte
+	_ [96 - unsafe.Offsetof(failedConnectC{}.Cmd)]byte
+	_ [unsafe.Offsetof(failedConnectC{}.Cmd) - 96]byte
 )
 
 type faultKey struct {

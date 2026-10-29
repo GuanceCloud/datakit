@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GuanceCloud/cliutils/diskcache"
 	"github.com/GuanceCloud/cliutils/point"
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
@@ -115,7 +116,7 @@ func (f *flusher) start() {
 		case <-cleanFailCacheTick.C:
 			// try clean fail-cached data if any
 			if err := f.cleanFailCache(); err != nil {
-				l.Warnf("cleanFailCache: %s, ignored", err)
+				l.Debugf("cleanFailCache: %s, will retry", err)
 			}
 
 		default: // get from WAL queue(form chan or diskcache)
@@ -191,8 +192,9 @@ func (dw *Dataway) doFlush(w *compact.Writer, b *compact.Body, opts ...compact.W
 
 	// drop expired packages
 	if b.Expired(dw.DropExpiredPackageAt) {
-		l.Warnf("drop expired package %s", b.Pretty())
+		l.RLWarnf(1, "drop expired package %s", b)
 		flushDroppedPackageVec.WithLabelValues(b.Cat().String()).Inc()
+		writeDropPointsCounterVec.WithLabelValues(b.Cat().String(), "expired").Add(float64(b.Npts()))
 		return nil
 	}
 
@@ -211,7 +213,8 @@ func (dw *Dataway) doFlush(w *compact.Writer, b *compact.Body, opts ...compact.W
 				continue
 			}
 
-			l.Errorf("writePointData: %s", err)
+			// The endpoint logs the classified response with a rate limit.
+			l.Debugf("writePointData: %s", err)
 
 			// For a exist failed-cache, we do not need to re-cache it.
 			// and make it fail, the diskcache will rollback and Get() the same data again.
@@ -229,8 +232,8 @@ func (dw *Dataway) doFlush(w *compact.Writer, b *compact.Body, opts ...compact.W
 				point.DynamicDWCategory:
 
 				if !w.CacheAll {
-					writeDropPointsCounterVec.WithLabelValues(w.Category.String(), err.Error()).Add(float64(b.Npts()))
-					l.Warnf("drop %d pts on %s, not cached", b.Npts(), w.Category)
+					writeDropPointsCounterVec.WithLabelValues(b.Cat().String(), "not_cached").Add(float64(b.Npts()))
+					l.RLWarnf(1, "drop %d pts on %s, not cached", b.Npts(), b.Cat())
 					continue
 				}
 
@@ -238,7 +241,12 @@ func (dw *Dataway) doFlush(w *compact.Writer, b *compact.Body, opts ...compact.W
 			}
 
 			if err := dw.dumpFailCache(b); err != nil {
-				l.Errorf("dumpFailCache %v pts on %s: %s", b.Npts, w.Category, err)
+				reason := "fail_cache_write"
+				if errors.Is(err, diskcache.ErrCacheFull) {
+					reason = "fail_cache_full"
+				}
+				writeDropPointsCounterVec.WithLabelValues(b.Cat().String(), reason).Add(float64(b.Npts()))
+				l.RLErrorf(1, "drop %d pts on %s: %s", b.Npts(), b.Cat(), reason)
 			} else {
 				l.Debugf("dumping %q to failcache ok", b)
 			}
@@ -249,6 +257,9 @@ func (dw *Dataway) doFlush(w *compact.Writer, b *compact.Body, opts ...compact.W
 }
 
 func (dw *Dataway) dumpFailCache(b *compact.Body) error {
+	if dw.walFail == nil || dw.walFail.disk == nil {
+		return fmt.Errorf("fail-cache is not initialized")
+	}
 	b.PersistContentEncoding()
 	if x, err := b.Dump(); err != nil {
 		return err
@@ -273,7 +284,7 @@ func (f *flusher) cleanFailCache() error {
 					return nil
 				}
 
-				l.Warnf("cleaning body %s failed: %s", b, err.Error())
+				l.Debugf("cleaning body failed: %s", err)
 				return err
 			}
 

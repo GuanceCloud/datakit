@@ -589,6 +589,7 @@ func generateNetflow(out string) error {
 			{CName: "error", GoName: "Errno", GoType: "int32"},
 			{CName: "pad", GoName: "Pad", GoType: "uint32"},
 			{CName: "actor", GoName: "Actor", GoType: "uint32"},
+			{CName: "cmd", GoName: "Cmd", GoType: "[16]byte"},
 		}},
 		{CName: "listener_stats", GoName: "listenerStats", Fields: []fieldSpec{
 			{CName: "version", GoName: "Version", GoType: "uint64"},

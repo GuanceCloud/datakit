@@ -80,6 +80,7 @@ We can also playing other metrics too(change the `grep` string), all available m
 | COUNTER   | `datakit_io_wal_point_total`                                       | `category,status`                                                                                 | WAL queued points                                                                                                    |
 | SUMMARY   | `datakit_io_wal_put_retried`                                       | `category`                                                                                        | WAL put retried on disk full                                                                                         |
 | COUNTER   | `datakit_io_dataway_http_drop_point_total`                         | `category,error`                                                                                  | Dataway write drop points                                                                                            |
+| COUNTER | `datakit_io_upload_requests_total` | `result` | Upload attempts partitioned by validated result, including retries |
 | COUNTER   | `datakit_io_endpoint_point_bytes_total`                            | `category,enc,owner,status`                                                                       | Uploaded points bytes, partitioned by category and pint send status(HTTP status)                                     |
 | COUNTER   | `datakit_io_endpoint_point_total`                                  | `category,owner,status`                                                                           | Uploaded points, partitioned by category and send status(HTTP status)                                                |
 | SUMMARY   | `datakit_io_endpoint_api_latency_seconds`                          | `api,owner,status`                                                                                | HTTP request latency partitioned by HTTP API(method@url) and HTTP status                                             |
@@ -280,6 +281,26 @@ We can also playing other metrics too(change the `grep` string), all available m
 | GAUGE     | `pointpool_reserved_capacity`                                      | `N/A`                                                                                             | Reserved capacity of the pool                                                                                        |
 | COUNTER   | `pointpool_malloc_total`                                           | `N/A`                                                                                             | New object malloc from pool                                                                                          |
 | COUNTER   | `pointpool_escaped_total`                                          | `N/A`                                                                                             | Points that not comes from pool                                                                                      |
+
+### Upload Observability {#upload-results}
+
+`datakit_io_upload_requests_total{result}` counts actual upload attempts by validated result, including synchronous retries and FC replays. Its only label has at most nine fixed values. Package IDs, URLs, CF-Ray values, and error text are never labels:
+
+| result | Meaning |
+| --- | --- |
+| `accepted` | Response passed validation |
+| `network_error` | Connection, request transmission, or response-header failure |
+| `invalid_request` | Local request cannot be sent |
+| `retryable_status` | HTTP 408, 429, or 5xx |
+| `permanent_status` | Other 4xx; protocol-specific callers may handle them separately |
+| `unexpected_status` | Unexpected status such as 3xx |
+| `read_error` | Truncated or timed-out 2xx response body |
+| `response_too_large` | 2xx body exceeds 64 KiB |
+| `invalid_response` | HTML, challenge, invalid JSON, or non-success error code in a 2xx response |
+
+Existing `datakit_io_endpoint_point_total` and HTTP latency metrics retain the actual HTTP status: 200 does not mean the response passed upload validation. `datakit_io_http_retry_total{status="upload"}` counts repeated attempts, including FC replays. Waiting for `Retry-After` does not increment request counters until an attempt starts.
+
+Use existing `diskcache_size{path}` (FC paths end in `/fc`) and WAL queue metrics to monitor backlog. Final drops use `datakit_io_dataway_http_drop_point_total{category,error}`, with fixed reasons `expired`, `not_cached`, `fail_cache_full`, and `fail_cache_write`; permanent 4xx drops retain `write point 4xx`. These metrics describe different stages and must not be added together to infer unique packages or accepted points.
 
 ### Golang Runtime Metrics {#go-runtime-metrics}
 

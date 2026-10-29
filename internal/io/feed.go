@@ -482,7 +482,7 @@ func (x *dkIO) doFeed(fd *feedData) error {
 		result, err := x.Aggr.Process(fd.cat, fd.input, fd.pts)
 		aggrProcessCostVec.WithLabelValues(fd.input, fd.cat.String()).Observe(time.Since(processStart).Seconds())
 		if err != nil {
-			log.Warnf("aggr process err=%v", err)
+			log.Debugf("aggr process err=%v", err)
 			if result != nil {
 				tailSamplingFallbackPackages = result.TailSamplingPackages
 				tailSamplingFallbackPoints = result.TailSamplingPoints

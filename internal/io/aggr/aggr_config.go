@@ -281,7 +281,7 @@ func (ag *Aggregator) sendTSConfigToDW() {
 			Headers:         headers,
 		})
 		if err != nil {
-			log.Errorf("send tail sampling config failed: %v", err)
+			log.Debugf("send tail sampling config failed: %v", err)
 			continue
 		}
 		if resp == nil {

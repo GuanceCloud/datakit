@@ -170,6 +170,10 @@ github.com/GuanceCloud/cliutils v1.1.22-0.20261021051439-af113ac8f97d h1:aEqS30F
 github.com/GuanceCloud/cliutils v1.1.22-0.20261021051439-af113ac8f97d/go.mod h1:OHifl22iPjEaFKHGvLamY04URsUq3Kd9tg2vdlI5FFA=
 github.com/GuanceCloud/cliutils v1.1.22-0.20261021060536-0d1b463fbda3 h1:hFtgaY2wp8ff3rXyABhQvyYjNerUvJt5ftPVY4cY/Fw=
 github.com/GuanceCloud/cliutils v1.1.22-0.20261021060536-0d1b463fbda3/go.mod h1:OHifl22iPjEaFKHGvLamY04URsUq3Kd9tg2vdlI5FFA=
+github.com/GuanceCloud/cliutils v1.1.22-0.20261029093826-0620963e7626 h1:6XG+HRlxA9nU3wdCnybS00V4JLuliz0+2XRVKOp1R5M=
+github.com/GuanceCloud/cliutils v1.1.22-0.20261029093826-0620963e7626/go.mod h1:OHifl22iPjEaFKHGvLamY04URsUq3Kd9tg2vdlI5FFA=
+github.com/GuanceCloud/cliutils v1.1.22-0.20261029103354-65215f81c3c4 h1:8mx+UNKM7MLuYdhBBVj3WTK32grnXiR1lYxemJrmQrE=
+github.com/GuanceCloud/cliutils v1.1.22-0.20261029103354-65215f81c3c4/go.mod h1:OHifl22iPjEaFKHGvLamY04URsUq3Kd9tg2vdlI5FFA=
 github.com/GuanceCloud/confd v0.1.101 h1:yjHgfl6YzAlTbFOFMTE4ERpFJzIyovOW7ZFc2/ZssL0=
 github.com/GuanceCloud/confd v0.1.101/go.mod h1:o0opIwOX+yNwV9nh56x5ymFMJ+YBD8JuPxBJ7a1mEmo=
 github.com/GuanceCloud/dockertest/v3 v3.9.4 h1:ScSNhfA2HSNLfrYoNd1KSRxkrymlKiBE60g4f6eUoOk=

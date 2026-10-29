@@ -32,11 +32,17 @@ func GetTracer(from, remote, url string) *httpClientTraceStat {
 }
 
 func putTracer(x *httpClientTraceStat) {
+	x.mu.Lock()
+	x.generation++
 	x.reset()
+	x.mu.Unlock()
 	tsPool.Put(x)
 }
 
 type httpClientTraceStat struct {
+	mu         sync.Mutex
+	generation uint64
+
 	from, remoteAddr, url string
 
 	isReuseConn bool
@@ -99,6 +105,7 @@ func newHTTPClientTraceStat(from, remote, url string) *httpClientTraceStat {
 }
 
 func (s *httpClientTraceStat) Metrics() {
+	s.mu.Lock()
 	if s.from == "-" || s.url == "-" {
 		_, file, _, ok := runtime.Caller(1)
 		if ok {
@@ -125,40 +132,53 @@ func (s *httpClientTraceStat) Metrics() {
 		httpClientConnReusedFromIdle.WithLabelValues(s.from).Add(1)
 	}
 
+	s.mu.Unlock()
 	putTracer(s)
 }
 
 func (s *httpClientTraceStat) addTrace() {
+	generation := s.generation
+	// net/http may invoke trace hooks concurrently, even after Do returns.
+	// Ignore late hooks once this pooled object belongs to another request.
+	update := func(fn func()) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.generation == generation {
+			fn()
+		}
+	}
 	s.t = &httptrace.ClientTrace{
 		GotConn: func(ci httptrace.GotConnInfo) {
-			s.isReuseConn = ci.Reused
-			s.isIdle = ci.WasIdle
-			s.idleTime = ci.IdleTime
-
-			if s.remoteAddr == "" {
-				s.remoteAddr = ci.Conn.RemoteAddr().String()
-			}
+			update(func() {
+				s.isReuseConn = ci.Reused
+				s.isIdle = ci.WasIdle
+				s.idleTime = ci.IdleTime
+				if s.remoteAddr == "" {
+					s.remoteAddr = ci.Conn.RemoteAddr().String()
+				}
+			})
 		},
-
-		DNSStart: func(httptrace.DNSStartInfo) { s.dnsStart = time.Now().UnixNano() },
-		DNSDone:  func(httptrace.DNSDoneInfo) { s.dnsResolve = time.Since(time.Unix(0, s.dnsStart)) },
-
-		TLSHandshakeStart: func() { s.tlsHSStart = time.Now().UnixNano() },
-		TLSHandshakeDone:  func(tls.ConnectionState, error) { s.tlsHSDone = time.Since(time.Unix(0, s.tlsHSStart)) },
-
-		WroteHeaders: func() { s.writeBodyStart = time.Now().UnixNano() },
-
-		WroteRequest: func(_ httptrace.WroteRequestInfo) {
-			// NOTE: should we used wrote-request-info here?
-			s.wroteRequest = time.Now().UnixNano()
-			s.writeBodyDone = time.Since(time.Unix(0, s.writeBodyStart))
+		DNSStart:          func(httptrace.DNSStartInfo) { update(func() { s.dnsStart = time.Now().UnixNano() }) },
+		DNSDone:           func(httptrace.DNSDoneInfo) { update(func() { s.dnsResolve = time.Since(time.Unix(0, s.dnsStart)) }) },
+		TLSHandshakeStart: func() { update(func() { s.tlsHSStart = time.Now().UnixNano() }) },
+		TLSHandshakeDone: func(tls.ConnectionState, error) {
+			update(func() { s.tlsHSDone = time.Since(time.Unix(0, s.tlsHSStart)) })
 		},
-
-		ConnectStart: func(string, string) { s.connStart = time.Now().UnixNano() },
-		ConnectDone:  func(string, string, error) { s.connDone = time.Since(time.Unix(0, s.connStart)) },
-
+		WroteHeaders: func() { update(func() { s.writeBodyStart = time.Now().UnixNano() }) },
+		WroteRequest: func(httptrace.WroteRequestInfo) {
+			update(func() {
+				s.wroteRequest = time.Now().UnixNano()
+				s.writeBodyDone = time.Since(time.Unix(0, s.writeBodyStart))
+			})
+		},
+		ConnectStart: func(string, string) { update(func() { s.connStart = time.Now().UnixNano() }) },
+		ConnectDone:  func(string, string, error) { update(func() { s.connDone = time.Since(time.Unix(0, s.connStart)) }) },
 		GotFirstResponseByte: func() {
-			s.ttfb = time.Since(time.Unix(0, s.wroteRequest)) // after wrote request(header + body), then TTFB.
+			update(func() {
+				if s.wroteRequest != 0 {
+					s.ttfb = time.Since(time.Unix(0, s.wroteRequest))
+				}
+			})
 		},
 	}
 }

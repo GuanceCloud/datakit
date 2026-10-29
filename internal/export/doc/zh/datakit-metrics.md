@@ -81,6 +81,7 @@ datakit_cpu_usage 4.9920266849857144
 | COUNTER   | `datakit_io_wal_point_total`                                       | `category,status`                                                                                 | WAL queued points                                                                                                    |
 | SUMMARY   | `datakit_io_wal_put_retried`                                       | `category`                                                                                        | WAL put retried on disk full                                                                                         |
 | COUNTER   | `datakit_io_dataway_http_drop_point_total`                         | `category,error`                                                                                  | Dataway write drop points                                                                                            |
+| COUNTER | `datakit_io_upload_requests_total` | `result` | Upload attempts partitioned by validated result, including retries |
 | COUNTER   | `datakit_io_endpoint_point_bytes_total`                            | `category,enc,owner,status`                                                                       | Uploaded points bytes, partitioned by category and pint send status(HTTP status)                                     |
 | COUNTER   | `datakit_io_endpoint_point_total`                                  | `category,owner,status`                                                                           | Uploaded points, partitioned by category and send status(HTTP status)                                                |
 | SUMMARY   | `datakit_io_endpoint_api_latency_seconds`                          | `api,owner,status`                                                                                | HTTP request latency partitioned by HTTP API(method@url) and HTTP status                                             |
@@ -281,6 +282,26 @@ datakit_cpu_usage 4.9920266849857144
 | GAUGE     | `pointpool_reserved_capacity`                                      | `N/A`                                                                                             | Reserved capacity of the pool                                                                                        |
 | COUNTER   | `pointpool_malloc_total`                                           | `N/A`                                                                                             | New object malloc from pool                                                                                          |
 | COUNTER   | `pointpool_escaped_total`                                          | `N/A`                                                                                             | Points that not comes from pool                                                                                      |
+
+### 上传观测 {#upload-results}
+
+`datakit_io_upload_requests_total{result}` 按校验结果统计每次实际上传尝试，包含同步重试和 FC 补发。它只包含一个标签，固定最多 9 种取值，不使用 pkgID、URL、CF-Ray 或错误文本作为标签：
+
+| result | 含义 |
+| --- | --- |
+| `accepted` | 响应通过校验 |
+| `network_error` | 建连、请求发送或响应头读取失败 |
+| `invalid_request` | 本地请求不可发送 |
+| `retryable_status` | 408、429 或 5xx |
+| `permanent_status` | 其他 4xx；协议专用接口可另行处理 |
+| `unexpected_status` | 3xx 等非预期状态 |
+| `read_error` | 2xx 正文截断、读取超时等 |
+| `response_too_large` | 2xx 正文超过 64 KiB |
+| `invalid_response` | 2xx 返回 HTML、Challenge、无效 JSON 或非成功错误码 |
+
+已有 `datakit_io_endpoint_point_total` 和 HTTP 延迟指标继续表示实际 HTTP 状态，200 不等于通过上传校验。`datakit_io_http_retry_total{status="upload"}` 统计上传再次尝试（包括 FC 补发）。等待 `Retry-After` 期间还没有发出请求，不增加请求计数。
+
+积压沿用 `diskcache_size{path}`（FC 路径以 `/fc` 结尾）和 WAL 队列指标。最终丢弃沿用 `datakit_io_dataway_http_drop_point_total{category,error}`，补充固定原因 `expired`、`not_cached`、`fail_cache_full`、`fail_cache_write`；永久 4xx 仍使用 `write point 4xx`。这些是不同阶段的统计，不应直接相加推算唯一批次数或接收条数。
 
 ### Golang 运行时指标 {#go-runtime-metrics}
 

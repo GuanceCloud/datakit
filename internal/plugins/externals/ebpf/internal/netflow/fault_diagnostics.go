@@ -103,12 +103,7 @@ func (tracer *NetFlowTracer) observeSocketFailure(value failedConnectC, udp bool
 	if !udp && !includeConnectFailure(info, value.Birth) {
 		return
 	}
-	if tracer.catalog != nil {
-		if p, ok := tracer.catalog.LookupBorn(int(info.Pid), value.Start); ok {
-			info.ProcessName = p.Name()
-			info.ServiceName = p.ServiceName()
-		}
-	}
+	tracer.enrichSocketFailure(&info, value)
 	mono, now := monotonicNS(), time.Now()
 	entity := networkdiag.Entity{Scope: "connection", NetNS: strconv.FormatUint(uint64(info.Netns), 10), PID: info.Pid, Process: info.ProcessName, Service: info.ServiceName, Protocol: "tcp", Role: "client", RoleSource: "connect", RemoteIP: U32BEToIP(info.Daddr, !ConnAddrIsIPv4(info.Meta)).String(), ServicePort: info.Dport}
 	sample := networkdiag.Sample{AtNS: now.UnixNano() + int64(value.End) - int64(mono), Stage: "connect", LastActor: value.Actor, Errno: value.Errno, Final: true, Detail: "connect failed before a complete local flow tuple was available"}
@@ -128,6 +123,21 @@ func (tracer *NetFlowTracer) observeSocketFailure(value failedConnectC, udp bool
 		_, sample.Local, sample.Remote, _ = diagnosticEndpoints(info)
 	}
 	tracer.diagnostics.Observe(networkdiag.Observation{Entity: entity, Type: typ, Level: "warn", Count: 1, Sample: sample, Partial: udp})
+}
+
+func (tracer *NetFlowTracer) enrichSocketFailure(info *ConnectionInfo, value failedConnectC) {
+	if tracer.catalog != nil {
+		if p, ok := tracer.catalog.LookupBorn(int(info.Pid), value.Start); ok {
+			info.ProcessName, info.ServiceName = p.Name(), p.ServiceName()
+			return
+		}
+		tracer.catalog.ResolveLater(int(info.Pid))
+	}
+	// A UDP socket can be used by a different process from its recorded owner.
+	// The event comm belongs to the current caller, so only use it for that PID.
+	if info.Pid != 0 && info.Pid == value.Actor && value.Cmd[0] != 0 {
+		info.ProcessName = strings.TrimRight(string(value.Cmd[:]), "\x00")
+	}
 }
 
 func (tracer *NetFlowTracer) sampleNamespaceCounters(state coreState, result *NetworkEvidence) {

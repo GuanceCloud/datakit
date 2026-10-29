@@ -41,13 +41,33 @@ func (a *awsLambdaOutput) Reader(_ point.Category) <-chan *feedData {
 }
 
 func (a *awsLambdaOutput) flush() {
+	// Lambda has no WAL copy. Allow the in-flight/final flush to finish after
+	// Exit, with one shared budget for all categories, batches and retries.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	exit := datakit.Exit.Wait()
+	go func() {
+		select {
+		case <-exit:
+		case <-ctx.Done():
+			return
+		}
+		timer := time.NewTimer(time.Second)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+
 	for i := 0; i < 2; i++ {
 		for cat, arr := range a.cache {
 			pts := arr.Reset(true)
 			if len(pts) == 0 {
 				continue
 			}
-			err := defIO.compactAndUpload(pts, cat)
+			err := defIO.compactAndUpload(ctx, pts, cat)
 			if err != nil {
 				log.Warnf("post %d points to %s failed: %s, ignored", len(pts), cat, err)
 			}

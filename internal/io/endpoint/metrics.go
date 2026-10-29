@@ -11,6 +11,14 @@ import (
 )
 
 var (
+	// A single fixed label avoids multiplying series by endpoint, package or error text.
+	uploadRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "datakit",
+		Subsystem: "io",
+		Name:      "upload_requests_total",
+		Help:      "Upload attempts partitioned by validated result, including retries",
+	}, []string{"result"})
+
 	bytesCounterVec = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: "datakit",
@@ -85,6 +93,7 @@ func APISumVec() *prometheus.SummaryVec {
 
 func Metrics() []prometheus.Collector {
 	return []prometheus.Collector{
+		uploadRequests,
 		ptsCounterVec,
 		bytesCounterVec,
 		apiSumVec,
@@ -97,6 +106,7 @@ func doRegister() {
 }
 
 func MetricsReset() {
+	uploadRequests.Reset()
 	ptsCounterVec.Reset()
 	bytesCounterVec.Reset()
 	apiSumVec.Reset()

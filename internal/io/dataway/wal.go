@@ -101,7 +101,14 @@ func (q *WALQueue) Put(b *compact.Body) error {
 	__retry:
 		if err := q.disk.Put(x); err != nil {
 			if errors.Is(err, diskcache.ErrCacheFull) && q.noDrop {
-				time.Sleep(time.Second) // wait WAL to free space
+				timer := time.NewTimer(time.Second)
+				select {
+				case <-timer.C:
+				case <-datakit.Exit.Wait():
+					timer.Stop()
+					putStatus = "drop"
+					return err
+				}
 				retried++
 				goto __retry
 			} else {
@@ -210,7 +217,7 @@ func (q *WALQueue) DiskGet(fn walBodyCallback, opts ...compact.BodyOpt) error {
 			b.From = compact.WalFromDisk
 			b.Gzon = compact.IsGzip(b.Buf())
 			if err := fn(b); err != nil {
-				l.Warnf("walBodyCallback: %s, we try again, ignored", err)
+				l.Debugf("walBodyCallback: %s, will retry", err)
 				return err
 			} else {
 				return nil

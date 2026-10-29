@@ -6,6 +6,7 @@
 package io
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -183,7 +184,7 @@ func (x *dkIO) doCompact(points []*point.Point, cat point.Category, indexName st
 }
 
 // compactAndUpload build body then upload to dataway directly.
-func (x *dkIO) compactAndUpload(points []*point.Point, cat point.Category) error {
+func (x *dkIO) compactAndUpload(ctx context.Context, points []*point.Point, cat point.Category) error {
 	if x.dw == nil {
 		return fmt.Errorf("dataway not set")
 	}
@@ -193,6 +194,7 @@ func (x *dkIO) compactAndUpload(points []*point.Point, cat point.Category) error
 	}
 
 	opts := []compact.WriteOption{
+		compact.WithContext(ctx),
 		compact.WithPoints(points),
 		compact.WithBatchSize(x.compactAt), // max cache size(in memory) upload as a batch
 		compact.WithCategory(cat),

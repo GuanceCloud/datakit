@@ -6,11 +6,23 @@
 package compact
 
 import (
+	"context"
 	T "testing"
 
 	"github.com/stretchr/testify/assert"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 )
+
+func TestWriterClearsContext(t *T.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	w := GetWriter(WithContext(ctx), WithNoWAL(true))
+	cancel()
+	PutWriter(w)
+	next := GetWriter()
+	defer PutWriter(next)
+	assert.Nil(t, next.Context, "a reused writer must not retain the previous upload's cancellation")
+	assert.False(t, next.NoWAL)
+}
 
 func TestIsGZip(t *T.T) {
 	t.Run("is-gzip", func(t *T.T) {

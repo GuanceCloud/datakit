@@ -145,6 +145,8 @@ DNS 域名关联优先使用同一作用域内的客户端 IP 与应答地址；
 
 DNSFlow 将正常查询与诊断明细分开聚合，沿用 `dnsflow` measurement 和原有字段类型：
 
+DNS 客户端 namespace 或 Pod 为 `<nil>` 时，表示没有匹配到 Kubernetes 元数据，不能直接解释为 Node 流量。客户端为节点 IP 时，也可能是 hostNetwork 或经 SNAT 的 DNS 转发。排查时结合 `client_ip`、`server_ip` 和可用的 Pod 标签区分各段链路；同一次解析的客户端、转发和上游记录不能相加作为唯一业务查询数。
+
 | `aggregation_scope` | 聚合口径 | 保留的信息 |
 | --- | --- | --- |
 | `service` | 正常查询按客户端 namespace、workload 类型及名称、DNS 服务器 IP/端口、查询类型、返回码、传输协议及地址族汇总 | 次数、平均/最大延迟；客户端 IP、Pod 名和 `query_domain` 为 `*`，不使用某个副本作为整组的代表 |

@@ -72,6 +72,9 @@ type EndPoint struct {
 	httpTrace bool
 
 	dnsDialOpts dnet.DNSCacheDialOptions
+
+	uploadRetryAt atomic.Int64
+	uploadLogAt   atomic.Int64
 }
 
 func (ep *EndPoint) String() string {
@@ -361,9 +364,12 @@ type writePayloadRequest struct {
 	httpHeaders map[string]string
 
 	cacheClean,
+	shutdownDrain,
 	addPackageID,
 	addPointsHeader,
 	recordPointMetrics bool
+
+	cacheBody *compact.Body
 }
 
 func (ep *EndPoint) writePoints(w *compact.Writer) error {
@@ -379,6 +385,8 @@ func (ep *EndPoint) WritePointData(w *compact.Writer, b *compact.Body) error {
 	}
 
 	requrl, resp, body, err := ep.sendPayload(&writePayloadRequest{
+		context:            w.Context,
+		shutdownDrain:      w.NoWAL && w.Context != nil,
 		api:                b.Cat().URL(),
 		dynamicURL:         w.DynamicURL,
 		category:           cat,
@@ -393,58 +401,19 @@ func (ep *EndPoint) WritePointData(w *compact.Writer, b *compact.Body) error {
 		addPackageID:       true,
 		addPointsHeader:    true,
 		recordPointMetrics: true,
+		cacheBody:          b,
 	})
 	if err != nil {
-		l.Errorf("sendReq: request url %s failed(proxy: %q): %s, resp: %v", requrl, ep.proxy, err, resp)
-		// do not return here, we need more details about the fail from @resp.
-	}
-
-	if resp == nil {
+		if resp != nil && resp.StatusCode == http.StatusForbidden && bytes.Contains(body, []byte("beyondDataUsage")) {
+			atomic.StoreInt64(&metrics.BeyondUsage, time.Now().Unix())
+		}
 		return err
 	}
-
-	switch resp.StatusCode / 100 {
-	case 2:
-		l.Debugf("post %d bytes to %s ok(compression: %s)", len(b.Buf()), requrl, w.Compression)
-
-		// Send data ok, it means the error `beyond-usage` error is cleared by kodo server,
-		// we have to clear the hint in monitor too.
-		if strings.Contains(requrl, "/v1/write/") && atomic.LoadInt64(&metrics.BeyondUsage) > 0 {
-			l.Info("clear BeyondUsage")
-			atomic.StoreInt64(&metrics.BeyondUsage, 0)
-		}
-
-		return nil
-
-	case 4:
-		strBody := string(body)
-		l.Errorf("post %d to %s failed(HTTP: %s): %s, data dropped",
-			len(b.Buf()),
-			requrl,
-			resp.Status,
-			strBody)
-
-		switch resp.StatusCode {
-		case http.StatusForbidden:
-			if strings.Contains(strBody, "beyondDataUsage") {
-				atomic.AddInt64(&metrics.BeyondUsage, time.Now().Unix()) // will set `beyond-usage' hint in monitor.
-				l.Info("set BeyondUsage")
-			}
-		default:
-			// pass
-		}
-
-		return ErrWritePoints4XX
-
-	default: // 5xx
-		l.Errorf("post %d to %s failed(HTTP: %s): %s",
-			len(b.Buf()),
-			requrl,
-			resp.Status,
-			string(body))
-
-		return fmt.Errorf("endpoint internal error")
+	// Only a validated response can clear the server's usage warning.
+	if strings.Contains(requrl, "/v1/write/") && atomic.LoadInt64(&metrics.BeyondUsage) > 0 {
+		atomic.StoreInt64(&metrics.BeyondUsage, 0)
 	}
+	return nil
 }
 
 func (ep *EndPoint) WriteAggrData(data *AggrData) (*http.Response, []byte, error) {
@@ -452,7 +421,7 @@ func (ep *EndPoint) WriteAggrData(data *AggrData) (*http.Response, []byte, error
 		return nil, nil, fmt.Errorf("aggr data is nil")
 	}
 
-	requrl, resp, body, err := ep.sendPayload(&writePayloadRequest{
+	_, resp, body, err := ep.sendPayload(&writePayloadRequest{
 		context:            data.Context,
 		api:                data.API,
 		category:           data.Category,
@@ -466,10 +435,6 @@ func (ep *EndPoint) WriteAggrData(data *AggrData) (*http.Response, []byte, error
 		addPackageID:       true,
 		recordPointMetrics: true,
 	})
-	if err != nil {
-		l.Errorf("write aggr data: request url %s failed(proxy: %q): %s, resp: %v", requrl, ep.proxy, err, resp)
-	}
-
 	return resp, body, err
 }
 
@@ -486,16 +451,14 @@ func (ep *EndPoint) resolveRequestURL(api, dynamicURL string) (string, error) {
 		return requrl, nil
 	}
 
-	l.Debugf("api %q not found, dynamic URL: %s", api, dynamicURL)
 	if dynamicURL == "" {
-		return "", fmt.Errorf("invalid url %s", dynamicURL)
+		return "", fmt.Errorf("missing upload URL")
 	}
 
 	if _, err := url.ParseRequestURI(dynamicURL); err != nil {
-		return "", err
+		return "", fmt.Errorf("invalid upload URL")
 	}
 
-	l.Debugf("try use dynamic URL %s", dynamicURL)
 	return dynamicURL, nil
 }
 
@@ -547,15 +510,13 @@ func (ep *EndPoint) sendPayload(p *writePayloadRequest) (requrl string, resp *ht
 		ep.observePayloadMetrics(p, httpCodeStr)
 	}()
 
-	l.Debugf("post %d bytes to %s...", len(p.body), requrl)
 	ctx := p.context
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, requrl, bytes.NewBuffer(p.body))
 	if err != nil {
-		l.Errorf("new request to %s: %s", requrl, err)
-		return requrl, nil, nil, err
+		return requrl, nil, nil, ErrDirtyUpload
 	}
 
 	if p.addPointsHeader && p.points > 0 {
@@ -568,38 +529,47 @@ func (ep *EndPoint) sendPayload(p *writePayloadRequest) (requrl string, resp *ht
 	}
 
 	if p.addPackageID && !ep.disablePkgID {
-		req.Header.Set("X-Pkg-Id", cliutils.XID("dk_"))
+		pkgID := ""
+		if p.cacheBody != nil {
+			for _, h := range p.cacheBody.GetHeaders() {
+				if strings.EqualFold(h.Key, "X-Pkg-Id") {
+					pkgID = h.Value
+					break
+				}
+			}
+		}
+		if pkgID == "" {
+			pkgID = cliutils.XID("dk_")
+		}
+		req.Header.Set("X-Pkg-Id", pkgID)
 	}
 
 	for k, v := range ep.HTTPHeaders {
-		l.Debugf("set %s:%s HTTP header comes from endpoint", k, v)
 		req.Header.Set(k, v)
 	}
 
 	for k, v := range p.httpHeaders {
-		l.Debugf("set %s:%s HTTP header comes from payload", k, v)
 		req.Header.Set(k, v)
 	}
 
-	resp, err = ep.SendReq(req)
+	// Persist the sent ID in existing cache headers, including on transport failures.
+	if id := req.Header.Get("X-Pkg-Id"); id != "" && p.cacheBody != nil {
+		found := false
+		for _, h := range p.cacheBody.GetHeaders() {
+			if strings.EqualFold(h.Key, "X-Pkg-Id") {
+				h.Value = id
+				found = true
+				break
+			}
+		}
+		if !found {
+			p.cacheBody.Headers = append(p.cacheBody.Headers, &compact.HTTPHeader{Key: "X-Pkg-Id", Value: id})
+		}
+	}
+	resp, body, err = ep.sendUpload(req, p)
 	if resp != nil {
 		httpCodeStr = http.StatusText(resp.StatusCode)
 	}
-
-	if resp == nil {
-		if err != nil {
-			return requrl, nil, nil, err
-		}
-		return requrl, nil, nil, ErrRequestTerminated
-	}
-
-	defer resp.Body.Close() //nolint:errcheck
-	body, readErr := io.ReadAll(resp.Body)
-	if readErr != nil {
-		l.Errorf("io.ReadAll: %s", readErr)
-		return requrl, resp, nil, readErr
-	}
-
 	return requrl, resp, body, err
 }
 
@@ -698,7 +668,7 @@ func (ep *EndPoint) SendReq(req *http.Request) (resp *http.Response, err error) 
 				}
 			}()
 
-			if resp, err = ep.doSendReq(req); err != nil {
+			if resp, err = ep.doSendReq(req, false); err != nil {
 				if isDirtyUploadError(err) {
 					dirtyErr = fmt.Errorf("%w: %v", ErrDirtyUpload, err)
 					return retry.Unrecoverable(dirtyErr)
@@ -769,10 +739,7 @@ func (ep *EndPoint) SendReqNoRedirect(req *http.Request) (*http.Response, error)
 	return client.Do(req)
 }
 
-func (ep *EndPoint) doSendReq(req *http.Request) (*http.Response, error) {
-	l.Debugf("send request %q, proxy: %q, cli: %p, timeout: %s",
-		req.URL.String(), ep.proxy, ep.httpCli.Transport, ep.httpTimeout)
-
+func (ep *EndPoint) doSendReq(req *http.Request, upload bool) (*http.Response, error) {
 	var (
 		start       = time.Now()
 		httpCodeStr = "unknown"
@@ -810,7 +777,11 @@ func (ep *EndPoint) doSendReq(req *http.Request) (*http.Response, error) {
 		}
 	}
 
-	resp, err = ep.httpCli.Do(req)
+	if upload {
+		resp, err = ep.SendReqNoRedirect(req)
+	} else {
+		resp, err = ep.httpCli.Do(req)
+	}
 	if err != nil {
 		// To check if the error is a timeout.
 		if ue, ok := err.(*url.Error); ok { // nolint: errorlint
@@ -824,16 +795,12 @@ func (ep *EndPoint) doSendReq(req *http.Request) (*http.Response, error) {
 			case strings.Contains(ue.Error(), "network is unreachable"):
 				httpCodeStr = "network-is-unreachable"
 			default:
-				l.Warnf("unwrapped URL error: %s", err.Error())
 				httpCodeStr = "unwrapped-url-error"
 			}
 		}
 
-		l.Warnf("Do: %s, error type: %s", err.Error(), reflect.TypeOf(err))
-
-		return nil, fmt.Errorf("httpCli.Do: %w, resp: %+#v", err, resp)
+		return nil, err
 	}
-	l.Debugf("%s send req ok", req.URL)
 
 end:
 	if resp != nil {

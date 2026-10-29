@@ -371,14 +371,26 @@ See [Election Configuration](election.md#config) for both central election provi
 Dataway got following settings to be configured:
 
 - `timeout`: The timeout for request data to Dataway. The default value is 30s
-- `max_retry_count`: Sets the number of retries to request Dataway (1 by default, max retry is 10) [:octicons-tag-24: Version-1.17.0](changelog.md#cl-1.17.0)
-- `retry_delay` : Set the basic step of the retry interval. The default value is 200ms. The so-called basic step is 200ms for the first time, 400ms for the second time, 800ms for the third time, and so on (in increments of $2^n$) [:octicons-tag-24: Version-1.17.0](changelog.md#cl-1.17.0)
+- `max_retry_count`: Maximum attempts per send, including the initial request (default 1, maximum 10). This does not limit later fail-cache replays [:octicons-tag-24: Version-1.17.0](changelog.md#cl-1.17.0)
+- `retry_delay`: Base retry interval, default 1s. Upload retries use exponential backoff with up to 25% additional random jitter, capped at one minute per delay [:octicons-tag-24: Version-1.17.0](changelog.md#cl-1.17.0)
 - `max_raw_body_size`: Set the maximum size of a single uploaded package (before compression), in bytes [:octicons-tag-24: Version-1.17.1](changelog.md#cl-1.17.1)
 - `content_encoding`: Encoding for uploaded Point data. Supported values are `v1` (line protocol) and `v2` (Protobuf); the current default is `v2` [:octicons-tag-24: Version-1.17.1](changelog.md#cl-1.17.1)
 - `compression`: Select the compression algorithm for Point uploads. The default is `gzip`. See [Upload Compression](datakit-conf.md#dataway-compression) for supported values, configuration examples, and compatibility details
 - `payload_obfuscation`: Empty (disabled) by default. Only `gzip-caesar-v1` is supported and requires `compression = "gzip"`; invalid settings disable obfuscation without stopping DataKit. This is not encryption, so HTTPS is still required
 
 See [here](datakit-daemonset-deploy.md#env-dataway) for configuration under Kubernetes.
+
+#### Upload Response Validation and Retries {#dataway-upload-response}
+
+Public Point uploads, including logs, metrics, and traces, do not follow redirects. Configure the final ingestion address. HTTP 408, 429, 5xx, network failures, and invalid 2xx responses can be retried. Other 4xx responses remain permanent failures; aggregation protocol negotiation retains its existing behavior.
+
+Point and aggregation uploads accept empty bodies or valid JSON, including an empty, `null`, or `dataway.cached` error code. HTML, Cloudflare challenges, invalid JSON, non-success `error_code` values, incomplete response bodies, and responses exceeding 64 KiB are rejected. These upload restrictions do not apply to ordinary HTTP requests such as configuration downloads.
+
+The public WAL upload path saves failed packages in the fail cache (FC). Failed replays retain the package; validated success consumes it. `Retry-After` accepts seconds and HTTP dates, capped at five minutes, and also delays subsequent sends and FC replays to the same endpoint. Waiting and active requests can be canceled on DataKit shutdown. Calls explicitly bypassing the WAL still return errors to their callers for handling.
+
+Failure logs include the status, validated result, pkgID, response type, and CF-Ray, limited to one entry per endpoint every 30 seconds. Successful requests are logged at debug level. Logs omit response bodies, tokens, and full URLs. When pkgID is enabled, the initial send and FC replays retain the same ID. See [upload observability](datakit-metrics.md#upload-results) for metrics.
+
+These checks do not require a DataWay upgrade and cannot detect false successes indistinguishable from a valid empty 200 or JSON response. Retries may duplicate data if the server accepted a request but its response was lost. Cache capacity, expiration, and disk failures can still cause drops; monitor the corresponding counters.
 
 #### Upload Compression {#dataway-compression}
 

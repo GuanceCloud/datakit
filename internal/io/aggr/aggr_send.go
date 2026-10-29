@@ -294,9 +294,9 @@ func (ag *Aggregator) sendTailSamplingPackageContext(ctx context.Context,
 					pickKey, pointsCount, legacyBody, "")
 			}
 		}
-		if resp == nil {
+		if resp == nil || (err != nil && resp.StatusCode/100 == 2) {
 			if err != nil {
-				log.Errorf("send tail sampling package failed: %v", err)
+				log.Debugf("send tail sampling package failed: %v", err)
 			}
 			if firstErr == nil {
 				if err != nil {
@@ -321,7 +321,7 @@ func (ag *Aggregator) sendTailSamplingPackageContext(ctx context.Context,
 				reason: "server",
 				msg:    fmt.Sprintf("unexpected status code: %d", resp.StatusCode),
 			}
-			log.Errorf("send tail sampling package got unexpected status=%d", resp.StatusCode)
+			log.Debugf("send tail sampling package got unexpected status=%d", resp.StatusCode)
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -444,7 +444,7 @@ func (ag *Aggregator) sendMetricBatches(category string, batchMap map[uint64]*ag
 		task := tasks[i]
 		return ag.sendMetricBatchWithHeaders(category, task.pickKey, task.batch, task.sinkHeaders)
 	}); err != nil {
-		log.Errorf("send metric batches failed: %v", err)
+		log.Debugf("send metric batches failed: %v", err)
 		return err
 	}
 
@@ -486,8 +486,8 @@ func (ag *Aggregator) sendMetricBatchWithHeaders(category string, pickKey uint64
 		}
 		attempted = true
 
-		log.Debugf("send metric batches: url=%s pick_key=%d batches=%d body_size=%d",
-			ep.CategoryURL[datakit.Aggregate], pickKey, len(batch.Batchs), len(body.buf))
+		log.Debugf("send metric batches: host=%s pick_key=%d batches=%d body_size=%d",
+			ep.Host, pickKey, len(batch.Batchs), len(body.buf))
 
 		httpHeaders := map[string]string{
 			aggregate.GuancePickKey:    strconv.FormatUint(pickKey, 10),
@@ -496,7 +496,7 @@ func (ag *Aggregator) sendMetricBatchWithHeaders(category string, pickKey uint64
 		}
 		headers.apply(httpHeaders)
 
-		resp, respBody, err := ep.WriteAggrData(&endpoint.AggrData{
+		resp, _, err := ep.WriteAggrData(&endpoint.AggrData{
 			API:             datakit.Aggregate,
 			Category:        category,
 			ContentType:     aggregatePayloadContentType,
@@ -506,9 +506,9 @@ func (ag *Aggregator) sendMetricBatchWithHeaders(category string, pickKey uint64
 			Points:          pointsCount,
 			Headers:         httpHeaders,
 		})
-		if resp == nil {
+		if resp == nil || (err != nil && resp.StatusCode/100 == 2) {
 			if err != nil {
-				log.Errorf("send metric batches failed: %v", err)
+				log.Debugf("send metric batches failed: %v", err)
 			}
 			if firstErr == nil {
 				if err != nil {
@@ -533,8 +533,6 @@ func (ag *Aggregator) sendMetricBatchWithHeaders(category string, pickKey uint64
 				firstErr = err
 			}
 		}
-
-		log.Debugf("metric batch response body=%s", string(respBody))
 	}
 	if !attempted && firstErr == nil {
 		firstErr = endpoint.ErrRequestTerminated

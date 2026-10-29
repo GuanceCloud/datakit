@@ -6,11 +6,18 @@
 package compact
 
 import (
+	"context"
+
 	"github.com/GuanceCloud/cliutils/logger"
 	"github.com/GuanceCloud/cliutils/point"
 )
 
 type WriteOption func(w *Writer)
+
+// WithContext lets a NoWAL caller own cancellation, including shutdown draining.
+func WithContext(ctx context.Context) WriteOption {
+	return func(w *Writer) { w.Context = ctx }
+}
 
 func WithCategory(cat point.Category) WriteOption {
 	return func(w *Writer) {
@@ -93,6 +100,7 @@ func WithNoWAL(on bool) WriteOption {
 }
 
 type Writer struct {
+	Context  context.Context
 	Category point.Category
 
 	IndexName,
@@ -118,6 +126,7 @@ type Writer struct {
 }
 
 func (w *Writer) reset() {
+	w.Context = nil
 	w.Category = point.UnknownCategory
 	w.DynamicURL = ""
 	w.IndexName = ""

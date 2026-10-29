@@ -41,7 +41,7 @@ func (e *Encoder) tryTrim(curSize, ptsize, bufLen int) (int, error) {
 	trimmed := 1
 	for { // exists point(added) may still exceed buf, try tail points until size fit to @buf.
 		pbptsSize := e.pbpts.Size()
-		if pbptsSize < bufLen {
+		if pbptsSize <= bufLen {
 			return pbptsSize, nil
 		}
 
@@ -61,10 +61,13 @@ func (e *Encoder) tryTrim(curSize, ptsize, bufLen int) (int, error) {
 		}
 
 		// Pop some points and step back point index for next iterator.
-		e.pbpts.Arr = e.pbpts.Arr[:len(e.pbpts.Arr)-trimmed]
-		e.trimmedPts += trimmed
-		e.lastPtsIdx -= trimmed
-		e.totalPts -= trimmed
+		// Keep one point so the next pass either encodes or skips it. Emptying
+		// the batch would rewind all input and make the caller retry forever.
+		toTrim := min(trimmed, len(e.pbpts.Arr)-1)
+		e.pbpts.Arr = e.pbpts.Arr[:len(e.pbpts.Arr)-toTrim]
+		e.trimmedPts += toTrim
+		e.lastPtsIdx -= toTrim
+		e.totalPts -= toTrim
 		trimmed *= 2 // try trim more tail points to save e.pbpts.Size() cost
 	}
 }
@@ -78,6 +81,7 @@ func (e *Encoder) doEncodeProtobuf(buf []byte) ([]byte, bool) {
 		e.pbpts.Arr = e.pbpts.Arr[:0]
 	}()
 
+retry:
 	curSize := 0
 	for {
 		if e.lastPtsIdx >= len(e.pts) {
@@ -125,7 +129,10 @@ func (e *Encoder) doEncodeProtobuf(buf []byte) ([]byte, bool) {
 	if err != nil {
 		e.lastErr = err
 	} else if after == 0 {
-		// nothing left
+		// Skipping one oversized point must not end the remaining input.
+		if e.lastPtsIdx < len(e.pts) {
+			goto retry
+		}
 		return nil, false
 	}
 

@@ -56,6 +56,7 @@ static __always_inline int connect_exit(struct pt_regs *ctx)
     struct flow_key key = {};
     struct flow_snapshot *flow = existing_tcp((struct sock *)call.sk, &key);
     failure.birth = flow ? key.birth : 0;
+    bpf_get_current_comm(failure.cmd, sizeof(failure.cmd));
     struct socket_error_key event_key = {.at = failure.end, .task = tid};
     long error_code =
         bpf_map_update_elem(&bpfmap_connect_failures, &event_key, &failure, BPF_NOEXIST);

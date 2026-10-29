@@ -168,6 +168,7 @@ struct connect_failure
     __s32 error;
     __u32 pad;
     __u32 actor, actor_pad;
+    char cmd[16];
 };
 struct flow_faults
 {
