@@ -105,7 +105,7 @@ The active configuration belongs at `/usr/local/datakit/conf.d/ddtrace.conf`; th
 <!-- markdownlint-disable MD046 -->
 ???+ tip "DDTrace Span IDs in logs"
 
-    A DDTrace-injected log Span ID may remain decimal. To correlate it with a hexadecimal OpenTelemetry Span ID, convert the extracted field with `parse_int()` and `format_int()` in the log Pipeline. This does not change the original log text.
+    `compatible_otel=true` changes only DataKit's trace output; it does not rewrite logs. A log's `dd.span_id` may remain unsigned decimal. Convert the extracted field to a lowercase hexadecimal string padded to 16 characters to match a nonzero trace Span ID. Preserve the full unsigned 64-bit range: do not rely directly on `parse_int()`, which supports only signed 64-bit integers, or parse a 128-bit Trace ID as a 64-bit integer. For field mapping, see [log-to-trace correlation](ddtrace.md#log-correlation).
 <!-- markdownlint-enable MD046 -->
 
 :material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

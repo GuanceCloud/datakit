@@ -33,6 +33,7 @@ Extension capabilities change with Agent versions. Pin the JAR version, validate
 | Package/method instrumentation | Custom business classes and methods | Package: `v1.47.6-ext`; file-based method rules: `v1.47.4-ext` |
 | 128-bit trace ID and W3C | `tracecontext` chaining with OpenTelemetry | `v1.14.0-ext` |
 | Log4j2 log pattern | Log correlation with trace/span IDs | `v1.3.0-ext` |
+| Automatic log pattern injection | Logback, Log4j 1.x, and Log4j2 text logs | `v1.68.1-ext`; enabled by default from `v1.68.2-ext` |
 
 For other extensions, including HSF, XXL-JOB, PowerJob, Pulsar, Kingbase, and MyBatis-Plus, use the version-specific [changelog](ddtrace-ext-changelog.md) and pre-production validation as the source of truth.
 
@@ -215,15 +216,46 @@ export DD_TRACE_PROPAGATION_STYLE=tracecontext
 
 Also enable `compatible_otel=true` in the DataKit `ddtrace` collector and keep its default `trace_128_bit_id=true`; see the [DDTrace receiver guide](ddtrace.md#trace_propagator). Verify the full 32-character Trace ID and parent/child relationships with a cross-service request.
 
-### Log4j2 Pattern {#log-pattern}
+### Log Correlation and Patterns {#log-pattern}
 
-The extension can customize the Log4j2 pattern so logs include service, trace ID, and span ID:
+`dd.logs.injection` (environment variable `DD_LOGS_INJECTION`) supplies MDC correlation fields and is enabled by default. `dd.logs.pattern.inject` adds missing `dd.service`, `dd.trace_id`, and `dd.span_id` placeholders to text log patterns for Logback classic, Log4j 1.x, and Log4j2.
 
-```shell
--Ddd.logs.pattern="%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger - %X{dd.service} %X{dd.trace_id} %X{dd.span_id} - %msg%n"
+Pattern injection was introduced in `v1.68.1-ext`, disabled by default. It is enabled by default from [`v1.68.2-ext`](ddtrace-ext-changelog.md#cl-1.68.2-ext), with no log configuration file changes required. Explicit settings still apply; upgrading does not override an existing `false` setting.
+
+| Configuration | Environment Variable | Default and Purpose |
+| --- | --- | --- |
+| `dd.logs.injection` | `DD_LOGS_INJECTION` | `true`; supplies MDC correlation values |
+| `dd.logs.pattern.inject` | `DD_LOGS_PATTERN_INJECT` | `false` in `v1.68.1-ext`, `true` from `v1.68.2-ext`; adds pattern placeholders |
+
+Fields are added after the first complete field, usually the timestamp. Existing fields are not duplicated, and original separators and message content are preserved. For example:
+
+```text
+# Original pattern
+%d{HH:mm:ss.SSS} [%thread] %-5level %logger - %msg%n
+
+# With automatic injection
+%d{HH:mm:ss.SSS} dd.service=%X{dd.service} dd.trace_id=%X{dd.trace_id} dd.span_id=%X{dd.span_id} [%thread] %-5level %logger - %msg%n
 ```
 
-The environment-variable equivalent is `DD_LOGS_PATTERN`. This extension currently declares Log4j2 support only. The log collector must preserve these MDC fields for trace/log correlation.
+Check the log collector's parsing rules after upgrading. To preserve the original log format while retaining MDC correlation, disable pattern injection:
+
+```shell
+-Ddd.logs.pattern.inject=false
+
+# or
+export DD_LOGS_PATTERN_INJECT=false
+```
+
+If `dd.logs.injection` was explicitly disabled, set `DD_LOGS_INJECTION=true` for the Agent to supply correlation values. Trace ID and Span ID are empty when there is no valid span and the application has not supplied MDC values. The log collector must retain these fields for correlation. Automatic injection applies only to text patterns, excluding JSON logs and custom Log4j2 `PatternSelector` branches.
+
+Log4j2 also supports replacing the entire pattern by enabling `dd.logs.pattern.replace` and setting `dd.logs.pattern`:
+
+```shell
+-Ddd.logs.pattern.replace=true \
+  -Ddd.logs.pattern="%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger - %X{dd.service} %X{dd.trace_id} %X{dd.span_id} - %msg%n"
+```
+
+The environment variables are `DD_LOGS_PATTERN_REPLACE` and `DD_LOGS_PATTERN`. Explicit full-pattern replacement takes priority over automatic injection; no fields are appended to the replacement pattern. For log collection, field mapping, and ID formats, see [log-to-trace correlation](ddtrace.md#log-correlation).
 
 ## Default Port and Bulk Injection {#agent_port}
 

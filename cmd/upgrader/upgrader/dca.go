@@ -339,6 +339,15 @@ func deleteDatakitConfigAction(_ *ws.Client, response *ws.DCAResponse, data *ws.
 	response.SetResponse(&res)
 }
 
+func collectorConfigAction(_ *ws.Client, response *ws.DCAResponse, data *ws.ActionData, datakit *ws.DataKit) {
+	res := ws.DCAResponse{}
+	if err := dkClient.Request(http.MethodPost, "/collector-config", &res, datakit.URL, data); err != nil {
+		response.SetError(&ws.ResponseError{Code: 502, ErrorCode: "collector.config.unavailable", ErrorMsg: "collector configuration API unavailable; update DataKit and upgrader"})
+		return
+	}
+	response.SetResponse(&res)
+}
+
 func getDatakitConfigAction(_ *ws.Client, response *ws.DCAResponse, data *ws.ActionData, datakit *ws.DataKit) {
 	res := ws.DCAResponse{}
 	if err := dkClient.Request(http.MethodGet, "/config", &res, datakit.URL, data); err != nil {
@@ -402,6 +411,7 @@ func init() {
 	ActionHandlerMap[ws.StopDatakitAction] = ws.GetActionHandler(ws.StopDatakitAction, stopDatakitAction)
 	ActionHandlerMap[ws.RestartDatakitAction] = ws.GetActionHandler(ws.RestartDatakitAction, restartDatakitAction)
 	ActionHandlerMap[ws.SaveDatakitConfigAction] = ws.GetActionHandler(ws.SaveDatakitConfigAction, saveDatakitConfigAction)
+	ActionHandlerMap[ws.CollectorConfigAction] = ws.GetActionHandler(ws.CollectorConfigAction, collectorConfigAction)
 	ActionHandlerMap[ws.DeleteDatakitConfigAction] = ws.GetActionHandler(ws.DeleteDatakitConfigAction, deleteDatakitConfigAction)
 	ActionHandlerMap[ws.GetDatakitConfigAction] = ws.GetActionHandler(ws.GetDatakitConfigAction, getDatakitConfigAction)
 }

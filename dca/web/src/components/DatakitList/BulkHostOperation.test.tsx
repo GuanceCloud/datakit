@@ -1,7 +1,9 @@
 // @ts-nocheck
 import React from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-const mockT = (key, params) => params?.count === undefined ? key : key + ':' + params.count
+const mockT = (key, params) => key === 'host_explorer.bulk_progress'
+ ? `${key}:${params.verified}:${params.pending}:${params.failed}:${params.unconfirmed}:${params.skipped}`
+ : params?.count === undefined ? key : key + ':' + params.count
 const mockHosts = [
   { id: '1', conn_id: 'stable-1', host_name: 'good', status: 'running', alive: true, start_time: 10, version: '1.0.0' },
   { id: '2', conn_id: 'stable-2', host_name: 'bad', status: 'running', alive: true, start_time: 10, version: '1.0.0' },
@@ -10,6 +12,7 @@ const mockHosts = [
 const mockGetByID = jest.fn()
 const mockRestart = jest.fn()
 const mockUpgrade = jest.fn()
+const mockRequestURL = jest.fn()
 // Jest 27 does not honor this dependency's conditional CommonJS export.
 jest.mock('@standard-schema/utils', () => require('../../../node_modules/@standard-schema/utils/dist/index.cjs'))
 let mockDispatch
@@ -18,6 +21,7 @@ jest.mock('src/store/baseApi', () => ({
  baseApi: require('@reduxjs/toolkit/query/react').createApi({
   reducerPath: 'bulkTestApi',
   baseQuery: async ({ url }) => {
+   mockRequestURL(url)
    const params = new URLSearchParams(url.split('?')[1])
    const request = url.includes('listByID') ? mockGetByID(Object.fromEntries(params)) :
     url.includes('restart') ? mockRestart(mockHosts.find(host => host.id === params.get('datakit_id'))) : mockUpgrade(Object.fromEntries(params))
@@ -31,6 +35,7 @@ jest.mock('src/hooks/useIsAdmin', () => ({ useCanManageDatakit: () => true }))
 jest.mock('src/helper/helper', () => ({
  isContainerMode: host => !!host.run_in_container, isDatakitManagement: host => host?.status === 'running',
  isDatakitSessionLost: host => host?.alive === false, getLatestDatakitVersion: (_version, versions) => versions.v1,
+ compareDatakitAIXVersions: (current, target) => current.localeCompare(target, undefined, { numeric: true }),
  compareDatakitVersions: (current, target) => current.localeCompare(target, undefined, { numeric: true })
 }))
 jest.mock('antd', () => ({
@@ -65,11 +70,13 @@ test('skips unsupported targets, verifies recovery and retries only failed hosts
  fireEvent.click(execute)
  await waitFor(() => expect(screen.getByText('host_explorer.results.failed')).toBeInTheDocument())
  expect(screen.getByText('host_explorer.results.pending')).toBeInTheDocument()
+ expect(screen.getByText('host_explorer.bulk_progress:0:1:1:0:1', { exact: false })).toBeInTheDocument()
  expect(screen.queryByText('host_explorer.results.verified')).not.toBeInTheDocument()
  expect(mockRestart).toHaveBeenCalledTimes(2)
  recovered = true
  await act(async () => { jest.advanceTimersByTime(5000) })
  await waitFor(() => expect(screen.getByText('host_explorer.results.verified')).toBeInTheDocument())
+ expect(screen.getByText('host_explorer.bulk_progress:1:0:1:0:1', { exact: false })).toBeInTheDocument()
  mockRestart.mockImplementation(host => ({ unwrap: () => Promise.resolve({ success: true }) }))
  fireEvent.click(screen.getByText('host_explorer.retry_failed:1'))
  await waitFor(() => expect(mockRestart).toHaveBeenCalledTimes(3))
@@ -180,4 +187,54 @@ test('does not treat an accepted restart with unchanged start time as completion
  expect(screen.getByText('host_explorer.results.unconfirmed')).toBeInTheDocument()
  expect(verified).not.toHaveBeenCalled()
  expect(mockRestart).toHaveBeenCalledTimes(1)
+})
+
+
+test('verifies AIX upgrades through the AIX scope without overriding the upgrader release source', async () => {
+ jest.useFakeTimers()
+ let recovered = false
+ const host = { ...mockHosts[0], os: 'aix' }
+ mockGetByID.mockImplementation(() => ({ unwrap: async () => ({ success: true, content: [{ ...host, id: recovered ? 'new-aix-id' : host.id, version: recovered ? '1.1.0' : '1.0.0' }] }) }))
+ mockUpgrade.mockImplementation(() => ({ unwrap: async () => ({ success: true }) }))
+ render(<BulkHostOperation agentType="datakitaix" aixVersion="1.1.0" hosts={[host]} operation="upgrade" versions={{ v1: '9.0.0' }} onClose={jest.fn()} />)
+ await screen.findByText('host_explorer.execute:1')
+ fireEvent.click(screen.getByRole('checkbox'))
+ fireEvent.click(screen.getByText('host_explorer.execute:1'))
+ await waitFor(() => expect(mockUpgrade).toHaveBeenCalledWith({ datakit_id: '1' }))
+ expect(mockRequestURL.mock.calls.every(([url]) => url.startsWith('/api/datakitaix/'))).toBe(true)
+ recovered = true
+ await act(async () => { jest.advanceTimersByTime(5000) })
+ expect(await screen.findByText('host_explorer.results.verified')).toBeInTheDocument()
+ expect(mockGetByID).toHaveBeenLastCalledWith({ conn_ids: 'stable-1' })
+})
+
+
+test.each([
+ ['datakitaix', '1.2.0', true],
+ ['datakitaix', '1.0.0', false],
+ ['datakitaix', '0.9.0', false],
+ ['datakit', '1.2.0', false],
+])('checks %s actual version %s without changing native fixed-target verification', async (agentType, installedVersion, shouldVerify) => {
+ jest.useFakeTimers()
+ let installed = false
+ const host = { ...mockHosts[0], os: agentType === 'datakitaix' ? 'aix' : 'linux' }
+ const verified = jest.fn()
+ mockGetByID.mockImplementation(() => ({ unwrap: async () => ({ success: true, content: [{ ...host, id: installed ? 'new-id' : '1', version: installed ? installedVersion : '1.0.0' }] }) }))
+ mockUpgrade.mockImplementation(() => ({ unwrap: async () => ({ success: true }) }))
+ render(<BulkHostOperation agentType={agentType} aixVersion="1.1.0" hosts={[host]} operation="upgrade" versions={{ v1: '1.1.0' }} onVerified={verified} onClose={jest.fn()} />)
+ await screen.findByText('host_explorer.execute:1')
+ fireEvent.click(screen.getByRole('checkbox'))
+ fireEvent.click(screen.getByText('host_explorer.execute:1'))
+ await screen.findByText('host_explorer.results.pending')
+ expect(mockUpgrade).toHaveBeenCalledWith(agentType === 'datakitaix' ? { datakit_id: '1' } : { datakit_id: '1', version: '1.1.0' })
+ installed = true
+ await act(async () => { jest.advanceTimersByTime(5000) })
+ if (shouldVerify) {
+  expect(await screen.findByText('host_explorer.results.verified')).toBeInTheDocument()
+  expect(verified).toHaveBeenCalledWith(expect.objectContaining({ version: installedVersion }))
+ } else {
+  await act(async () => { jest.advanceTimersByTime(121000) })
+  expect(await screen.findByText('host_explorer.results.unconfirmed')).toBeInTheDocument()
+  expect(verified).not.toHaveBeenCalled()
+ }
 })

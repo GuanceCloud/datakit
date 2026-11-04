@@ -80,7 +80,7 @@ func TestConsoleHandlers(t *testing.T) {
 	consoleChangeWorkspaceHandler(ctx)
 	resp := decodeDCAResponse(t, rec.Body.String())
 	require.True(t, resp.Success)
-	require.Contains(t, rec.Header().Values("Set-Cookie")[0], cookieWorkspaceUUID)
+	requireSessionCookies(t, rec, "front-token", "workspace-2")
 
 	ctx, rec = newGinTestContext(http.MethodPost, "/api/console/logout", nil)
 	logoutHandler(ctx)

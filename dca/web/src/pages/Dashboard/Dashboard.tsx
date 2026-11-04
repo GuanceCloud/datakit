@@ -1,3 +1,4 @@
+import { getDocURL } from 'src/helper/docURL'
 import { Divider, Dropdown, message, Modal, Space, Tooltip } from 'antd'
 import { Outlet, useNavigate } from 'react-router-dom';
 import { ApartmentOutlined, CaretDownOutlined, ExclamationCircleOutlined, LogoutOutlined, TranslationOutlined, UserOutlined } from '@ant-design/icons';
@@ -305,7 +306,7 @@ function Dashboard({ user, setUserInfo }: Props) {
             )
           }
           <div className={styles.help}>
-            <a target="_blank" rel="noreferrer" href={`${config.docURL}/datakit/dca`}>
+            <a target="_blank" rel="noreferrer" href={getDocURL('datakit/dca')}>
               <Space>
                 <span className='fth-iconfont-help2'></span>
                 <span>{t("help")}</span>
@@ -331,7 +332,7 @@ function Dashboard({ user, setUserInfo }: Props) {
             setManagedDatakit,
             setHostDirty,
           }}>
-            <Outlet />
+            <Outlet key={selectedWorkspace?.uuid} />
           </DashboardContext.Provider>
         </div>
       </div>

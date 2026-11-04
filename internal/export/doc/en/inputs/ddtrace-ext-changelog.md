@@ -34,6 +34,30 @@ Historical entries preserve their release-time meaning. A newer version does not
 
 ## Changelog {#changelog}
 
+## v1.68.2-ext (2026/11/3) {#cl-1.68.2-ext}
+
+### Update {#cl-1.68.2-ext-update}
+
+- Enable log pattern injection by default; set `DD_LOGS_PATTERN_INJECT=false` to disable it. See [Propagation and Logs](ddtrace-ext-java.md#propagation-and-logs).
+- Restore Axis, Disruptor, MQTT 5, and other instrumentation; add Moquette and Paho MQTT 3.1/3.1.1 support.
+
+### Fix {#cl-1.68.2-ext-fix}
+
+- Fix scope leaks in ONS, Pulsar, RocketMQ, Dubbo, Thrift, Axis, and Java-WebSocket.
+- Fix MQTT 5 message property handling, Pulsar async receive behavior, and missing or incorrect Disruptor trace links.
+
+## v1.68.1-ext (2026/10/29) {#cl-1.68.1-ext}
+
+### New {#cl-1.68.1-ext-new}
+
+- Add text log pattern injection for Logback, Log4j 1.x, and Log4j2 to fill missing correlation fields. It is disabled by default in this version; enable it with `DD_LOGS_PATTERN_INJECT=true`.
+
+## v1.68.0-ext (2026/10/27) {#cl-1.68.0-ext}
+
+### Update {#cl-1.68.0-ext-update}
+
+- Merge DataDog `dd-trace-java` v1.68.0, including security, virtual-thread, and context propagation fixes.
+
 ## v1.66.1-ext (2026/10/15) {#cl-1.66.1-ext}
 
 ### Fix {#cl-1.66.1-ext-fix}

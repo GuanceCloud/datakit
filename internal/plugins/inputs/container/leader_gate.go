@@ -6,6 +6,7 @@
 package container
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 )
@@ -17,10 +18,13 @@ type leaderGate struct {
 	touched         bool
 	requested       bool
 	onChange        func(bool)
+	ctx             context.Context
+	cancel          context.CancelFunc
 }
 
 func newLeaderGate() *leaderGate {
-	g := &leaderGate{requested: true}
+	ctx, cancel := context.WithCancel(context.Background())
+	g := &leaderGate{requested: true, ctx: ctx, cancel: cancel}
 	g.allowed.Store(true)
 	return g
 }
@@ -73,7 +77,24 @@ func (g *leaderGate) Subscribe(onChange func(bool)) {
 	g.notify()
 }
 
+// Context is canceled when the current leadership term ends. A subsequent
+// resume creates a new context, so it cannot revive work from an old term.
+func (g *leaderGate) Context() context.Context {
+	if g == nil {
+		return context.Background()
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.ctx
+}
+
 func (g *leaderGate) notify() {
+	if !g.allowed.Load() {
+		g.cancel()
+	} else if g.ctx.Err() != nil {
+		g.ctx, g.cancel = context.WithCancel(context.Background())
+	}
+
 	if g.onChange != nil {
 		g.onChange(g.allowed.Load())
 	}

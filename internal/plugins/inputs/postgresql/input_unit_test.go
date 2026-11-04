@@ -9,17 +9,26 @@
 package postgresql
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/GuanceCloud/cliutils/logger"
 	"github.com/GuanceCloud/cliutils/point"
 	"github.com/araddon/dateparse"
 	"github.com/coreos/go-semver/semver"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/spf13/cast"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs"
 )
@@ -521,5 +530,149 @@ func TestIsParameterizedQuery(t *testing.T) {
 				t.Errorf("statement: %q\n expected: %v, got: %v", tc.statement, tc.expected, result)
 			}
 		})
+	}
+}
+
+func TestMakePointsNumeric(t *testing.T) {
+	tests := []struct {
+		name string
+		text string
+		want float64
+		skip bool
+	}{
+		{name: "decimal", text: "1.5", want: 1.5},
+		{name: "zero", text: "0", want: 0},
+		{name: "negative", text: "-123.456", want: -123.456},
+		{name: "integer", text: "123456789", want: 123456789},
+		{name: "large finite", text: "1" + strings.Repeat("0", 100), want: 1e100},
+		{name: "precision rounded to float64", text: "9007199254740993", want: 9007199254740992},
+		{name: "null", skip: true},
+		{name: "nan", text: "NaN", skip: true},
+		{name: "positive infinity", text: "Infinity", skip: true},
+		{name: "negative infinity", text: "-Infinity", skip: true},
+		{name: "overflow", text: "1" + strings.Repeat("0", 1000), skip: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			originalLogger := l
+			l = logger.SLogger(inputName)
+			l.SetSugar(zap.New(zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()),
+				zapcore.AddSync(&logs), zap.WarnLevel)).Sugar())
+			t.Cleanup(func() { l = originalLogger })
+
+			m := pgtype.NewMap()
+			var numeric pgtype.Numeric
+			if tt.text != "" {
+				require.NoError(t, m.Scan(pgtype.NumericOID, pgtype.TextFormatCode, []byte(tt.text), &numeric))
+			}
+			for _, format := range []int16{pgtype.TextFormatCode, pgtype.BinaryFormatCode} {
+				data, err := m.Encode(pgtype.NumericOID, format, numeric, nil)
+				require.NoError(t, err)
+				var decoded any
+				require.NoError(t, m.Scan(pgtype.NumericOID, format, data, &decoded))
+				for _, mixed := range []bool{false, true} {
+					values := map[string]any{"tag_col": "demo", "numeric_field": decoded}
+					expected := map[string]any{}
+					if !tt.skip {
+						expected["numeric_field"] = tt.want
+					}
+					if mixed {
+						values["int_field"] = int32(1)
+						values["float_field"] = float64(1.5)
+						expected["int_field"] = float64(1)
+						expected["float_field"] = float64(1.5)
+					}
+					columns := map[string]*interface{}{}
+					for k, v := range values {
+						v := v
+						columns[k] = &v
+					}
+					ipt := &Input{}
+					pt := ipt.makePoints(columns, &inputs.MeasurementInfo{
+						Name: "numeric_repro", Cat: point.Metric,
+						Tags:   map[string]interface{}{"tag_col": nil},
+						Fields: map[string]interface{}{"numeric_field": nil, "int_field": nil, "float_field": nil},
+					})
+					if len(expected) == 0 {
+						require.Nil(t, pt, "format=%d mixed=%v", format, mixed)
+						continue
+					}
+					require.NotNil(t, pt)
+					require.Equal(t, expected, pt.InfluxFields(), "format=%d mixed=%v", format, mixed)
+					require.Equal(t, map[string]string{"tag_col": "demo"}, pt.MapTags())
+					require.Empty(t, pt.Warns())
+					_, err = pt.LPPoint()
+					require.NoError(t, err)
+				}
+			}
+			if tt.skip && tt.text != "" {
+				require.NotEmpty(t, logs.String())
+				require.Contains(t, logs.String(), "numeric_repro")
+				require.Contains(t, logs.String(), "numeric_field")
+				require.Contains(t, logs.String(), "pgtype.Numeric")
+				require.Contains(t, logs.String(), "cannot convert to finite float64")
+			} else {
+				require.Empty(t, logs.String())
+			}
+		})
+	}
+}
+
+func TestConnectionParseErrorsDoNotExposeCredentials(t *testing.T) {
+	for _, address := range []string{
+		"postgres://user:secret%zzTail@localhost/db",
+		"postgres://user:secret/Tail@localhost/db",
+		"postgres://user:secret?Tail@localhost/db",
+		"postgres://user:secret#Tail@localhost/db",
+		"postgres://user:secret Tail@localhost/db",
+		"postgresql://user:secretTail@localhost:bad/db",
+		"postgres://user:secretTail@localhost/db?connect_timeout=secretTail",
+		"postgres://localhost/db?password=secretTail&pool_max_conns=bad",
+		"host=localhost password='secret Tail",
+		`host=localhost password='secret\' Tail' port=bad`,
+		"postgres://user:secret@Tail/fragment@localhost/db?connect_timeout=bad",
+		"postgres://user:secret@Tail?fragment@localhost/db&connect_timeout=bad",
+	} {
+		input := NewInput(&SQLService{})
+		input.Address = address
+		service := &SQLService{Address: address}
+		for _, err := range []error{input.initDB(), service.Start()} {
+			require.Error(t, err)
+			require.Nil(t, errors.Unwrap(err))
+			require.NotContains(t, err.Error(), "secret")
+			require.NotContains(t, err.Error(), "Tail")
+			require.NotContains(t, err.Error(), "fragment")
+		}
+	}
+}
+
+func TestURLParseLogsDoNotExposeCredentials(t *testing.T) {
+	var output bytes.Buffer
+	log := &logger.Logger{}
+	encoder := zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig())
+	log.SetSugar(zap.New(zapcore.NewCore(encoder, zapcore.AddSync(&output), zapcore.DebugLevel)).Sugar())
+	previous := l
+	l = log
+	t.Cleanup(func() { l = previous })
+	for _, address := range []string{
+		"postgres://user:secret%zzTail@localhost/db",
+		"postgres://user:secret/Tail@localhost/db",
+		"postgres://user:secret?Tail@localhost/db",
+		"postgres://user:secret#Tail@localhost/db",
+		"postgres://user:secret Tail@localhost/db",
+		"postgres://user:secretTail@localhost:bad/db",
+	} {
+		output.Reset()
+		input := &Input{Address: address, host: "known-db", port: 5432}
+		require.Empty(t, input.getUpInstance())
+		require.Empty(t, input.getCoPointByColErr())
+		pts, err := input.collectCustomerObjectMeasurement()
+		require.NoError(t, err)
+		require.Empty(t, pts)
+		require.Equal(t, 3, bytes.Count(output.Bytes(), []byte("Failed to parse address")))
+		require.Contains(t, output.String(), "known-db")
+		require.NotContains(t, output.String(), "secret")
+		require.NotContains(t, output.String(), "Tail")
 	}
 }

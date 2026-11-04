@@ -46,7 +46,7 @@ func (ipt *Input) getCoPointByColErr() []*gcPoint.Point {
 	if ipt.LastCustomerObject == nil {
 		uu, err := url.Parse(ipt.Address)
 		if err != nil {
-			l.Errorf("Failed to parse address %s: %v", ipt.Address, err)
+			l.Errorf("Failed to parse address (host=%q port=%d): invalid PostgreSQL connection URL", ipt.host, ipt.port)
 			return []*gcPoint.Point{}
 		}
 		var host string
@@ -131,7 +131,7 @@ func (ipt *Input) collectCustomerObjectMeasurement() ([]*gcPoint.Point, error) {
 
 	uu, err := url.Parse(ipt.Address)
 	if err != nil {
-		l.Errorf("Failed to parse address %s: %v", ipt.Address, err)
+		l.Errorf("Failed to parse address (host=%q port=%d): invalid PostgreSQL connection URL", ipt.host, ipt.port)
 		return []*gcPoint.Point{}, nil
 	}
 	var host string

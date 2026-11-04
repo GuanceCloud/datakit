@@ -90,11 +90,57 @@ Collect indicators, objects and log data of container and Kubernetes and report 
 
 ### GKE Autopilot Cloud API Mode {#gke-autopilot-cloud-api}
 
-???+ note "Version Requirement"
+DataKit 2.3.0 and later can collect container metrics and objects through Cloud Monitoring, and Pod stdout/stderr through Cloud Logging. Run a Deployment with Workload Identity and API permissions; see [GKE Autopilot deployment](../datakit/gcp-gke-autopilot.md#cloud-api). Google API data can be delayed. This mode does not read files inside containers.
 
-    Collecting container metrics, objects, and logs through Cloud APIs requires DataKit 2.3.0 or later.
+Node-capacity ratios, optional log metadata, and the Pod log-configuration cache described below require DataKit 2.18.0 or later.
 
-Cloud API mode uses the `datakit-gke-autopilot` chart to run a Deployment; see [Cloud API deployment](../datakit/gcp-gke-autopilot.md#cloud-api) for installation. To compare it with node-level Partner collection and choose a mode, see the [GCP GKE Autopilot deployment guide](../datakit/gcp-gke-autopilot.md).
+Container capacity comes from the corresponding Node's `status.capacity`. The Kubernetes ServiceAccount needs `get nodes` permission:
+
+| Field | Meaning |
+| --- | --- |
+| `cpu_numbers` | Node logical CPU count |
+| `cpu_usage_base100` | Container share of node CPU; 400m / 8 cores = 5% |
+| `mem_capacity` | Node memory capacity in bytes |
+| `mem_used_percent` | Container share of node memory; 1 GiB / 32 GiB = 3.125% |
+
+The values use total node capacity, not Allocatable, requests, or limits. Memory usage remains Google's `non-evictable` value, which may differ from the Partner working set. Missing capacity or usage omits the corresponding fields and ratios; actual zero usage remains 0. The source tag remains `container_runtime=cloud_monitoring`.
+
+Successful node-capacity lookups are cached for 5 minutes; failed lookups for 30 seconds. Expired entries are queried again.
+
+#### Log Collection Notes {#gcp-log-polling}
+
+Failed collections retry automatically. Oversize logs report an error and interrupt that collection; check the source log if this persists. Google API delays and quotas can affect log arrival times.
+
+Restarts or retries can produce duplicates. Deduplication state is stored in `gcp_cloud_logging_state_file`; retaining this file reduces duplicates after restart but cannot eliminate them completely. `gcp_cloud_logging_lookback` controls initial backfill and `gcp_cloud_logging_overlap` covers late arrivals. Both default to 2 minutes; logs outside these ranges may be missed.
+
+#### Pod Log Configuration {#gcp-log-pod-config-cache}
+
+Pod-wide `datakit/logs` and container-specific `datakit/<container-name>.logs` annotations are supported; the container-specific setting takes precedence. Cloud API applies image/namespace log filters first and does not read container ENV or ClusterLoggingConfig. After Pod deletion or a temporary API failure, unexpired known source, service, Pipeline, storage index, tags, and disable settings continue to apply to tail logs. A successful query observing annotation removal restores defaults.
+
+Known settings are cached temporarily in memory; failed queries do not extend their lifetime. Logs predating a replacement Pod do not use its settings. After restart, cache expiry, or unavailable settings, logs fall back to default routing, so the original annotation's Pipeline may not run.
+
+#### Optional Log Metadata {#gcp-log-metadata}
+
+Outer metadata is disabled by default. Enable it in the existing `[[inputs.container]]` section and select the labels and HTTP members you need:
+
+```toml
+  gcp_cloud_logging_metadata_enabled = true
+  gcp_cloud_logging_label_keys = ["app", "team"]
+  gcp_cloud_logging_http_fields = ["requestMethod", "requestUrl", "status", "latency"]
+```
+
+| Google property | DataKit field | Type |
+| --- | --- | --- |
+| `trace` / `spanId` | `gcp_trace` / `gcp_span_id` | string, original value |
+| `traceSampled` | `gcp_trace_sampled` | bool, including explicit false |
+| Allowed top-level `labels` | `gcp_log_labels` | JSON string |
+| Allowed `httpRequest` members | `gcp_http_request` | JSON string |
+
+Both allowlists match exact, case-sensitive names and are empty by default. See [Google HttpRequest](https://cloud.google.com/logging/docs/reference/v2/rest/v2/LogEntry#HttpRequest){:target="_blank"} for HTTP members. These fields are available to Pipeline without automatically creating spans or correlating traces.
+
+Defaults are 4 KiB per item and 16 KiB of added metadata per log, configurable through `gcp_cloud_logging_metadata_max_item_bytes` and `gcp_cloud_logging_metadata_max_total_bytes`. Invalid types, size limits, or name conflicts omit the affected item while preserving the log body. `gcp_metadata_omitted` records the reason without original values.
+
+These settings also accept environment variables formed from `ENV_INPUT_CONTAINER_` plus the uppercase configuration name. Lists use JSON arrays, for example `ENV_INPUT_CONTAINER_GCP_CLOUD_LOGGING_HTTP_FIELDS='["requestUrl","status"]'`. Allow only required members, particularly when URL query parameters may contain sensitive information.
 
 ### Docker and Containerd Sock File Configuration {#sock-config}
 

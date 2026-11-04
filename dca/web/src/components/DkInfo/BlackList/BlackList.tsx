@@ -1,3 +1,4 @@
+import { getDocURL } from 'src/helper/docURL'
 import { useContext, useEffect, useState } from 'react'
 import { Button } from "antd";
 
@@ -7,7 +8,6 @@ import { DkInfoContext, Nodata } from "../DkInfo";
 import './BlackList.scss'
 import { useLazyGetFilterQuery } from 'src/store/datakitApi';
 import { useTranslation } from 'react-i18next';
-import config from "src/config"
 
 const editorOptions = { readOnly: true, mode: "javascript", cursorBlinkRate: 0 }
 
@@ -18,7 +18,7 @@ export default function BlackList() {
   const { datakit } = useContext(DkInfoContext)
 
   const helpRedirect = () => {
-    window.open(`${config.docURL}/management/overall-blacklist/`)
+    window.open(getDocURL('management/overall-blacklist/'))
   }
 
   const [getFilter, { data: filterResponse, isLoading, isError }] = useLazyGetFilterQuery()

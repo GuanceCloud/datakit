@@ -47,6 +47,30 @@ skip: 'not-searchable-on-index-page'
 
 --->
 
+## v1.68.2-ext (2026/11/3) {#cl-1.68.2-ext}
+
+### 更新 {#cl-1.68.2-ext-update}
+
+- 默认开启日志 Pattern 自动注入，可通过 `DD_LOGS_PATTERN_INJECT=false` 关闭，详见[透传与日志](ddtrace-ext-java.md#propagation-and-logs)。
+- 恢复 Axis、Disruptor、MQTT 5 等插桩，新增 Moquette 与 Paho MQTT 3.1/3.1.1 支持。
+
+### 修复 {#cl-1.68.2-ext-fix}
+
+- 修复 ONS、Pulsar、RocketMQ、Dubbo、Thrift、Axis 和 Java-WebSocket 的 Scope 泄漏。
+- 修复 MQTT 5 消息属性改写、Pulsar 异步接收及 Disruptor 断链和串链问题。
+
+## v1.68.1-ext (2026/10/29) {#cl-1.68.1-ext}
+
+### 新增 {#cl-1.68.1-ext-new}
+
+- 新增 Logback、Log4j 1.x 和 Log4j2 文本日志 Pattern 自动注入，补充缺失的链路关联字段；本版本默认关闭，通过 `DD_LOGS_PATTERN_INJECT=true` 开启。
+
+## v1.68.0-ext (2026/10/27) {#cl-1.68.0-ext}
+
+### 更新 {#cl-1.68.0-ext-update}
+
+- 合并 DataDog `dd-trace-java` v1.68.0，包含安全、虚拟线程及上下文透传等修复。
+
 ## v1.66.1-ext (2026/10/15) {#cl-1.66.1-ext}
 
 ### 修复 {#cl-1.66.1-ext-fix}

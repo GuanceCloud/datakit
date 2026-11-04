@@ -83,7 +83,10 @@ func limiterHandler(lmt *limiter.Limiter) gin.HandlerFunc {
 func collectRequestMetricsHandler() gin.HandlerFunc {
 	return func(ctx *gin.Context) {
 		start := time.Now()
-		api := ctx.Request.URL.Path
+		api := ctx.FullPath()
+		if api == "" {
+			api = ctx.Request.URL.Path
+		}
 		method := ctx.Request.Method
 		status := "unknown"
 		defer func() {
@@ -97,7 +100,11 @@ func collectRequestMetricsHandler() gin.HandlerFunc {
 	}
 }
 
-func setupRouter(router *gin.Engine) error {
+func setupRouter(router *gin.Engine, options ...*ServerOptions) error {
+	var login, docs string
+	if len(options) > 0 && options[0] != nil {
+		login, docs = options[0].LoginURL, options[0].DocURL
+	}
 	router.Use(gin.Recovery())
 	router.GET("/ws", collectRequestMetricsHandler(), limiterHandler(nlimiter), websocketHandler)
 
@@ -105,6 +112,7 @@ func setupRouter(router *gin.Engine) error {
 	apiRouter.Use(collectRequestMetricsHandler())
 	apiRouter.GET("/lastDatakitVersion", getLastDatakitVersionHandler)
 	apiRouter.GET("/lastDatakitVersions", getLastDatakitVersionsHandler)
+	apiRouter.GET("/lastDatakitAIXVersion", getLastDatakitAIXVersionHandler)
 	consoleRouter := apiRouter.Group("/console")
 	datakitRouter := apiRouter.Group("/datakit")
 	consoleRouter.POST("/logout", logoutHandler)
@@ -128,6 +136,19 @@ func setupRouter(router *gin.Engine) error {
 	datakitRouter.PUT("/restart", datakitHandler(ws.RestartDatakitAction))
 	datakitRouter.POST("/upgrade", datakitHandler(ws.UpgradeDatakitAction))
 	datakitRouter.POST("/operation/:type", datakitOperationHandler)
+
+	// AIX shares the transport and handlers, but has a fixed, separate API scope.
+	aixRouter := apiRouter.Group("/datakitaix")
+	aixRouter.Use(aixAPIScope, auth)
+	aixRouter.GET("/list", datakitListHandler)
+	aixRouter.GET("/listByID", datakitByIDHandler)
+	aixRouter.GET("/searchValue", datakitSearchValueHandler)
+	aixRouter.GET("/facets", datakitFacetsHandler)
+	aixRouter.POST("/operation/:type", datakitOperationHandler)
+	aixRouter.PUT("/restart", datakitHandler(ws.RestartDatakitAction))
+	aixRouter.POST("/upgrade", datakitHandler(ws.UpgradeDatakitAction))
+	aixRouter.GET("/getConfig", datakitHandler(ws.GetDatakitConfigAction))
+	aixRouter.POST("/saveConfig", datakitHandler(ws.SaveDatakitConfigAction))
 
 	// config
 	datakitRouter.GET("/getConfig", datakitHandler(ws.GetDatakitConfigAction))
@@ -157,7 +178,8 @@ func setupRouter(router *gin.Engine) error {
 	datakitRouter.GET("/log/download", datakitLogDownladHandler)
 
 	router.GET("/sso/login", ssoLoginHandler)
-	router.GET("/console/dca", consoleRedirectHandler)
+	router.GET("/console/dca", browserLoginHandler(login))
+	router.GET("/docs/:brand/*path", documentRedirectHandler(docs))
 
 	router.StaticFile("/", "./public/index.html")
 	router.Static("/public", "./public")
@@ -172,6 +194,16 @@ type accountPermissionsContent struct {
 	Permissions []string `json:"permissions"`
 	Role        string   `json:"role"`
 	Roles       []string `json:"roles"`
+}
+
+const sessionCookieMaxAge = 60 * 60
+
+func setSessionCookies(ctx *gin.Context, token, workspaceUUID string) {
+	if strings.TrimSpace(token) == "" || strings.TrimSpace(workspaceUUID) == "" {
+		return
+	}
+	ctx.SetCookie(cookieFrontToken, token, sessionCookieMaxAge, "/", "", false, true)
+	ctx.SetCookie(cookieWorkspaceUUID, workspaceUUID, sessionCookieMaxAge, "/", "", false, true)
 }
 
 // Expired browser cookies are an authentication failure, not a permission denial.
@@ -273,6 +305,10 @@ func auth(ctx *gin.Context) {
 		return
 	}
 
+	// Renew browser retention only after the console validates the token.
+	// This does not extend the token's upstream lifetime or cache permissions.
+	setSessionCookies(ctx, fontToken, workspaceUUID)
+	ctx.Set("dca.session.permissions", content.Permissions)
 	if ctx.Request.Method == http.MethodGet {
 		ctx.Next()
 		return

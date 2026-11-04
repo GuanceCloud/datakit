@@ -4,6 +4,7 @@ import Dashboard from '../pages/Dashboard/Dashboard';
 import DkInfo from 'src/components/DkInfo/DkInfo';
 import RunInfo from 'src/components/DkInfo/RunInfo/RunInfo';
 import DatakitList from 'src/components/DatakitList/DkList';
+import AIXManagement from 'src/components/DatakitList/AIXManagement';
 import Pipeline from 'src/components/DkInfo/Pipeline/Pipeline';
 import Config from 'src/components/DkInfo/Config/Config';
 import Log from 'src/components/DkInfo/Log/Log';
@@ -19,7 +20,15 @@ function Routes() {
         children: [
           {
             path: "",
-            element: <DatakitList />
+            element: <DatakitList key="datakit" />
+          },
+          {
+            path: "aix",
+            element: <DatakitList key="datakitaix" agentType="datakitaix" />
+          },
+          {
+            path: 'aix/:datakitId/config',
+            element: <AIXManagement />
           },
           {
             path: '*',

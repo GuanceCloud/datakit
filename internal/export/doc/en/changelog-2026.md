@@ -2,6 +2,40 @@
 
 <!-- cspell:ignore upgrader undercounted unsampled -->
 
+## 2.18.0(2026/11/04) {#cl-2.18.0}
+
+This release is an iterative release, with the following main updates:
+
+### New Features {#cl-2.18.0-new}
+
+- Added DNS synthetic tests with multiple record types, transport options, combined assertions, execution results, and timing information (#3284)
+- Browser synthetic tests can now use Chrome Headless Shell to improve compatibility with cryptographic APIs on some websites. Lightpanda remains the default (#3302, #3308)
+- Browser synthetic tests now inject RUM correlation information into pages and retain execution identifiers for each retry attempt (#3306)
+- DCA adds an OpenAPI with an independent deployment credential and a batch configuration interface for managing collector configurations and custom SNMP Profiles across hosts, with per-host execution results (#3251, #3252)
+- DCA adds DataKit AIX host management, including main-configuration editing, restarts, and upgrades (#3315)
+- PostgreSQL adds primary/standby roles, replication connection status, and write, flush, and replay lag monitoring for PostgreSQL 10 and later (#3346)
+- GKE Cloud API mode adds container CPU and memory capacity and usage ratios relative to node capacity, with optional forwarding of Cloud Logging trace, HTTP, and label metadata. Metadata forwarding is disabled by default (#3347, #3348)
+
+### Bug Fixes {#cl-2.18.0-fix}
+
+- Fixed PostgreSQL error logs potentially exposing database passwords when connection parsing fails (#3344)
+- Fixed missing numeric metric fields in PostgreSQL custom queries (#3345)
+- Fixed GKE tail logs losing their known collection settings after Pod deletion or temporary metadata lookup failures (#3349)
+- Fixed the documented process-collector tag environment variable not taking effect, while retaining support for the legacy name (!4271)
+
+### Improvements {#cl-2.18.0-opt}
+
+- GKE Cloud Logging now streams records in batches, bounds cache and queue overhead, and improves retries and shutdown behavior (#3350)
+- Updated documentation for DDTrace log correlation, Firehose ingestion, proxy installation, and CORS configuration (!4272, !4274, !4276)
+
+### Compatibility Adjustments {#cl-2.18.0-brk}
+
+- Browser synthetic tests now default to a concurrency limit of 8 when omitted. An existing explicit `max_concurrency = 0` remains unlimited. Chrome disables images and web fonts by default; enable them as needed (#3308)
+- DCA batch configuration requires DCA 0.5.0 or later, matching DataKit and upgrader updates, and persistent storage for `DCA_DB_PATH`. Container nodes support viewing configurations only (#3251, #3252)
+- New node-capacity metrics in GKE Cloud API mode require `get nodes` permission for the Kubernetes ServiceAccount. Unavailable capacity omits the corresponding capacity and ratio fields (#3347)
+
+---
+
 ## 2.17.1(2026/10/29) {#cl-2.17.1}
 
 ### Bug Fixes {#cl-2.17.1-fix}

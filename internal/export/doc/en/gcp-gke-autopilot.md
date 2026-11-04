@@ -120,6 +120,8 @@ Names must match `^ENV_[A-Z0-9_]+$`. Use `valueFrom` for existing Secrets/Config
 
 Cloud API collects through Cloud Monitoring/Logging without host access. Local file logs, host monitoring, and eBPF are unsupported. Metrics can lag by several minutes, and Pod or leader changes can duplicate recent logs.
 
+Container CPU/memory percentages use total node capacity. The DataKit ServiceAccount needs `get nodes` permission. See [container collection](../integrations/container.md#gke-autopilot-cloud-api) for metric definitions and log settings.
+
 ### Configure GCP permissions {#cloud-permissions}
 
 Use an account authorized to enable APIs, create service accounts, and configure IAM. Set the cluster project, enable the APIs, and bind the service account through Workload Identity. If the service account already exists, reuse its name and skip the create command.
@@ -183,7 +185,7 @@ kubectl apply -f datakit-gke-autopilot.yaml
 
 ### Cloud API configuration {#cloud-configuration}
 
-The GCP project, cluster, and location are discovered from the GKE metadata server by default. To override them, add the complete list below to Helm user values. **`extraEnvs` replaces the chart's default list. Keep the first three entries or Cloud API collection will be disabled.**
+The GCP project, cluster, and location are discovered from the GKE metadata server by default; temporary failures are retried automatically. To override them, add the complete list below to Helm user values. **`extraEnvs` replaces the chart's default list. Keep the first three entries or Cloud API collection will be disabled.**
 
 ```yaml
 extraEnvs:
@@ -202,6 +204,17 @@ extraEnvs:
 ```
 
 For YAML, edit the container env directly. The default is one replica; keep election enabled with the same election settings on every replica when scaling. For optional non-root operation, set `gkeAutopilot.runAsNonRoot=true` in Helm, or follow the YAML file's `securityContext` comments. Mounted directories must be writable by UID/GID `10001`.
+
+Cloud Logging trace/span, sampling flags, top-level labels, and HTTP metadata can be retained optionally and are disabled by default. Append these entries to the complete `extraEnvs` above, retaining the three required mode settings. See [log metadata configuration](../integrations/container.md#gcp-log-metadata) for fields, size limits, and omission markers.
+
+```yaml
+  - name: ENV_INPUT_CONTAINER_GCP_CLOUD_LOGGING_METADATA_ENABLED
+    value: "true"
+  - name: ENV_INPUT_CONTAINER_GCP_CLOUD_LOGGING_LABEL_KEYS
+    value: '["app","team"]'
+  - name: ENV_INPUT_CONTAINER_GCP_CLOUD_LOGGING_HTTP_FIELDS
+    value: '["requestMethod","requestUrl","status","responseSize","latency","cacheHit"]'
+```
 
 ## Verify operation and data {#verify}
 
@@ -224,6 +237,8 @@ kubectl get --raw '/api/v1/namespaces/datakit/services/http:datakit-service:9529
 Confirm desired is greater than zero, ready equals desired, actual Pods remain healthy, and the health endpoint returns `live=true`. In a cluster without nodes, the Partner DaemonSet may show `0/0`; a successful Helm installation does not mean DataKit is running. Deploy an application workload, wait for Autopilot to provision nodes, then check the DataKit Pods and health endpoint.
 
 In the platform, filter by `cluster_name_k8s` and deployment time to check container metrics, Kubernetes objects, and logs from application Pods with collection enabled. Confirm data belongs to the target cluster and timestamps continue advancing. The DataWay URL must include a valid token; a hostname alone is insufficient to verify data delivery. Pod readiness only confirms that the workload is running.
+
+For Cloud API, also check node capacity and container ratios, enabled `gcp_*` log fields, and whether tail logs still run the annotation-selected Pipeline after Pod deletion. See [container collection](../integrations/container.md#gke-autopilot-cloud-api) for delay, duplication, and configuration-cache limits.
 
 Partner V2 disables `exec`, `attach`, and `port-forward`. Use Pod status, Events, `kubectl logs`, and the Service proxy for diagnosis. Remove tokens and complete DataWay URLs before sharing logs.
 

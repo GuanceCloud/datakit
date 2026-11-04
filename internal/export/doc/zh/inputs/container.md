@@ -88,11 +88,57 @@ monitor:
 
 ### GKE Autopilot Cloud API 模式 {#gke-autopilot-cloud-api}
 
-???+ note "版本要求"
+DataKit 2.3.0 及以上版本支持通过 Cloud Monitoring 采集容器指标、对象，通过 Cloud Logging 采集 Pod stdout/stderr。使用 Deployment 部署，配置 Workload Identity 和 API 权限，步骤见 [GKE Autopilot 部署](../datakit/gcp-gke-autopilot.md#cloud-api)。Google API 数据存在延迟，此模式不读取容器内文件日志。
 
-    Cloud API 采集容器指标、对象和日志的功能需要 DataKit 2.3.0 及以上版本。
+本节的节点容量占比、可选日志元数据和 Pod 日志配置缓存从 DataKit 2.18.0 开始提供。
 
-Cloud API 模式使用 `datakit-gke-autopilot` Chart 以 Deployment 方式采集，安装步骤见 [Cloud API 部署](../datakit/gcp-gke-autopilot.md#cloud-api)。与节点级 Partner 模式的能力比较和部署选择，见 [GCP GKE Autopilot 部署](../datakit/gcp-gke-autopilot.md)。
+容器容量取对应 Node 的 `status.capacity`，Kubernetes ServiceAccount 需要 `get nodes` 权限：
+
+| 字段 | 口径 |
+| --- | --- |
+| `cpu_numbers` | 节点逻辑 CPU 数 |
+| `cpu_usage_base100` | 容器 CPU 占节点比例；400m / 8 核 = 5% |
+| `mem_capacity` | 节点内存容量，单位 bytes |
+| `mem_used_percent` | 容器内存占节点比例；1 GiB / 32 GiB = 3.125% |
+
+这里使用节点总容量，不使用 Allocatable、request 或 limit。内存用量沿用 Google `non-evictable`，与 Partner 模式的 working set 不保证等价。容量或用量缺失时省略相应字段及比例，真实零用量保留 0。来源仍为 `container_runtime=cloud_monitoring`。
+
+节点容量成功查询后缓存 5 分钟；查询失败缓存 30 秒，过期后重新查询。
+
+#### 日志采集注意事项 {#gcp-log-polling}
+
+采集失败会自动重试，异常超大日志会报错并影响该轮采集，需要检查源日志。Google API 延迟和配额可能影响日志到达时间。
+
+重启或重试可能产生重复日志。去重状态保存在 `gcp_cloud_logging_state_file`，保留该文件可减少重启后的重复，但不能保证完全消除重复。`gcp_cloud_logging_lookback` 控制启动补采范围，`gcp_cloud_logging_overlap` 控制迟到日志的补采范围，默认均为 2 分钟；超出范围的日志可能漏采。
+
+#### Pod 日志配置 {#gcp-log-pod-config-cache}
+
+支持 Pod 通用 `datakit/logs` 和容器专属 `datakit/<container-name>.logs` Annotation，后者优先。Cloud API 先应用 image/namespace 日志过滤，不使用容器 ENV 或 ClusterLoggingConfig。Pod 删除或 API 暂时失败后，未过期的已知 source、service、Pipeline、存储索引、标签及禁用配置继续用于尾部日志；成功查询发现 Annotation 删除后恢复默认配置。
+
+缓存仅在运行时临时保留已知配置，查询失败不会延长有效期。同名 Pod 重建前的日志不套用新配置。重启、缓存过期或配置不可用时回退默认路由，不能保证执行原 Annotation 的 Pipeline。
+
+#### 可选日志元数据 {#gcp-log-metadata}
+
+外层元数据默认不转发。在已有 `[[inputs.container]]` 中开启，并按需选择 labels 和 HTTP 成员：
+
+```toml
+  gcp_cloud_logging_metadata_enabled = true
+  gcp_cloud_logging_label_keys = ["app", "team"]
+  gcp_cloud_logging_http_fields = ["requestMethod", "requestUrl", "status", "latency"]
+```
+
+| Google 属性 | DataKit 字段 | 类型 |
+| --- | --- | --- |
+| `trace` / `spanId` | `gcp_trace` / `gcp_span_id` | string，保留原值 |
+| `traceSampled` | `gcp_trace_sampled` | bool，保留显式 false |
+| 顶层 `labels` 白名单项 | `gcp_log_labels` | JSON string |
+| `httpRequest` 白名单成员 | `gcp_http_request` | JSON string |
+
+两个白名单精确匹配、区分大小写，默认空列表不转发。HTTP 成员见 [Google HttpRequest](https://cloud.google.com/logging/docs/reference/v2/rest/v2/LogEntry#HttpRequest){:target="_blank"}。这些字段可交给 Pipeline 处理，不会自动创建 Span 或关联 Trace。
+
+默认单项 4 KiB、每条日志新增元数据共 16 KiB，可用 `gcp_cloud_logging_metadata_max_item_bytes` 和 `gcp_cloud_logging_metadata_max_total_bytes` 调整。类型错误、超限或同名冲突时省略对应项，保留正文，在 `gcp_metadata_omitted` 中记录原因，不包含原始值。
+
+以上选项均支持对应的 `ENV_INPUT_CONTAINER_` 加大写配置名环境变量；列表使用 JSON 数组，例如 `ENV_INPUT_CONTAINER_GCP_CLOUD_LOGGING_HTTP_FIELDS='["requestUrl","status"]'`。仅放行确实需要的成员，尤其注意 URL 查询参数中可能含有敏感信息。
 
 ### Docker 和 Containerd sock 文件配置 {#sock-config}
 

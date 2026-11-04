@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -25,9 +26,15 @@ var l = logger.DefaultSLogger("server")
 
 type ServerOptions struct {
 	HTTPPort                 string // HTTPPort is the port of HTTP server
+	HTTPListen               string // Optional full listen address; defaults to all interfaces on HTTPPort.
 	PromListen               string // Prometheus metric export URL
 	ConsoleWebURL            string // ConsoleWebURL is the URL of console web page
 	ConsoleAPIURL            string // ConsoleAPIURL is the URL of console API
+	LoginURL                 string // Optional browser-reachable login destination, independent of internal Console API routing.
+	DocURL                   string // Optional documentation root for private deployments.
+	OpenAPIURL               string // Deprecated: rejected to avoid silently using the former Guance API Key scheme.
+	OpenAPIToken             string // Deployment-owned OpenAPI administrator credential.
+	DatakitAIXBaseURL        string
 	StaticBaseURL            string
 	ConsoleAPIProxy          string
 	UploadHostStatus         bool
@@ -67,6 +74,12 @@ var (
 
 func Start(opt *ServerOptions) error {
 	l = logger.SLogger("server")
+	if opt != nil && opt.OpenAPIURL != "" {
+		return fmt.Errorf("DCA_OPENAPI_URL authentication was replaced; configure DCA_OPENAPI_TOKEN instead")
+	}
+	if err := validateBrowserURLs(opt); err != nil {
+		return err
+	}
 
 	closeCh := make(chan struct{})
 	defer close(closeCh)
@@ -86,6 +99,10 @@ func Start(opt *ServerOptions) error {
 
 		if opt.StaticBaseURL != "" {
 			staticBaseURL = strings.TrimRight(opt.StaticBaseURL, "/")
+		}
+
+		if opt.DatakitAIXBaseURL != "" {
+			datakitAIXBaseURL = strings.TrimRight(opt.DatakitAIXBaseURL, "/")
 		}
 
 		if opt.ConsoleAPIProxy != "" {
@@ -110,12 +127,41 @@ func Start(opt *ServerOptions) error {
 
 	router := gin.Default()
 
-	if err := setupRouter(router); err != nil {
+	if err := setupRouter(router, opt); err != nil {
 		return fmt.Errorf("failed to setup HTTP server: %w", err)
 	}
 
 	if err := datakitDB.Init(); err != nil {
 		return fmt.Errorf("failed to init DB: %w", err)
+	}
+	persistentTasks := dbPath != DefaultDBPath && !strings.HasPrefix(dbPath, "file:")
+	if opt != nil && opt.OpenAPIToken != "" && !persistentTasks {
+		return fmt.Errorf("OpenAPI tasks require DCA_DB_PATH to name a persistent database file")
+	}
+	if persistentTasks {
+		if err := os.Chmod(dbPath, 0o600); err != nil {
+			return fmt.Errorf("protect OpenAPI task database: %w", err)
+		}
+		api := &openAPI{db: datakitDB, execute: Manager.Execute}
+		if opt != nil && opt.OpenAPIToken != "" {
+			var err error
+			api, err = newOpenAPI(datakitDB, opt.OpenAPIToken)
+			if err != nil {
+				return err
+			}
+			api.setup(router)
+		}
+		if err := api.init(); err != nil {
+			return fmt.Errorf("init OpenAPI tasks: %w", err)
+		}
+		api.setupBrowser(router)
+		taskCtx, stopTasks := context.WithCancel(context.Background())
+		defer stopTasks()
+		g.Go(func(context.Context) error { api.run(taskCtx); return nil })
+	} else {
+		router.Any("/api/bulk-config/*path", auth, func(c *gin.Context) {
+			openAPIReply(c, 503, nil, "tasks.not_configured", "batch configuration requires a persistent DCA_DB_PATH")
+		})
 	}
 
 	g.Go(func(ctx context.Context) error {
@@ -136,8 +182,18 @@ func Start(opt *ServerOptions) error {
 		Manager.Start()
 		return nil
 	})
-	l.Infof("start HTTP server on port %s", dcaHTTPPort)
+	inventoryCtx, stopInventory := context.WithCancel(context.Background())
+	defer stopInventory()
+	inventory := newCollectorInventoryRefresher(datakitDB, &Manager)
+	g.Go(func(context.Context) error {
+		inventory.run(inventoryCtx)
+		return nil
+	})
 	addr := fmt.Sprintf(":%s", dcaHTTPPort)
+	if opt != nil && opt.HTTPListen != "" {
+		addr = opt.HTTPListen
+	}
+	l.Infof("start HTTP server on %s", addr)
 
 	if opt.UploadHostStatus {
 		interval := opt.UploadHostStatusInterval

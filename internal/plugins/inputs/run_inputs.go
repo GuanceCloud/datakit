@@ -17,6 +17,7 @@ func RunInputs(iptInfos map[string][]*InputInfo) error {
 	defer mtx.RUnlock()
 	usagetrace.ClearInputNames()
 	var utOpts []usagetrace.UsageTraceOption
+	replaceInputInstanceMetrics(iptInfos)
 
 	for name, arr := range iptInfos {
 		if len(arr) > 1 {
@@ -24,8 +25,6 @@ func RunInputs(iptInfos map[string][]*InputInfo) error {
 				arr = arr[:1]
 			}
 		}
-
-		inputInstanceVec.WithLabelValues(name).Set(float64(len(arr)))
 
 		// For each input, only add once
 		utOpts = append(utOpts, usagetrace.WithInputNames(name))
@@ -38,4 +37,19 @@ func RunInputs(iptInfos map[string][]*InputInfo) error {
 	// Notify datakit usage all the started inputs.
 	usagetrace.UpdateTraceOptions(utOpts...)
 	return nil
+}
+
+// Replace the inventory as one snapshot, including an empty snapshot on reload.
+// Keep metric publication separate from collector and usage-trace lifecycles.
+func replaceInputInstanceMetrics(iptInfos map[string][]*InputInfo) {
+	inputInstanceVec.Reset()
+	for name, arr := range iptInfos {
+		count := len(arr)
+		if count > 1 {
+			if _, ok := arr[0].Input.(Singleton); ok {
+				count = 1
+			}
+		}
+		inputInstanceVec.WithLabelValues(name).Set(float64(count))
+	}
 }

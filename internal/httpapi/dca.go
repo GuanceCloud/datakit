@@ -129,6 +129,7 @@ func createDCARouter(router *gin.Engine, hs *httpServerConf) {
 	dcaRouter.POST("/saveConfig", dcaSaveConfig)
 	dcaRouter.DELETE("/config", dcaDeleteConfig)
 	dcaRouter.GET("/config", dcaGetConfig)
+	dcaRouter.POST("/collector-config", dcaCollectorConfig)
 }
 
 func createGetDCAInfoHandler(hs *httpServerConf) gin.HandlerFunc {
@@ -299,6 +300,7 @@ func getDatakitStats() (*DCAstats, error) {
 			DatakitStats:               stats,
 			ConfigInfo:                 inputs.GetConfigInfo(),
 			SNMPProfileReloadSupported: true,
+			SNMPProfileBatchSupported:  true,
 		}, nil
 	}
 }
@@ -479,6 +481,7 @@ type DCAstats struct {
 	*DatakitStats
 	ConfigInfo                 inputs.ConfigInfoItem `json:"config_info"`
 	SNMPProfileReloadSupported bool                  `json:"snmp_profile_reload_supported"`
+	SNMPProfileBatchSupported  bool                  `json:"snmp_profile_batch_supported"`
 }
 
 func getContext(c *gin.Context) dcaContext {

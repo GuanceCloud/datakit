@@ -33,6 +33,11 @@ func (ipt *Input) GetENVDoc() []*inputs.ENVInfo {
 		{FieldName: "GCPCloudLoggingLookback", Type: doc.TimeDuration, Default: "2m", Desc: "Initial Cloud Logging lookback window", DescZh: "Cloud Logging 首次采集的回看时间窗口"},
 		{FieldName: "GCPCloudLoggingOverlap", Type: doc.TimeDuration, Default: "2m", Desc: "Cloud Logging overlap window used to tolerate delayed entries", DescZh: "Cloud Logging 用于容忍延迟日志的重叠窗口"},
 		{FieldName: "GCPCloudLoggingStateFile", Type: doc.String, Desc: "File used to persist the Cloud Logging watermark and deduplication state", DescZh: "持久化 Cloud Logging 水位和去重状态的文件"},
+		{FieldName: "GCPCloudLoggingMetadataEnabled", Type: doc.Boolean, Default: "false", Desc: "Retain optional Cloud Logging metadata as fields", DescZh: "将可选 Cloud Logging 元数据保留为字段"},
+		{FieldName: "GCPCloudLoggingLabelKeys", Type: doc.JSON, Default: "[]", Example: "`'[\"app\"]'`", Desc: "Exact allowlist of top-level entry label keys; empty forwards none", DescZh: "顶层 entry label key 精确白名单；空列表不转发"},
+		{FieldName: "GCPCloudLoggingHTTPFields", Type: doc.JSON, Default: "[]", Example: "`'[\"requestUrl\",\"status\"]'`", Desc: "Exact allowlist of HTTP request members; empty forwards none", DescZh: "HTTP request 成员精确白名单；空列表不转发"},
+		{FieldName: "GCPCloudLoggingMetadataMaxItemBytes", Type: doc.Int, Default: "4096", Desc: "Maximum encoded metadata item bytes, capped at 65536", DescZh: "单项元数据编码字节上限，最大 65536"},
+		{FieldName: "GCPCloudLoggingMetadataMaxTotalBytes", Type: doc.Int, Default: "16384", Desc: "Maximum total metadata JSON bytes including omission markers, range 2048–262144", DescZh: "元数据 JSON 总字节上限（包含省略标记），范围 2048–262144"},
 
 		{FieldName: "EnableContainerMetric", Type: doc.Boolean, Default: "true", Desc: "Start container index collection", DescZh: "开启容器指标采集"},
 		{FieldName: "EnableK8sMetric", ENVName: "ENABLE_K8S_METRIC", Type: doc.Boolean, Default: "true", Desc: "Start k8s index collection", DescZh: "开启 k8s 指标采集"},
@@ -169,6 +174,7 @@ func (ipt *Input) ReadEnv(envs map[string]string) {
 	if str, ok := envs["ENV_INPUT_CONTAINER_GCP_CLOUD_LOGGING_STATE_FILE"]; ok {
 		ipt.GCPCloudLoggingStateFile = str
 	}
+	ipt.readCloudLogMetadataEnv(envs)
 
 	///
 	/// container and k8s
@@ -357,4 +363,41 @@ func (ipt *Input) ReadEnv(envs map[string]string) {
 	if str, ok := envs["ENV_INPUT_CONTAINER_LOGGING_EXTRA_SOURCE_MAP"]; ok {
 		ipt.LoggingExtraSourceMap = config.ParseGlobalTags(str)
 	}
+}
+
+func (ipt *Input) readCloudLogMetadataEnv(envs map[string]string) {
+	const prefix = "ENV_INPUT_CONTAINER_GCP_CLOUD_LOGGING_"
+	if str, ok := envs[prefix+"METADATA_ENABLED"]; ok {
+		if value, err := strconv.ParseBool(str); err == nil {
+			ipt.GCPCloudLoggingMetadataEnabled = value
+		} else {
+			l.Warn("invalid Cloud Logging metadata switch, ignore")
+		}
+	}
+	for key, target := range map[string]*[]string{
+		"LABEL_KEYS":  &ipt.GCPCloudLoggingLabelKeys,
+		"HTTP_FIELDS": &ipt.GCPCloudLoggingHTTPFields,
+	} {
+		if str, ok := envs[prefix+key]; ok {
+			var value []string
+			if err := json.Unmarshal([]byte(str), &value); err == nil {
+				*target = value
+			} else {
+				l.Warnf("invalid Cloud Logging %s list, ignore", key)
+			}
+		}
+	}
+	for key, target := range map[string]*int{
+		"METADATA_MAX_ITEM_BYTES":  &ipt.GCPCloudLoggingMetadataMaxItemBytes,
+		"METADATA_MAX_TOTAL_BYTES": &ipt.GCPCloudLoggingMetadataMaxTotalBytes,
+	} {
+		if str, ok := envs[prefix+key]; ok {
+			if value, err := strconv.Atoi(str); err == nil {
+				*target = value
+			} else {
+				l.Warnf("invalid Cloud Logging %s limit, ignore", key)
+			}
+		}
+	}
+	ipt.normalizeCloudLogMetadataLimits()
 }

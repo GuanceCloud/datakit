@@ -1,5 +1,8 @@
 export {};
 
+// RTK Query imports this ESM-only schema utility; these endpoints use no schemas.
+jest.mock('@standard-schema/utils', () => ({ SchemaError: class extends Error {} }));
+
 const mockBuilder = {
   query: jest.fn((config) => config),
 };
@@ -151,4 +154,47 @@ describe('datakitApi url builder', () => {
       method: 'POST',
     });
   });
+  it('scopes AIX requests and lets the upgrader resolve the target version', () => {
+    require('./datakitApi');
+    const endpoints = mockInjectEndpoints.mock.calls[0][0].endpoints({ query: (config) => config });
+    expect(endpoints.getDatakitList.query({ agentType: 'datakitaix' }).url).toMatch(/^\/api\/datakitaix\//);
+    expect(endpoints.getSearchValue.query({ agentType: 'datakitaix', workspaceUUID: 'ws-1' }).url).toMatch(/^\/api\/datakitaix\//);
+    expect(endpoints.operateDatakit.query({ ids: 'aix-1', type: 'reload', agentType: 'datakitaix' }).url).toMatch(/^\/api\/datakitaix\//);
+    expect(endpoints.upgradeDatakit.query({ id: 'aix', os: 'aix' }).url).toBe('/api/datakitaix/upgrade?datakit_id=aix');
+    expect(endpoints.upgradeDatakit.query({ id: 'aix', os: 'aix', targetVersion: '1.2.0' }).url).toBe('/api/datakitaix/upgrade?datakit_id=aix');
+    expect(endpoints.getHostFacets.query({ field: 'os', agentType: 'datakitaix' }).url).toMatch(/^\/api\/datakitaix\/facets/);
+    expect(endpoints.getDatakitListByID.query({ conn_ids: 'stable', agentType: 'datakitaix' }).url).toBe('/api/datakitaix/listByID?conn_ids=stable');
+    expect(endpoints.getDatakitAIXVersion.query().url).toBe('/api/lastDatakitAIXVersion');
+  });
+
+  it.each(['getDatakitList', 'getSearchValue', 'getDatakitListByID', 'getHostFacets'])('%s keeps pending queries separate by workspace and agent type', async (endpoint) => {
+    require('./datakitApi');
+    const definitions = mockInjectEndpoints.mock.calls[0][0].endpoints({ query: (config) => config });
+    const { configureStore } = require('@reduxjs/toolkit');
+    const { createApi } = require('@reduxjs/toolkit/query');
+    const pending: Array<(value: any) => void> = [];
+    const baseQuery = jest.fn(() => new Promise(resolve => pending.push(resolve)));
+    const api = createApi({
+      reducerPath: 'reviewApi',
+      baseQuery,
+      endpoints: builder => ({ scoped: builder.query(definitions[endpoint]) }),
+    });
+    const store = configureStore({ reducer: { [api.reducerPath]: api.reducer }, middleware: getDefault => getDefault().concat(api.middleware) });
+    const request = (workspace, agentType) => store.dispatch(api.endpoints.scoped.initiate({ ids: '1', workspaceUUID: workspace, agentType }));
+    const first = request('ws-1', 'datakitaix');
+    first.unsubscribe();
+    const second = request('ws-2', 'datakitaix');
+    const native = request('ws-2', 'datakit');
+    try {
+      expect(baseQuery).toHaveBeenCalledTimes(3);
+      pending.forEach((finish, index) => finish({ data: { scope: index } }));
+      expect(await second.unwrap()).toEqual({ scope: 1 });
+      expect(await native.unwrap()).toEqual({ scope: 2 });
+    } finally {
+      second.unsubscribe();
+      native.unsubscribe();
+      store.dispatch(api.util.resetApiState());
+    }
+  });
+
 });

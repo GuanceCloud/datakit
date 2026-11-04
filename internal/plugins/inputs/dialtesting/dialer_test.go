@@ -1195,6 +1195,41 @@ func TestDialerRunTaskConcurrency(t *testing.T) {
 	})
 }
 
+func TestDialerStoppedTaskDoesNotStart(t *testing.T) {
+	for _, limit := range []int{0, 1} {
+		for _, stopInput := range []bool{false, true} {
+			t.Run(fmt.Sprintf("limit=%d/stopInput=%t", limit, stopInput), func(t *testing.T) {
+				ipt := defaultInput()
+				ipt.Browser.MaxConcurrency = limit
+				ipt.setupBrowserConcurrency()
+				started, skipped := 0, 0
+				d := &dialer{
+					task: &runTaskStub{class: dt.ClassHeadless, runFn: func() error {
+						started++
+						return nil
+					}},
+					ipt:    ipt,
+					done:   ipt.semStop.Wait(),
+					stopCh: make(chan interface{}),
+				}
+				if stopInput {
+					ipt.semStop.Close()
+				} else {
+					close(d.stopCh)
+				}
+				for range 32 {
+					if errors.Is(d.runTask(), errTaskRunSkipped) {
+						skipped++
+					}
+				}
+				assert.Zero(t, started)
+				assert.Equal(t, 32, skipped)
+				assert.Empty(t, ipt.browserConcurrency)
+			})
+		}
+	}
+}
+
 func TestNewDialer(t *testing.T) {
 	newTask := func(t *testing.T, class string) dt.ITask {
 		t.Helper()

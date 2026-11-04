@@ -55,9 +55,9 @@ monitor   :
 
     浏览器拨测从 DataKit [:octicons-tag-24: Version-2.1.0](../datakit/changelog-2026.md#cl-2.1.0) 开始支持。
 
-    浏览器拨测任务（`BROWSER`）在 Linux 拨测节点上默认执行；如需关闭，可设置 `[inputs.dialtesting.browser].enabled = false`。执行浏览器任务时，DataKit 需能访问 Lightpanda；如需控制资源峰值，可设置 `[inputs.dialtesting.browser].max_concurrency` 限制并发数。
+    浏览器拨测任务（`BROWSER`）在 Linux 拨测节点上默认执行，默认引擎为 Lightpanda；如需关闭，可设置 `[inputs.dialtesting.browser].enabled = false`。执行浏览器任务时，DataKit 需能访问所选浏览器；如需控制资源峰值，可设置 `[inputs.dialtesting.browser].max_concurrency` 限制并发数。
 
-    Kubernetes 中推荐使用内置 Lightpanda 的 `datakit:<version>` 镜像。
+    `datakit:<version>` 镜像同时内置 Lightpanda 和官方 Chrome Headless Shell，默认使用 Lightpanda。只有显式设置 `[inputs.dialtesting.browser].engine = "chrome"` 才会切换引擎。正式版和测试版均使用普通 DK 镜像 tag，示例见[浏览器拨测部署](dialtesting_browser.md#kubernetes)。
 
     更多部署、任务配置和排查说明，请参考[浏览器拨测](dialtesting_browser.md)。
 <!-- markdownlint-enable MD046 -->
@@ -81,7 +81,7 @@ monitor   :
 
 如果拨测节点需要执行浏览器拨测任务，请确保该节点所在环境满足以下条件：
 
-- Lightpanda 可被 DataKit 进程访问。
+- 所选浏览器可被 DataKit 进程访问，默认使用 Lightpanda；Chrome 选项使用官方 Chrome Headless Shell。
 - 节点可以访问被测站点，以及任务 `post_url` 对应的 Dataway，用于上报拨测结果。
 
 ```mermaid

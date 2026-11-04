@@ -422,3 +422,8 @@ kprobes
 netlink
 netns
 veth
+ALSA
+seccomp
+QUIC
+NTLM
+NETPATH

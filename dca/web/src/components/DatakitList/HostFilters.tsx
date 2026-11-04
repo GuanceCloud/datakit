@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Button, Checkbox, Collapse, Empty, Input, Modal, Popover, Spin, Tag, Tooltip } from 'antd'
 import { FilterOutlined, PlusOutlined, PushpinFilled, PushpinOutlined, SearchOutlined, SettingOutlined } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
-import { useLazyGetHostFacetsQuery } from 'src/store/datakitApi'
+import { AgentType, useLazyGetHostFacetsQuery } from 'src/store/datakitApi'
 import { IDatakit } from 'src/store/type'
 import './HostExplorer.scss'
 
@@ -14,19 +14,22 @@ export const parseHost = (host: IDatakit): IDatakit => {
   catch { return { ...host, global_host_tags: {} } }
 }
 
-export function FacetValues({ field, search, conditions, relation = 'and', onChange, revision = 0, workspaceUUID }: {
-  field: string, search: string, conditions: HostCondition[], relation?: string, revision?: number, workspaceUUID?: string, onChange: (field: string, values: string[]) => void
+export function FacetValues({ field, search, conditions, relation = 'and', onChange, revision = 0, workspaceUUID, agentType = "datakit" }: {
+  field: string, search: string, conditions: HostCondition[], relation?: string, revision?: number, workspaceUUID?: string, agentType?: AgentType, onChange: (field: string, values: string[]) => void
 }) {
   const { t } = useTranslation()
   const [query, setQuery] = useState('')
   const [options, setOptions] = useState<{value: string, count: number}[]>([])
   const [more, setMore] = useState(false)
   const [error, setError] = useState(false)
+  const [inventoryUnknown, setInventoryUnknown] = useState(0)
+  const retryTimer = useRef<ReturnType<typeof setTimeout>>()
+  const retries = useRef(0)
   const [loading, setLoading] = useState(true)
   const [request, { isFetching }] = useLazyGetHostFacetsQuery()
   const pending = useRef<ReturnType<typeof request>>()
   const generation = useRef(0)
-  const scope = JSON.stringify([workspaceUUID, field, search, query])
+  const scope = JSON.stringify([agentType, workspaceUUID, field, search, query])
   const previousScope = useRef(scope)
   const selected = conditions.find(item => item.field === field && item.operator === 'in')?.value || []
   // The backend excludes this field when computing its candidate values too.
@@ -37,15 +40,17 @@ export function FacetValues({ field, search, conditions, relation = 'and', onCha
     try {
       const items: {value: string, count: number}[] = []
       let hasMore = false
+      let inventoryUnknownValue = 0
       // Refresh every loaded page so selecting a value does not collapse a long list.
       do {
-        const result = request({ field, search, filter, q: query, offset: offset + items.length, workspaceUUID })
+        const result = request({ field, search, filter, q: query, offset: offset + items.length, workspaceUUID, ...(agentType === "datakitaix" ? { agentType } : {}) })
         pending.current = result
         const response = await result.unwrap()
         if (generation.current !== currentGeneration) return
         if (!response.success) { setError(true); return }
         items.push(...response.content.items)
         hasMore = response.content.hasMore
+        inventoryUnknownValue = response.content.inventory_unknown_count || 0
         if (!response.content.items.length) break
       } while (!offset && hasMore && items.length < targetCount)
       setError(false)
@@ -56,6 +61,10 @@ export function FacetValues({ field, search, conditions, relation = 'and', onCha
         return [...retained, ...items.filter(item => !known.has(item.value))]
       })
       setMore(hasMore)
+      const unknown = field === 'collectors' ? inventoryUnknownValue : 0
+      setInventoryUnknown(unknown)
+      clearTimeout(retryTimer.current)
+      if (unknown > 0 && retries.current++ < 10) retryTimer.current = setTimeout(() => load(0, currentGeneration, items.length), 3000)
     } catch { if (generation.current === currentGeneration) setError(true) }
     finally { if (generation.current === currentGeneration) setLoading(false) }
   }
@@ -67,11 +76,11 @@ export function FacetValues({ field, search, conditions, relation = 'and', onCha
       previousScope.current = scope
       setOptions([]); setMore(false)
     }
-    setLoading(true); setError(false)
+    setLoading(true); setError(false); retries.current = 0; clearTimeout(retryTimer.current)
     const timer = setTimeout(() => load(0, current, targetCount), 250)
-    return () => { clearTimeout(timer); invalidate(); pending.current?.abort() }
+    return () => { clearTimeout(timer); clearTimeout(retryTimer.current); invalidate(); pending.current?.abort() }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [field, search, filter, query, revision, workspaceUUID])
+  }, [field, search, filter, query, revision, workspaceUUID, agentType])
   return <div className="facet-values">
     <Input size="small" allowClear prefix={<SearchOutlined />} aria-label={t('host_explorer.search_values')} placeholder={t('host_explorer.search_values')} value={query} onChange={e => setQuery(e.target.value)} />
     <div className="facet-options">
@@ -82,18 +91,20 @@ export function FacetValues({ field, search, conditions, relation = 'and', onCha
       </div>)}
       {loading && <div className="facet-loading"><Spin size="small" /></div>}
       {error && <Button type="link" size="small" onClick={() => load(0)}>{t('host_explorer.retry_values')}</Button>}
-      {!loading && !error && options.length === 0 && <div className="facet-empty host-muted">{t('no_data')}</div>}
+      {!loading && !error && !inventoryUnknown && options.length === 0 && <div className="facet-empty host-muted">{t('no_data')}</div>}
+      {inventoryUnknown > 0 && <div className="host-muted" role="status">{t('host_explorer.inventory_pending', { count: inventoryUnknown })}<Button type="link" size="small" onClick={() => { retries.current = 0; load(0) }}>{t('refresh')}</Button></div>}
       {more && <Button type="link" size="small" disabled={loading} loading={isFetching} onClick={() => load(options.length)}>{t('host_explorer.load_more')}</Button>}
     </div>
   </div>
 }
 
-const defaults = ['collectors', 'status', 'version', 'tag:env', 'tag:project', 'tag:region', 'tag:team']
+const defaultFields = ['collectors', 'status', 'version', 'tag:env', 'tag:project', 'tag:region', 'tag:team']
 
-export function HostFilters({ search, conditions, relation = 'and', onChange, storageKey, revision = 0, workspaceUUID }: {
-  search: string, conditions: HostCondition[], relation?: string, onChange: (field: string, values: string[]) => void, storageKey: string, revision?: number, workspaceUUID?: string
+export function HostFilters({ search, conditions, relation = 'and', onChange, storageKey, revision = 0, workspaceUUID, agentType = "datakit" }: {
+  search: string, conditions: HostCondition[], relation?: string, onChange: (field: string, values: string[]) => void, storageKey: string, revision?: number, workspaceUUID?: string, agentType?: AgentType
 }) {
   const { t } = useTranslation()
+  const defaults = agentType === 'datakitaix' ? defaultFields.filter(field => field !== 'collectors') : defaultFields
   const [keyword, setKeyword] = useState('')
   const [manage, setManage] = useState(false)
   const [pinned, setPinned] = useState<string[]>(defaults)
@@ -106,6 +117,8 @@ export function HostFilters({ search, conditions, relation = 'and', onChange, st
   useEffect(() => {
     try { const saved = JSON.parse(localStorage.getItem(storageKey) || 'null'); setPinned(Array.isArray(saved) && saved.every(v => typeof v === 'string') ? saved : defaults) }
     catch { setPinned(defaults) }
+    // The parent remounts the filters when the agent type changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storageKey])
   useEffect(() => {
     const invalidate = () => { requestGeneration.current++ }
@@ -113,27 +126,27 @@ export function HostFilters({ search, conditions, relation = 'and', onChange, st
     let pending: ReturnType<typeof request> | undefined
     setFields([]); setMore(false)
     const timer = setTimeout(() => {
-      pending = request({ q: keyword, workspaceUUID })
+      pending = request({ q: keyword, workspaceUUID, ...(agentType === "datakitaix" ? { agentType } : {}) })
       pending.unwrap().then(response => {
         if (generation !== requestGeneration.current) return
-        if (response.success) { setFields(response.content.items.map(item => item.value)); setMore(response.content.hasMore); setError(false) }
+        if (response.success) { setFields(response.content.items.map(item => item.value).filter(field => agentType !== 'datakitaix' || field !== 'collectors')); setMore(response.content.hasMore); setError(false) }
         else setError(true)
       }).catch(() => { if (generation === requestGeneration.current) setError(true) })
     }, 250)
     return () => { clearTimeout(timer); invalidate(); pending?.abort() }
-  }, [keyword, request, storageKey, revision, workspaceUUID])
+  }, [keyword, request, storageKey, revision, workspaceUUID, agentType])
   const loadMore = async () => {
     const generation = requestGeneration.current
     try {
-      const response = await request({ q: keyword, offset: fields.length, workspaceUUID }).unwrap()
+      const response = await request({ q: keyword, offset: fields.length, workspaceUUID, ...(agentType === "datakitaix" ? { agentType } : {}) }).unwrap()
       if (generation !== requestGeneration.current) return
       if (!response.success) { setError(true); return }
-      setFields(prev => Array.from(new Set([...prev, ...response.content.items.map(item => item.value)])))
+      setFields(prev => Array.from(new Set([...prev, ...response.content.items.map(item => item.value).filter(field => agentType !== 'datakitaix' || field !== 'collectors')])))
       setMore(response.content.hasMore)
     } catch { setError(true) }
   }
   const matchesField = (field: string) => [field, fieldLabel(field, t)].some(value => value.toLowerCase().includes(keyword.toLowerCase()))
-  const matchingBuiltins = ['collectors', 'status', 'version', 'os', 'host_name', 'run_in_container'].filter(matchesField)
+  const matchingBuiltins = ['collectors', 'status', 'version', 'os', 'host_name', 'run_in_container'].filter(field => agentType !== 'datakitaix' || field !== 'collectors').filter(matchesField)
   const matchingDefaults = defaults.filter(matchesField)
   const visibleFields = keyword ? Array.from(new Set([...matchingBuiltins, ...matchingDefaults, ...pinned.filter(matchesField), ...fields])) : Array.from(new Set([...pinned, ...conditions.map(item => item.field)]))
   return <aside className="host-facets" aria-label={t('host_explorer.quick_filters')}>
@@ -142,7 +155,7 @@ export function HostFilters({ search, conditions, relation = 'and', onChange, st
     <Collapse ghost items={visibleFields.map(field => ({
       key: field, label: <span title={field}>{fieldLabel(field, t)}</span>,
       extra: conditions.some(item => item.field === field) ? <FilterOutlined /> : undefined,
-      children: <FacetValues workspaceUUID={workspaceUUID} revision={revision} field={field} search={search} conditions={conditions} relation={relation} onChange={onChange} />
+      children: <FacetValues agentType={agentType} workspaceUUID={workspaceUUID} revision={revision} field={field} search={search} conditions={conditions} relation={relation} onChange={onChange} />
     }))} />
     {keyword && more && <Button type="link" onClick={loadMore} loading={isFetching}>{t('host_explorer.load_more')}</Button>}
     {error && <div role="alert">{t('host_explorer.retry_values')}</div>}

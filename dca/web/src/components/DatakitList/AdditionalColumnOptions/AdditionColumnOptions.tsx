@@ -4,11 +4,13 @@ import { useTranslation } from "react-i18next";
 import { useEffect } from "react";
 
 interface AdditionColumnOptionsProps {
+  storageKey?: string;
+  excludedColumns?: string[];
   onValueChange: (columnInfo: Record<string, boolean>) => void;
 }
 export const AdditionColumnOptions = (props: AdditionColumnOptionsProps) => {
-  const { onValueChange } = props;
-  const { translatedColumns: columns, handleColumnToggle } = useAdditionalColumnOptions();
+  const { onValueChange, storageKey } = props;
+  const { translatedColumns: columns, handleColumnToggle } = useAdditionalColumnOptions(storageKey);
   const { t } = useTranslation();
   useEffect(() => {
     let columnInfo: Record<string, boolean> = {}
@@ -33,7 +35,7 @@ export const AdditionColumnOptions = (props: AdditionColumnOptionsProps) => {
 
         >
           <Space direction="vertical">
-            {columns && Object.keys(columns).map(key => (
+            {columns && Object.keys(columns).filter(key => !props.excludedColumns?.includes(key)).map(key => (
               <Form.Item key={key} label={t(columns[key].key)} style={{ marginBottom: 0 }}>
                 <Switch
                   checked={columns[key].isVisible}

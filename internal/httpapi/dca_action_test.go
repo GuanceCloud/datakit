@@ -31,15 +31,18 @@ func setupDCAActionTestDirs(t *testing.T) (string, string, string, *ws.DataKit) 
 	oldConfdDir := dk.ConfdDir
 	oldMainConfPath := dk.MainConfPath
 	oldPipelineDir := dk.PipelineDir
+	oldDataDir := dk.DataDir
 	t.Cleanup(func() {
 		dk.ConfdDir = oldConfdDir
 		dk.MainConfPath = oldMainConfPath
 		dk.PipelineDir = oldPipelineDir
+		dk.DataDir = oldDataDir
 	})
 
 	dk.ConfdDir = confdDir
 	dk.MainConfPath = filepath.Join(confdDir, dk.StrDefaultConfFile)
 	dk.PipelineDir = pipelineDir
+	dk.DataDir = dataDir
 
 	datakit := &ws.DataKit{
 		ConnID:        "test-conn-id",

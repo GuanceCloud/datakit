@@ -8,6 +8,7 @@
 
 - `input.go` 定义 `Input`、默认值、配置保护范围和采集器生命周期。
 - `impl.go` 选择普通 Docker/CRI、ECS Fargate、GCP Cloud API 及 Kubernetes 资源采集模式，并组装共享依赖。
+- `gcp_setup.go` 负责 Cloud API 客户端组装、配置发现和共用生命周期；`gcp_setup_test.go` 覆盖配置发现与启动重试，鉴权协议测试归属 `internal/cloudprovider/gcp/auth/`。
 - `container.go` 负责 runtime collector、指标/对象循环和日志发现调度；`container_gather.go` 构造容器指标与对象。
 - `pod_watcher.go` 提供本节点 Pod informer、事件队列和日志扫描信号；`pod_metadata.go` 隔离 informer/API 两种 Pod 元数据来源并记录 cache miss。
 - `container_log.go` 完成 runtime 容器扫描、Pod 元数据合并和有效日志配置选择；`log_config.go` 解析、补全和规范化配置。
@@ -21,6 +22,9 @@
 - 普通主机/节点模式连接 Docker 或 CRI runtime，采集容器指标、对象和日志；在 Kubernetes 内还启动本节点 Pod watcher、日志 CRD watcher，以及独立的 Kubernetes 资源 collector。
 - ECS Fargate 模式只采集 runtime 指标和对象，不启用本地文件日志 tailer。
 - GCP Cloud API 模式使用 Cloud Monitoring/Logging；collector 受选举控制，其 Pod 元数据可能走直接 API provider，不应套用普通节点模式“完全不 GET”的假设。
+- Cloud 容器指标和对象通过已有 Pod 元数据的 `spec.nodeName` 获取 Node Capacity，CPU/内存共用最多 4096 节点的 LRU 缓存：成功结果保留 5 分钟，失败 GET 保留 30 秒；过期后查询失败不能继续使用旧容量。节点请求服从 `datakit.Exit`，退出时取消正在进行的 GET，停止发起后续容量查询。Cloud runtime 显式标记 CPU/内存缺样本，公共 builder 不能将缺样本转成零用量或 0%；非 Cloud runtime 的零值兼容行为保持不变。来源继续使用 `container_runtime=cloud_monitoring`，不新增来源 tag。
+- Cloud API 自动发现 metadata 暂时失败时每 30 秒重试，服从退出取消。Cloud Monitoring/List、Pod/Node GET、构建批次和 Feed 共同使用当前任期上下文；Pod GET 最多 5 秒。普通 runtime 保持原接口与采集行为，Cloud runtime 通过可选 context 接口进入查询。鉴权刷新等待可取消，禁止向重定向目标发送 Bearer，不记录原始 API 错误正文。
+- Cloud Monitoring 查询明确限定 project/cluster/location；FULL 分页按完整 metric/resource identity 合并，只保留每条序列最新两个有效样本，网络不同 interface 等 metric label 不合并。单个响应上限 8 MiB，每类指标的保留序列上限 100000 条/约 32 MiB（计费值，不等于 RSS）；超限显式报错，部分指标失败需记录诊断，取消则不发布未完成快照。
 - 同一次 `newContainerCollectors` 创建的 runtime collectors 共享一个 `containerLogCoordinator`。每个 collector 注册独立的容量为 1 的扫描信号 channel，`requestLoggingScan` 广播且合并尚未消费的信号。
 - `containerTasks` 以 container ID 为 key；`taskMutex` 保护任务表，`containerLogTask.mu` 串行化单任务 reconciliation。不要在持有任务表锁时调用可能阻塞的 tailer 关闭逻辑。
 - 包内存在 informer、metrics 注册表、`existingRuntimes` 和 goroutine group 等进程级状态。测试若替换这些对象必须恢复，未经审查不得 `t.Parallel()`。
@@ -91,6 +95,12 @@ Docker 和 CRI 的 `ListContainers` 只返回 Running 容器。因此 0、1、3 
 显式 Env、Annotation 或匹配的 CRD 优先于默认日志过滤，并且整组覆盖低优先级来源，不做跨来源合并。需要同时采集 stdout 和容器内文件时，必须在同一个配置数组中声明。空字符串视为未配置。删除 Annotation 后通常会在下一次成功 reconciliation 回退到 CRD 或默认 stdout；若 fallback 又被过滤，当前存在下述旧 tailer 残留缺陷。
 
 GCP Cloud Logging 不遵循上述优先级：它先执行 image/namespace include/exclude，只读取 Pod 通用和容器专属 Annotation，不读取 `DATAKIT_LOGS_CONFIG` 或 CRD；容器专属 Annotation 覆盖 Pod 通用 Annotation，`cloudStdoutLogConfig` 只选取数组中第一个 stdout-compatible 配置。
+
+Cloud Logging 日志按固定窗口串行分页、逐条有界解码，各 source/Pipeline/storage index 分组共用 500 条或约 1 MiB 批次预算。单个输入 JSON 值上限 4 MiB、构造 Point 的计费上限 8 MiB；异常超限停止本轮并保留未完成进度。去重状态插入时执行 100000 条/约 16 MiB 限额，过期记录增量清理；状态文件流式读写且加载上限 128 MiB。每个 Feed 成功分组记录自己的去重键，完整窗口成功后才推进完成水位；首次请求先建立起始下界，避免第一次失败后窗口滑动。Feed 接收不等于后端确认。Pod 查询的本轮缓存限制 256 项/约 4 MiB；字节预算是计费值，不能直接当作 RSS 上限。采集上下文随退出或任期失效取消；WithQueueContext 仅取消等待入队，已交给 IO 的 Point 不得撤回或复用。保持重叠去重键和已有 JSON 状态格式兼容，容量淘汰可能带来重复，必须记录有界诊断。上述限制使用内部常量。
+
+Cloud Logging 另有仅运行时使用的已解析 Pod 配置 LRU 缓存，上限 4096 个 Pod/约 16 MiB，不持久化。每个集群 collector 独立持有，按 namespace/Pod 组织各 container 配置，只保留最新 UID/ResourceVersion；成功查询发现版本变化时整体失效，明确删除 Annotation 后恢复默认配置，disable/过滤结果也缓存。TTL 为 max(10 分钟, logging_search_interval + 2 × gcp_cloud_logging_overlap)，仅实际成功 GET 刷新，命中或失败不续期。查询失败只复用有效缓存；日志早于当前 Pod 创建时间、容器身份未知、缓存过期/淘汰或从未获取过时回退默认配置并限速诊断。API 单轮缓存与配置缓存分别计费，长轮次中已过期的成功 GET 结果必须重新查询。重启后不能恢复此前已删除 Pod 的配置。
+
+Cloud Logging 可选元数据默认关闭；开启后按精确白名单作为 field 保留，默认单项 4 KiB、总量 16 KiB（含 JSON 编码和省略标记）。异常或超限项不能影响正文和批次解码；显式 false、大整数和已有字段/tag 必须保留。Entry 的去重回退哈希不包含这些新增元数据。
 
 `newLogConfigs` 在正常路径上会把空 type 或 `stdout` 转为 runtime 类型和 runtime 日志路径，并补齐 source、容器/Pod/owner/global/label tags、多行选项及宿主机路径。多个配置解析为同一逻辑 path 时，后出现的配置获胜；修改该规则属于兼容性变更。
 

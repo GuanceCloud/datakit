@@ -173,16 +173,23 @@ type BrowserDialConfig struct {
 	Enabled        *bool  `toml:"enabled,omitempty"`
 	Engine         string `toml:"engine,omitempty"`
 	EnginePath     string `toml:"engine_path,omitempty"`
+	LoadImages     bool   `toml:"load_images,omitempty"`
+	LoadFonts      bool   `toml:"load_fonts,omitempty"`
+	AllowNoSandbox bool   `toml:"allow_no_sandbox"`
 	CACertFile     string `toml:"ca_cert_file,omitempty"`
 	CACertDir      string `toml:"ca_cert_dir,omitempty"`
 	ProxyURL       string `toml:"proxy_url,omitempty"`
-	MaxConcurrency int    `toml:"max_concurrency,omitempty"`
+	MaxConcurrency int    `toml:"max_concurrency"`
 }
 
 var browserDialtestingGOOS = runtime.GOOS
 
 const (
 	browserLightpandaOptionPath = "lightpanda_path"
+	browserChromeOptionPath     = "chrome_path"
+	browserLoadImagesOption     = "browser_load_images"
+	browserLoadFontsOption      = "browser_load_fonts"
+	browserAllowNoSandboxOption = "browser_allow_no_sandbox"
 	browserCACertFileOption     = "browser_ca_cert_file"
 	browserCACertDirOption      = "browser_ca_cert_dir"
 	browserProxyURLOption       = "browser_proxy_url"
@@ -456,12 +463,21 @@ const sample = `
     enabled = true
 
     # Browser engine used for browser dialtesting.
-    # Supported engine: lightpanda.
+    # Supported engines: lightpanda (default), chrome (official Chrome Headless Shell).
     engine = "lightpanda"
 
     # Optional browser engine executable path.
     # If empty, the embedded browser runner uses the engine-specific environment variable or PATH.
     engine_path = ""
+
+    # Chrome/Headless Shell only. Images and web fonts are not loaded by default.
+    # Set true when required by the page, screenshots, or performance measurements.
+    load_images = false
+    load_fonts = false
+
+    # Chrome only. Allow startup without its sandbox when needed.
+    # Set false to require the sandbox and a non-root browser user.
+    allow_no_sandbox = true
 
     # Optional CA certificate file or directory trusted by the browser engine.
     # Use PEM certificates for compatibility with Lightpanda.
@@ -475,7 +491,7 @@ const sample = `
     proxy_url = ""
 
     # Max browser dialtesting tasks running at the same time. 0 means no limit.
-    max_concurrency = 0
+    max_concurrency = 8
 
   # Custom tags.
   [inputs.dialtesting.tags]
@@ -494,6 +510,7 @@ func (*Input) Catalog() string {
 func (*Input) SampleMeasurement() []inputs.Measurement {
 	return []inputs.Measurement{
 		&httpMeasurement{},
+		&dnsMeasurement{},
 		&tcpMeasurement{},
 		&icmpMeasurement{},
 		&websocketMeasurement{},
@@ -826,7 +843,7 @@ func (ipt *Input) newTaskRun(t dt.ITask) (*dialer, error) {
 		g.Go(func(ctx context.Context) error {
 			protectedRun(dialer)
 			defer func() {
-				ipt.curTasks.Delete(id)
+				ipt.curTasks.CompareAndDelete(id, dialer)
 			}()
 			l.Infof("input %s exited", logID)
 			return nil
@@ -1064,12 +1081,29 @@ func (ipt *Input) browserEnabled() bool {
 	return browserDialtestingGOOS == datakit.OSLinux || ipt.isDebugMode
 }
 
+const defaultBrowserMaxConcurrency = 8
+
+func defaultBrowserDialConfig() *BrowserDialConfig {
+	return &BrowserDialConfig{MaxConcurrency: defaultBrowserMaxConcurrency, AllowNoSandbox: true}
+}
+
+func (ipt *Input) ensureBrowserConfig() *BrowserDialConfig {
+	if ipt.Browser == nil {
+		ipt.Browser = defaultBrowserDialConfig()
+	}
+	return ipt.Browser
+}
+
 func (ipt *Input) setupBrowserConcurrency() {
-	if ipt.Browser == nil || ipt.Browser.MaxConcurrency <= 0 {
+	maxConcurrency := defaultBrowserMaxConcurrency
+	if ipt.Browser != nil {
+		maxConcurrency = ipt.Browser.MaxConcurrency
+	}
+	if maxConcurrency <= 0 {
 		ipt.browserConcurrency = nil
 		return
 	}
-	ipt.browserConcurrency = make(chan struct{}, ipt.Browser.MaxConcurrency)
+	ipt.browserConcurrency = make(chan struct{}, maxConcurrency)
 }
 
 // defaultNetPathMaxConcurrency caps how many central-dispatched NETPATH
@@ -1139,13 +1173,24 @@ func (ipt *Input) applyBrowserOptions(t dt.ITask, opt map[string]string) error {
 	} else if ipt.DisableInternalNetworkTask {
 		opt[browserBlockPrivateOption] = "true"
 	}
+	allowNoSandbox := true
+	if ipt.Browser != nil {
+		allowNoSandbox = ipt.Browser.AllowNoSandbox
+	}
+	opt[browserAllowNoSandboxOption] = strconv.FormatBool(allowNoSandbox)
 
 	if ipt.Browser == nil {
 		return nil
 	}
 	if enginePath := strings.TrimSpace(ipt.Browser.EnginePath); enginePath != "" {
-		opt[browserLightpandaOptionPath] = enginePath
+		if engine == "chrome" {
+			opt[browserChromeOptionPath] = enginePath
+		} else {
+			opt[browserLightpandaOptionPath] = enginePath
+		}
 	}
+	opt[browserLoadImagesOption] = strconv.FormatBool(ipt.Browser.LoadImages)
+	opt[browserLoadFontsOption] = strconv.FormatBool(ipt.Browser.LoadFonts)
 	if caCertFile := strings.TrimSpace(ipt.Browser.CACertFile); caCertFile != "" {
 		opt[browserCACertFileOption] = caCertFile
 	}
@@ -1162,8 +1207,10 @@ func normalizeBrowserEngine(engine string) (string, error) {
 	switch strings.TrimSpace(strings.ToLower(engine)) {
 	case "", "lightpanda":
 		return defaultBrowserEngine, nil
+	case "chrome", "chromium":
+		return "chrome", nil
 	default:
-		return "", fmt.Errorf("unsupported browser engine %q; supported engine: lightpanda", strings.TrimSpace(engine))
+		return "", fmt.Errorf("unsupported browser engine %q; supported engines: lightpanda, chrome", strings.TrimSpace(engine))
 	}
 }
 
@@ -1198,11 +1245,11 @@ func protectedRun(d *dialer) {
 		}
 
 		if err := d.run(); err != nil {
-			if d.task.Class() == dt.ClassNetPath {
+			if d.task.Class() == dt.ClassNetPath || d.task.Class() == dt.ClassDNS {
 				// Task.String() dumps the full task JSON, including
-				// credentials; log the external ID only for NETPATH.
-				l.Errorf("run failed: %s, netpath external task id: %s, ignored",
-					taskErrorForLog(d.task, err), taskLogID(d.task))
+				// credentials; identify these tasks by external ID only.
+				l.Errorf("run failed: %s, %s external task id: %s, ignored",
+					taskErrorForLog(d.task, err), strings.ToLower(d.task.Class()), taskLogID(d.task))
 			} else {
 				l.Errorf("run failed: %s, task: %s, ignored", err.Error(), d.task.String())
 			}
@@ -1222,7 +1269,7 @@ func (ipt *Input) newTaskFromClassJSON(class, taskJSON string) (dt.ITask, error)
 	case dt.ClassMulti:
 		ct = &dt.MultiTask{}
 	case dt.ClassDNS:
-		return nil, fmt.Errorf("DNS task deprecated")
+		ct = &dt.DNSTask{}
 	case dt.ClassTCP:
 		ct = &dt.TCPTask{}
 	case dt.ClassWebsocket:
@@ -1319,7 +1366,7 @@ func (ipt *Input) executeOneShotPayload(payload oneShotRunPayload) {
 func oneShotMetricProtocol(class string) string {
 	switch class {
 	case dt.ClassHTTP, dt.ClassHeadless, dt.ClassMulti, dt.ClassTCP, dt.ClassWebsocket, dt.ClassICMP, dt.ClassGRPC, dt.ClassSSL,
-		dt.ClassNetPath:
+		dt.ClassNetPath, dt.ClassDNS:
 		return class
 	default:
 		return "unknown"
@@ -1386,9 +1433,9 @@ func (ipt *Input) runOneShotPayload(payload oneShotRunPayload) {
 			if err != nil {
 				parseFailed++
 				oneShotTaskCounter.WithLabelValues(region, metricProtocol, "parse_failed").Inc()
-				if class == dt.ClassNetPath {
+				if class == dt.ClassNetPath || class == dt.ClassDNS {
 					l.Warnf("parse one-shot task failed: %s, class=%s, task json(%d bytes)",
-						redactNetPathTaskError(err, taskJSON), class, len(taskJSON))
+						safeDNSTaskError(class, err, taskJSON), class, len(taskJSON))
 				} else {
 					l.Warnf("parse one-shot task failed: %s, class=%s, task json(%d bytes)", err.Error(), class, len(taskJSON))
 				}
@@ -1965,8 +2012,7 @@ func (ipt *Input) dispatchTasks(j []byte) error {
 			case dt.ClassMulti:
 				ct = &dt.MultiTask{}
 			case dt.ClassDNS:
-				l.Warnf("DNS task deprecated, ignored")
-				continue
+				ct = &dt.DNSTask{}
 			case dt.ClassTCP:
 				ct = &dt.TCPTask{}
 			case dt.ClassWebsocket:
@@ -1999,13 +2045,13 @@ func (ipt *Input) dispatchTasks(j []byte) error {
 			}
 
 			if t, err = dt.NewTask(j, ct); err != nil {
-				if k == dt.ClassNetPath {
+				if k == dt.ClassNetPath || k == dt.ClassDNS {
 					// cliutils.NewTask embeds the raw task payload in its
 					// unmarshal error; redact it so NETPATH credentials
 					// (access_key, post_url token, secure vars) never reach
 					// the logs.
-					l.Warnf("newTask failed: %s, class=netpath, payload=%d bytes",
-						redactNetPathTaskError(err, j), len(j))
+					l.Warnf("newTask failed: %s, class=%s, payload=%d bytes",
+						safeDNSTaskError(k, err, j), k, len(j))
 				} else {
 					l.Warnf("newTask failed: %s, task json(%d bytes): '%s'", err.Error(), len(j), j)
 				}
@@ -2025,8 +2071,8 @@ func (ipt *Input) dispatchTasks(j []byte) error {
 			}
 			t.SetOption(opt)
 
-			if k == dt.ClassNetPath {
-				l.Debugf("unmarshal netpath task: external_id=%s", taskLogID(t))
+			if k == dt.ClassNetPath || k == dt.ClassDNS {
+				l.Debugf("unmarshal %s task: external_id=%s", k, taskLogID(t))
 			} else {
 				l.Debugf("unmarshal task: %+#v", t)
 			}
@@ -2063,8 +2109,8 @@ func (ipt *Input) dispatchTasks(j []byte) error {
 
 				time.Sleep(taskStartInterval)
 
-				if k == dt.ClassNetPath {
-					l.Debugf("create new netpath task: external_id=%s", taskLogID(t))
+				if k == dt.ClassNetPath || k == dt.ClassDNS {
+					l.Debugf("create new %s task: external_id=%s", k, taskLogID(t))
 				} else {
 					l.Debugf(`create new task %+#v`, t)
 				}
@@ -2257,56 +2303,58 @@ func (ipt *Input) ReadEnv(envs map[string]string) {
 		if enabled, err := strconv.ParseBool(v); err != nil {
 			l.Warnf("parse ENV_INPUT_DIALTESTING_BROWSER_ENABLED [%s] error: %s, ignored", v, err.Error())
 		} else {
-			if ipt.Browser == nil {
-				ipt.Browser = &BrowserDialConfig{}
-			}
-			ipt.Browser.Enabled = &enabled
+			ipt.ensureBrowserConfig().Enabled = &enabled
 		}
 	}
 
 	if engine, ok := envs["ENV_INPUT_DIALTESTING_BROWSER_ENGINE"]; ok {
-		if ipt.Browser == nil {
-			ipt.Browser = &BrowserDialConfig{}
-		}
-		ipt.Browser.Engine = engine
+		ipt.ensureBrowserConfig().Engine = engine
 	}
 
 	if enginePath, ok := envs["ENV_INPUT_DIALTESTING_BROWSER_ENGINE_PATH"]; ok {
-		if ipt.Browser == nil {
-			ipt.Browser = &BrowserDialConfig{}
+		ipt.ensureBrowserConfig().EnginePath = enginePath
+	}
+
+	for _, envName := range []string{
+		"ENV_INPUT_DIALTESTING_BROWSER_LOAD_IMAGES",
+		"ENV_INPUT_DIALTESTING_BROWSER_LOAD_FONTS",
+		"ENV_INPUT_DIALTESTING_BROWSER_ALLOW_NO_SANDBOX",
+	} {
+		if value, ok := envs[envName]; ok {
+			load, err := strconv.ParseBool(value)
+			if err != nil {
+				l.Warnf("parse %s [%s] error: %s, ignored", envName, value, err.Error())
+				continue
+			}
+			browser := ipt.ensureBrowserConfig()
+			switch envName {
+			case "ENV_INPUT_DIALTESTING_BROWSER_LOAD_IMAGES":
+				browser.LoadImages = load
+			case "ENV_INPUT_DIALTESTING_BROWSER_LOAD_FONTS":
+				browser.LoadFonts = load
+			case "ENV_INPUT_DIALTESTING_BROWSER_ALLOW_NO_SANDBOX":
+				browser.AllowNoSandbox = load
+			}
 		}
-		ipt.Browser.EnginePath = enginePath
 	}
 
 	if caCertFile, ok := envs["ENV_INPUT_DIALTESTING_BROWSER_CA_CERT_FILE"]; ok {
-		if ipt.Browser == nil {
-			ipt.Browser = &BrowserDialConfig{}
-		}
-		ipt.Browser.CACertFile = caCertFile
+		ipt.ensureBrowserConfig().CACertFile = caCertFile
 	}
 
 	if caCertDir, ok := envs["ENV_INPUT_DIALTESTING_BROWSER_CA_CERT_DIR"]; ok {
-		if ipt.Browser == nil {
-			ipt.Browser = &BrowserDialConfig{}
-		}
-		ipt.Browser.CACertDir = caCertDir
+		ipt.ensureBrowserConfig().CACertDir = caCertDir
 	}
 
 	if proxyURL, ok := envs["ENV_INPUT_DIALTESTING_BROWSER_PROXY_URL"]; ok {
-		if ipt.Browser == nil {
-			ipt.Browser = &BrowserDialConfig{}
-		}
-		ipt.Browser.ProxyURL = proxyURL
+		ipt.ensureBrowserConfig().ProxyURL = proxyURL
 	}
 
 	if v, ok := envs["ENV_INPUT_DIALTESTING_BROWSER_MAX_CONCURRENCY"]; ok {
 		if maxConcurrency, err := strconv.Atoi(v); err != nil {
 			l.Warnf("parse ENV_INPUT_DIALTESTING_BROWSER_MAX_CONCURRENCY [%s] error: %s, ignored", v, err.Error())
 		} else {
-			if ipt.Browser == nil {
-				ipt.Browser = &BrowserDialConfig{}
-			}
-			ipt.Browser.MaxConcurrency = maxConcurrency
+			ipt.ensureBrowserConfig().MaxConcurrency = maxConcurrency
 		}
 	}
 }
@@ -2322,6 +2370,7 @@ func (ipt *Input) stopAlltask() {
 
 func defaultInput() *Input {
 	return &Input{
+		Browser:    defaultBrowserDialConfig(),
 		Tags:       map[string]string{},
 		RegionTags: map[string]string{},
 		semStop:    cliutils.NewSem(),

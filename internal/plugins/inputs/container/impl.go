@@ -147,7 +147,9 @@ func newGCPCloudCollectors(ipt *Input) []Collector {
 		return collectors
 	}
 
-	if err := resolveGCPCloudConfig(context.Background(), ipt, newGCPMetadataClient()); err != nil {
+	ctx, cancel := cloudCollectionContext(context.Background())
+	defer cancel()
+	if err := resolveGCPCloudConfigWithRetry(ctx, ipt, newGCPMetadataClient(), 30*time.Second); err != nil {
 		l.Errorf("failed to resolve GKE cloud configuration: %s", err)
 		return collectors
 	}

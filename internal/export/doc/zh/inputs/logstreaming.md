@@ -48,7 +48,7 @@ monitor   :
 
 Log-Streaming 支持在 HTTP URL 中添加参数，对日志数据进行操作。参数列表如下：
 
-- `type`：数据格式，目前只支持 `influxdb` 和 `firelens`。
+- `type`：数据格式，支持 `influxdb`、`firelens` 和 `firehose`。
     - 当 `type` 为 `influxdb` 时（`/v1/write/logstreaming?type=influxdb`），说明数据本身就是行协议格式（默认 precision 是 `s`），将只添加内置 Tags，不再做其他操作
     - 当 `type` 为 `firelens` 时 (`/v1/write/logstreaming?type=firelens`)，数据格式应是 JSON 格式的多条日志
     - 当 `type` 为 `firehose` 时 (`/v1/write/logstreaming?type=firehose`)，数据格式为 AWS Firehose 格式。
@@ -88,7 +88,7 @@ Log-Streaming 支持在 HTTP URL 中添加参数，对日志数据进行操作�
 
 #### AWS Firehose 数据源类型 {#firehose}
 
-Firehose 数据格式为：
+使用 `POST /v1/write/logstreaming?type=firehose` 发送 Firehose 格式的数据。`records[].data` 是原始记录字节的 Base64 编码，例如：
 
 ```json
 {
@@ -96,18 +96,20 @@ Firehose 数据格式为：
   "timestamp": 1677654321000,
   "records": [
     {
-      "data": "this is log message"
+      "data": "dGhpcyBpcyBsb2cgbWVzc2FnZQ=="
     },
     {
-      "data": "log data..."
+      "data": "bG9nIGRhdGEuLi4="
     }
   ]
 }
 ```
 
-接入文档请查看 [AWS Firehose HTTP Endpoint](./aws_firehose_http_endpoint.md#stream) ，注意：区分 **DataKit** 和 **DataWay** 接口区别。
+解码后分别得到 `this is log message` 和 `log data...`，每条 record 生成一条日志，记录内的换行保留在 `message` 中。
 
-建议在接口调用时，增加 `source`, `service` 字段，方便匹配到对应 Pipeline 脚本。其中 `source` 优先级由大到小为：请求头，请求参数。
+建议设置 `source`、`service`，方便匹配 Pipeline。Firehose common attributes 通过 `X-Amz-Firehose-Common-Attributes` 请求头传入，其中的 `source` 优先于 URL 参数。
+
+云端接入及可选的记录内换行拆分见 [AWS Firehose HTTP Endpoint](aws_firehose_http_endpoint.md#stream)。该页面的 `/v1/input/firehose` 是云端接收接口；其 `firehose_split=newline` common attribute 不适用于本 DataKit 接口，DataKit 不会据此拆分 record。
 
 ### 使用方式 {#usage}
 

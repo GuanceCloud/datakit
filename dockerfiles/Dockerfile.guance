@@ -1,17 +1,24 @@
-FROM pubrepo.guance.com/base/ubuntu:22.04 AS base
+FROM --platform=$BUILDPLATFORM pubrepo.guance.com/base/ubuntu:24.04 AS browsers
+ARG TARGETARCH
+ARG CC_HTTP_PROXY=
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates curl unzip \
+  && rm -rf /var/lib/apt/lists/*
+COPY dockerfiles/dialtesting-browsers.env /tmp/dialtesting-browsers.env
+COPY dockerfiles/install-dialtesting-browsers.sh /tmp/install-browsers.sh
+RUN sh /tmp/install-browsers.sh
+
+FROM pubrepo.guance.com/base/ubuntu:24.04 AS base
 ARG TARGETARCH
 ARG DIST_DIR
-ARG LIGHTPANDA_RELEASE_REPOSITORY=GuanceCloud/browser
-ARG LIGHTPANDA_VERSION=0.4.0-g1
-ARG LIGHTPANDA_SHA256_AMD64=3da11a5e0ce793480648074b6dfcc3f91c5386fd394e904aece28270f410b756
-ARG LIGHTPANDA_SHA256_ARM64=ee84aec580d936b843b07c968e64d6a92360f5d3cbdde4780031588f4e4abdfd
-ARG CC_HTTP_PROXY=
 
 ENV DEBIAN_FRONTEND=noninteractive
-ENV LIGHTPANDA_EXECUTABLE_PATH=/usr/local/bin/lightpanda
+ENV LIGHTPANDA_EXECUTABLE_PATH=/usr/local/bin/lightpanda \
+    CHROME_EXECUTABLE_PATH=/usr/local/bin/chrome-headless-shell \
+    DATAKIT_HEADLESS_SHELL_BINARY=/opt/chrome-headless-shell/chrome-headless-shell
 
-RUN addgroup --gid 10001 datakit \
-  && adduser --disabled-password --gecos "" --uid 10001 --gid 10001 datakit \
+RUN groupadd --gid 10001 datakit \
+  && useradd --create-home --shell /bin/bash --uid 10001 --gid 10001 datakit \
   && usermod -aG datakit root
 
 RUN mkdir -p /usr/local/datakit \
@@ -25,26 +32,41 @@ RUN mkdir -p /usr/local/datakit \
   && chown -R datakit:datakit /usr/local/datakit /opt/oracle \
   && chmod -R 775 /usr/local/datakit /opt/oracle
 
-RUN sed -i 's/\(archive\|security\|ports\).ubuntu.com/mirrors.aliyun.com/' /etc/apt/sources.list \
-  && apt-get update \
-  && apt-get --no-install-recommends install -y lsb-release gpg libaio-dev libaio1 unzip wget curl ca-certificates python3 python3-pip libxml2 alien vim libsystemd-dev \
-  && pip3 install requests kubernetes esdk-obs-python boto3 -i http://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com
-
-RUN \
-  case "$TARGETARCH" in \
-  amd64) lightpanda_arch=x86_64; lightpanda_sha256="$LIGHTPANDA_SHA256_AMD64" ;; \
-  arm64) lightpanda_arch=aarch64; lightpanda_sha256="$LIGHTPANDA_SHA256_ARM64" ;; \
-  *) echo "unsupported TARGETARCH for lightpanda: $TARGETARCH" >&2; exit 1 ;; \
-  esac \
-  && if [ -n "$CC_HTTP_PROXY" ]; then \
-    export http_proxy="$CC_HTTP_PROXY" https_proxy="$CC_HTTP_PROXY" HTTP_PROXY="$CC_HTTP_PROXY" HTTPS_PROXY="$CC_HTTP_PROXY"; \
+RUN if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then \
+    sed -i 's/\(archive\|security\|ports\).ubuntu.com/mirrors.aliyun.com/' /etc/apt/sources.list.d/ubuntu.sources; \
+  else \
+    sed -i 's/\(archive\|security\|ports\).ubuntu.com/mirrors.aliyun.com/' /etc/apt/sources.list; \
   fi \
-  && curl -fL --retry 5 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 300 \
-    "https://github.com/${LIGHTPANDA_RELEASE_REPOSITORY}/releases/download/${LIGHTPANDA_VERSION}/lightpanda-${lightpanda_arch}-linux" \
-    -o /usr/local/bin/lightpanda \
-  && echo "${lightpanda_sha256}  /usr/local/bin/lightpanda" | sha256sum -c - \
-  && chmod 0755 /usr/local/bin/lightpanda \
-  && /usr/local/bin/lightpanda version
+  && apt-get update \
+  && apt-get --no-install-recommends install -y \
+    lsb-release gpg libaio-dev libaio1t64 unzip wget curl ca-certificates \
+    python3 python3-pip libxml2 alien vim libsystemd-dev \
+    libstdc++6 libatomic1 libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 \
+    libcairo2 libcups2t64 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64 \
+    libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 \
+    libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 \
+    fonts-liberation fonts-noto-cjk fonts-noto-color-emoji \
+  && pip3 install --no-cache-dir --break-system-packages requests kubernetes esdk-obs-python boto3 -i http://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com \
+  && python3 -c 'import requests, kubernetes, obs, boto3' \
+  && rm -rf /var/lib/apt/lists/*
+
+# Existing database clients load libaio.so.1; Noble packages use the t64 soname.
+RUN case "$TARGETARCH" in \
+  amd64) library_dir=/usr/lib/x86_64-linux-gnu ;; \
+  arm64) library_dir=/usr/lib/aarch64-linux-gnu ;; \
+  *) echo "unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
+  esac \
+  && test -e "$library_dir/libaio.so.1t64" \
+  && if [ ! -e "$library_dir/libaio.so.1" ]; then \
+    ln -s libaio.so.1t64 "$library_dir/libaio.so.1"; \
+  fi
+
+COPY --from=browsers /opt/ /opt/
+COPY --chmod=0755 scripts/headless-shell/launch-low-memory.sh /usr/local/bin/chrome-headless-shell
+RUN ln -s /opt/lightpanda/lightpanda /usr/local/bin/lightpanda \
+  && ln -s /opt/chrome-headless-shell/chrome-headless-shell /usr/local/bin/chrome-headless-shell-standard \
+  && /usr/local/bin/lightpanda version \
+  && /usr/local/bin/chrome-headless-shell --version
 
 # download 3rd party libraries
 RUN \
@@ -94,6 +116,11 @@ RUN \
   ;; \
   esac;
 
+RUN LD_LIBRARY_PATH=/opt/oracle/instantclient ldd /opt/oracle/instantclient/libclntsh.so > /tmp/oracle-ldd.txt \
+  && cat /tmp/oracle-ldd.txt \
+  && if grep -q 'not found' /tmp/oracle-ldd.txt; then exit 1; fi \
+  && rm /tmp/oracle-ldd.txt
+
 # download data files required by datakit
 RUN wget -q -O data.tar.gz https://static.guance.com/datakit/data.tar.gz \
   && tar -xzf data.tar.gz -C /usr/local/datakit && rm -rf data.tar.gz \
@@ -103,7 +130,7 @@ RUN wget -q -O data.tar.gz https://static.guance.com/datakit/data.tar.gz \
 # Set final permissions while adding files, so later layers do not copy them again.
 COPY --chown=datakit:datakit --chmod=0775 ${DIST_DIR}/datakit-linux-${TARGETARCH}/ /usr/local/datakit/
 
-ENV PATH /usr/local/datakit:$PATH
+ENV PATH=/usr/local/datakit:$PATH
 
 RUN mkdir -p /var/log/datakit \
   && chown -R datakit:datakit /var/log/datakit \

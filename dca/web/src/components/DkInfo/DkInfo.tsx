@@ -1,4 +1,4 @@
-import { createContext, ReactNode, SetStateAction, useCallback, useContext, useEffect, useState } from 'react';
+import { createContext, ReactNode, SetStateAction, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { App, Avatar, Button, Select, SelectProps, Space, Spin, Tooltip } from 'antd'
 import { ArrowLeftOutlined, LoadingOutlined, ReloadOutlined, SyncOutlined } from '@ant-design/icons';
@@ -73,14 +73,18 @@ function DkInfo() {
   const { state } = location
   const routesWithoutDatakitStat = ['/log']
   const requiresDatakitStat = !routesWithoutDatakitStat.some((suffix) => location.pathname.endsWith(suffix))
-  const [datakit, setDatakit] = useState<IDatakit>(state?.datakit)
+  const { currentWorkspace, latestDatakitVersions, setManagedDatakit, setHostDirty } = useContext(DashboardContext)
+  const isCurrentDatakit = useCallback((dk?: IDatakit) => !!dk && dk.os !== 'aix'
+    && (!dk.workspace_uuid || dk.workspace_uuid === currentWorkspace?.uuid), [currentWorkspace?.uuid])
+  const [selectedDatakit, setDatakit] = useState<IDatakit>(state?.datakit)
+  const datakit = isCurrentDatakit(selectedDatakit) ? selectedDatakit : undefined
   const [datakitStat, setDatakitStat] = useState<IDatakitStat>()
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
   const [operation, setOperation] = useState<{ type: 'restart' | 'upgrade', hosts: IDatakit[] }>()
   const [datakitsOptions, setDatakitsOptions] = useState<SelectProps["options"]>([])
 
-  const datakits = useAppSelector((state) => state.datakit.value)
-  const { currentWorkspace, latestDatakitVersions, setManagedDatakit, setHostDirty } = useContext(DashboardContext)
+  const storedDatakits = useAppSelector((state) => state.datakit.value)
+  const datakits = useMemo(() => (storedDatakits || []).filter(isCurrentDatakit), [storedDatakits, isCurrentDatakit])
 
   useEffect(() => {
     if (datakit) setManagedDatakit?.(datakit)
@@ -112,11 +116,11 @@ function DkInfo() {
       setHostSearching(true)
       request = searchHosts({ pageIndex: 1, pageSize: 50, search: hostSearch, workspaceUUID: currentWorkspace?.uuid })
       request.unwrap().then(response => {
-        if (active && response.success) setDatakitsOptions([...(datakit ? [datakit] : []), ...response.content.data.filter(v => v.id !== datakit?.id)].map(v => ({ label: v.host_name + ' · ' + v.ip, value: v.id, datakit: v, disabled: !isDatakitManagement(v) })))
+        if (active && response.success) setDatakitsOptions([...(datakit ? [datakit] : []), ...response.content.data.filter(v => isCurrentDatakit(v) && v.id !== datakit?.id)].map(v => ({ label: v.host_name + ' · ' + v.ip, value: v.id, datakit: v, disabled: !isDatakitManagement(v) })))
       }).catch(() => {}).finally(() => { if (active) setHostSearching(false) })
     }, 250)
     return () => { active = false; clearTimeout(timer); request?.abort() }
-  }, [hostSearch, searchHosts, datakit, currentWorkspace?.uuid])
+  }, [hostSearch, searchHosts, datakit, currentWorkspace?.uuid, isCurrentDatakit])
 
   const [getDatakitStat, {
     currentData: datakitStatResponse,
@@ -150,7 +154,7 @@ function DkInfo() {
   }, [datakit])
 
   useEffect(() => {
-    if (datakits?.length > 0) {
+    if (datakits) {
       let options: SetStateAction<SelectProps["options"]> = datakits.map((v: IDatakit) => {
         return {
           label: <Space size={1}><Avatar size={16} src={getOSIcon(v.os)} />{v.host_name}</Space>,
@@ -232,7 +236,7 @@ function DkInfo() {
 
   // change datakit
   const changeDatakit = (value, option) => {
-    if (!option?.datakit || option.datakit.id === datakit?.id) return
+    if (!isCurrentDatakit(option?.datakit) || option.datakit.id === datakit?.id) return
     const change = () => { setHasUnsavedChanges(false); setDatakitStat(undefined); setDatakit(option.datakit); navigate(location.pathname, { replace: true, state: { datakit: option.datakit } }) }
     if (hasUnsavedChanges) {
       modal.confirm({ title: t('confirm'), content: t('edit_state_away'),

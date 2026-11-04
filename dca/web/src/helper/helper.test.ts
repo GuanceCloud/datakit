@@ -4,6 +4,7 @@ import {
   alertError,
   isContainerMode,
   compareDatakitVersions,
+  compareDatakitAIXVersions,
   getDatakitVersionLine,
   getLatestDatakitVersion,
   isDatakitManagement,
@@ -117,5 +118,27 @@ describe('helper utilities', () => {
 
     expect(result).toHaveLength(3);
     expect(result.every((item) => item.status === 'fulfilled')).toBe(true);
+  });
+});
+
+
+describe('AIX version comparison', () => {
+  it.each([
+    ['1.0.0-testing_testing-aix', '1.0.0', -1],
+    ['1.0.0', '1.0.0-testing_testing-aix', 1],
+    ['1.0.0', '1.0.1', -1],
+    ['1.0.1-testing_testing-aix', '1.0.0', 1],
+    ['1.0.0', '1.0.0', 0],
+    ['1.0.0-testing_testing-aix', '1.0.0-testing_testing-aix', 0],
+    ['1.0.0-testing_branch-a', '1.0.0-testing_branch-b', undefined],
+    ['1.0.0-custom', '1.0.0', undefined],
+    ['invalid', '1.0.0', undefined],
+  ])('compares %s with %s', (current, latest, expected) => {
+    expect(compareDatakitAIXVersions(current, latest)).toBe(expected);
+  });
+
+  it('leaves ordinary DataKit version comparison unchanged', () => {
+    expect(compareDatakitVersions('1.0.0-testing_testing-aix', '1.0.0')).toBeUndefined();
+    expect(compareDatakitVersions('1.0.0-rc1', '1.0.0')).toBeLessThan(0);
   });
 });

@@ -71,6 +71,21 @@ func (fo *datawayOutput) Write(data *feedData) error {
 		return err
 	}
 
+	accepted := false
+	defer func() {
+		if !accepted {
+			datakit.PutbackPoints(data.pts...)
+			putFeedData(data)
+		}
+	}()
+	var canceled <-chan struct{}
+	if data.queueContext != nil {
+		if err := data.queueContext.Err(); err != nil {
+			return err
+		}
+		canceled = data.queueContext.Done()
+	}
+
 	ch := fo.chans[data.cat]
 	start := time.Now()
 	category := data.cat.String()
@@ -80,10 +95,13 @@ func (fo *datawayOutput) Write(data *feedData) error {
 
 	select {
 	case ch <- data:
+		accepted = true
 		feedCost.WithLabelValues(
 			category, inputName,
 		).Observe(time.Since(start).Seconds())
 		return nil
+	case <-canceled:
+		return data.queueContext.Err()
 	case <-datakit.Exit.Wait():
 		log.Warnf("%s/%s feed skipped on global exit", data.cat, data.input)
 		return fmt.Errorf("feed on global exit")

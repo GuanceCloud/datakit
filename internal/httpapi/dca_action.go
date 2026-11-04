@@ -128,6 +128,8 @@ type saveConfigParam struct {
 }
 
 func doSaveConfig(param *saveConfigParam) *ws.ResponseError {
+	collectorConfigMu.Lock()
+	defer collectorConfigMu.Unlock()
 	cleanPath, err := checkPath(param.Path, false)
 	if err != nil {
 		return err
@@ -211,6 +213,8 @@ func saveDatakitConfigAction(_ *ws.Client, response *ws.DCAResponse, data *ws.Ac
 }
 
 func doDeleteConfig(inputName, filePath string) *ws.ResponseError {
+	collectorConfigMu.Lock()
+	defer collectorConfigMu.Unlock()
 	cleanPath, err := checkPath(filePath, false)
 	if err != nil {
 		return err
@@ -928,6 +932,7 @@ func reloadDatakitAction(_ *ws.Client, response *ws.DCAResponse, data *ws.Action
 // nolint:gochecknoinits
 func init() {
 	HostActionHandlerMap = map[string]ws.ActionHandler{
+		ws.CollectorConfigAction:          ws.GetActionHandler(ws.CollectorConfigAction, collectorConfigAction),
 		ws.GetDatakitLogPageAction:        ws.GetActionHandler(ws.GetDatakitLogPageAction, getDatakitLogPageAction),
 		ws.GetDatakitStatsAction:          ws.GetActionHandler(ws.GetDatakitStatsAction, getDatakitStatsAction),
 		ws.GetDatakitConfigAction:         ws.GetActionHandler(ws.GetDatakitConfigAction, getDatakitConfigAction),

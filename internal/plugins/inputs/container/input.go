@@ -66,15 +66,20 @@ type Input struct {
 	LoggingFieldWhiteList                 []string          `toml:"logging_field_white_list"`
 	LoggingMaxOpenFiles                   int               `toml:"logging_max_open_files"`
 
-	GCPCloudAPIEnabled       bool          `toml:"gcp_cloud_api_enabled"`
-	GCPProjectID             string        `toml:"gcp_project_id"`
-	GCPClusterName           string        `toml:"gcp_cluster_name"`
-	GCPClusterLocation       string        `toml:"gcp_cluster_location"`
-	EnableGCPCloudMonitoring bool          `toml:"enable_gcp_cloud_monitoring"`
-	EnableGCPCloudLogging    bool          `toml:"enable_gcp_cloud_logging"`
-	GCPCloudLoggingLookback  time.Duration `toml:"gcp_cloud_logging_lookback"`
-	GCPCloudLoggingOverlap   time.Duration `toml:"gcp_cloud_logging_overlap"`
-	GCPCloudLoggingStateFile string        `toml:"gcp_cloud_logging_state_file"`
+	GCPCloudAPIEnabled                   bool          `toml:"gcp_cloud_api_enabled"`
+	GCPProjectID                         string        `toml:"gcp_project_id"`
+	GCPClusterName                       string        `toml:"gcp_cluster_name"`
+	GCPClusterLocation                   string        `toml:"gcp_cluster_location"`
+	EnableGCPCloudMonitoring             bool          `toml:"enable_gcp_cloud_monitoring"`
+	EnableGCPCloudLogging                bool          `toml:"enable_gcp_cloud_logging"`
+	GCPCloudLoggingLookback              time.Duration `toml:"gcp_cloud_logging_lookback"`
+	GCPCloudLoggingOverlap               time.Duration `toml:"gcp_cloud_logging_overlap"`
+	GCPCloudLoggingStateFile             string        `toml:"gcp_cloud_logging_state_file"`
+	GCPCloudLoggingMetadataEnabled       bool          `toml:"gcp_cloud_logging_metadata_enabled"`
+	GCPCloudLoggingLabelKeys             []string      `toml:"gcp_cloud_logging_label_keys"`
+	GCPCloudLoggingHTTPFields            []string      `toml:"gcp_cloud_logging_http_fields"`
+	GCPCloudLoggingMetadataMaxItemBytes  int           `toml:"gcp_cloud_logging_metadata_max_item_bytes"`
+	GCPCloudLoggingMetadataMaxTotalBytes int           `toml:"gcp_cloud_logging_metadata_max_total_bytes"`
 
 	Tags map[string]string `toml:"tags"`
 	DeprecatedConf
@@ -196,6 +201,7 @@ func (ipt *Input) setup() error {
 	if ipt.GCPCloudLoggingStateFile == "" {
 		ipt.GCPCloudLoggingStateFile = datakit.JoinToCacheDir("gcp-cloud-logging-state.json")
 	}
+	ipt.normalizeCloudLogMetadataLimits()
 
 	if datakit.Docker && config.IsKubernetes() && !ipt.GCPCloudAPIEnabled {
 		nodeName, err := config.GetLocalNodeName()
@@ -236,25 +242,27 @@ func (ipt *Input) leaderGate() *leaderGate {
 
 func newInput() *Input {
 	return &Input{
-		MetricCollecInterval:      time.Second * 60,
-		ObjectCollecInterval:      time.Minute * 5,
-		LoggingSearchInterval:     time.Second * 60,
-		EnableContainerMetric:     true,
-		EnableK8sMetric:           true,
-		EnableK8sEvent:            true,
-		EnableK8sNodeLocal:        true,
-		EnableCollectK8sJob:       true,
-		Tags:                      make(map[string]string),
-		LoggingEnableMultline:     true,
-		LoggingExtraSourceMap:     make(map[string]string),
-		LoggingSourceMultilineMap: make(map[string]string),
-		EnableGCPCloudMonitoring:  true,
-		EnableGCPCloudLogging:     true,
-		GCPCloudLoggingLookback:   2 * time.Minute,
-		GCPCloudLoggingOverlap:    2 * time.Minute,
-		Feeder:                    dkio.DefaultFeeder(),
-		Tagger:                    datakit.DefaultGlobalTagger(),
-		leader:                    newLeaderGate(),
+		MetricCollecInterval:                 time.Second * 60,
+		ObjectCollecInterval:                 time.Minute * 5,
+		LoggingSearchInterval:                time.Second * 60,
+		EnableContainerMetric:                true,
+		EnableK8sMetric:                      true,
+		EnableK8sEvent:                       true,
+		EnableK8sNodeLocal:                   true,
+		EnableCollectK8sJob:                  true,
+		Tags:                                 make(map[string]string),
+		LoggingEnableMultline:                true,
+		LoggingExtraSourceMap:                make(map[string]string),
+		LoggingSourceMultilineMap:            make(map[string]string),
+		EnableGCPCloudMonitoring:             true,
+		EnableGCPCloudLogging:                true,
+		GCPCloudLoggingLookback:              2 * time.Minute,
+		GCPCloudLoggingOverlap:               2 * time.Minute,
+		GCPCloudLoggingMetadataMaxItemBytes:  defaultCloudLogMetadataItemBytes,
+		GCPCloudLoggingMetadataMaxTotalBytes: defaultCloudLogMetadataTotalBytes,
+		Feeder:                               dkio.DefaultFeeder(),
+		Tagger:                               datakit.DefaultGlobalTagger(),
+		leader:                               newLeaderGate(),
 	}
 }
 

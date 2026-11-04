@@ -105,7 +105,7 @@ DataKit 的 `ddtrace` 配置还需启用 OpenTelemetry 兼容输出：
 <!-- markdownlint-disable MD046 -->
 ???+ tip "日志中的 DDTrace Span ID"
 
-    DDTrace 日志注入的 Span ID 可能仍为十进制。需要与 OpenTelemetry 的十六进制 Span ID 关联时，可在日志 Pipeline 中使用 `parse_int()` 和 `format_int()` 转换提取字段；这不会修改原始日志文本。
+    `compatible_otel=true` 只改变 DataKit 链路数据的输出，不会改写日志。DDTrace 日志中的 `dd.span_id` 可能仍为无符号十进制；需将提取字段转换为补齐 16 位的小写十六进制字符串，才能与非零链路 Span ID 一致。转换必须保留完整的无符号 64 位取值范围；不能直接依赖只支持有符号 64 位的 `parse_int()`，也不要将 128 位 Trace ID 当作 64 位整数解析。日志字段映射见[日志与链路关联](ddtrace.md#log-correlation)。
 <!-- markdownlint-enable MD046 -->
 
 :material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

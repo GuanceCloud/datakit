@@ -243,8 +243,16 @@ DDTrace 传统 Trace ID 为 64 位整数；W3C `tracecontext` 使用 128 位、3
 ???+ info
 
     - `compatible_otel`：将 `span_id` 和 `parent_id` 输出为十六进制字符串。
-    - `trace_128_bit_id`：将 `meta` 中的 `_dd.p.tid` 与低 64 位 `trace_id` 拼接为 32 位十六进制字符串；默认值为 `true`。
-    - `trace_id_64_bit_hex`：将上游 64 位十六进制 `trace_id` 按十六进制解析。
+    - `trace_128_bit_id`：当 `meta` 包含 `_dd.p.tid` 时，将其与低 64 位 `trace_id` 拼接为 32 位十六进制字符串；默认值为 `true`。此配置不控制 Agent 的 ID 生成，也不依赖同名的 Span Tag。Java 扩展版从 `v1.66.0-ext` 起移除该 Tag，不影响 DataKit 重建 128 位 ID。
+    - `trace_id_64_bit_hex`：将 Trace ID 输出为 16 位十六进制字符串，并将 span 和父 span ID 输出为十六进制；默认值为 `false`。此模式会忽略 `_dd.p.tid`，仅适用于 64 位 B3/B3Multi 场景，不应在需要保留 128 位 Trace ID 时启用。
+
+### 日志与链路关联 {#log-correlation}
+
+本采集器接收链路数据；应用日志需另行配置[文件日志采集](logging.md)或[容器日志采集](container-log.md)。Java Agent 的 `DD_LOGS_INJECTION` 提供 MDC 关联值，但不会将业务日志发送到本采集器。扩展版 `v1.68.2-ext` 起默认补充文本日志 Pattern，具体版本差异和关闭方式见[日志 Pattern 注入](ddtrace-ext-java.md#log-pattern)。
+
+在日志 Pipeline 中将 `dd.trace_id`、`dd.span_id` 和 `dd.service` 分别提取为 `trace_id`、`span_id` 和 `service`，并让 `env`、`version` 与链路保持一致。ID 应按字符串保留，避免数值转换丢失精度或前导零。
+
+日志 ID 的格式必须与 DataKit 接收的链路一致：启用 `compatible_otel=true` 后，非零 span ID 输出为补齐 16 位的十六进制字符串，但 Java 日志中的 `dd.span_id` 可能仍是十进制。此配置不会改写日志，应在日志处理时统一格式，详见[多链路串联](tracing-propagator.md#dd-otel-example)。用一次有效 span 内产生的业务日志核对关联结果；采样未保留的链路可能无法跳转查看。
 
 ### 注入 Pod 和 Node 信息 {#add-pod-node-info}
 

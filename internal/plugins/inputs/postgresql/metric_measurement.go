@@ -14,24 +14,26 @@ import (
 const (
 	measurementPostgreSQL = "postgresql_metric"
 
-	TagGroupDatabase        = "database"
-	TagGroupFunction        = "function"
-	TagGroupLock            = "lock"
-	TagGroupStat            = "stat"
-	TagGroupIndex           = "index"
-	TagGroupSize            = "size"
-	TagGroupStatIO          = "statio"
-	TagGroupReplication     = "replication"
-	TagGroupReplicationSlot = "replication_slot"
-	TagGroupSlru            = "slru"
-	TagGroupIO              = "io"
-	TagGroupBgwriter        = "bgwriter"
-	TagGroupConnection      = "connection"
-	TagGroupConflict        = "conflict"
-	TagGroupArchiver        = "archiver"
-	TagGroupDbmMetric       = "dbm_metric"
-	TagGroupDbmSession      = "dbm_session"
-	TagGroupDbmConnection   = "dbm_connection"
+	TagGroupDatabase         = "database"
+	TagGroupFunction         = "function"
+	TagGroupLock             = "lock"
+	TagGroupStat             = "stat"
+	TagGroupIndex            = "index"
+	TagGroupSize             = "size"
+	TagGroupStatIO           = "statio"
+	TagGroupReplicationStats = "replication_stats"
+	TagGroupWalReceiver      = "wal_receiver"
+	TagGroupReplication      = "replication"
+	TagGroupReplicationSlot  = "replication_slot"
+	TagGroupSlru             = "slru"
+	TagGroupIO               = "io"
+	TagGroupBgwriter         = "bgwriter"
+	TagGroupConnection       = "connection"
+	TagGroupConflict         = "conflict"
+	TagGroupArchiver         = "archiver"
+	TagGroupDbmMetric        = "dbm_metric"
+	TagGroupDbmSession       = "dbm_session"
+	TagGroupDbmConnection    = "dbm_connection"
 )
 
 var postgresqlMetricFieldDescOverrides = map[string]string{
@@ -65,6 +67,8 @@ func (m *postgresqlMeasurement) getTags() map[string]interface{} {
 		m.getIndexTags(),
 		m.getSizeTags(),
 		m.getStatIOTags(),
+		m.getReplicationStatsTags(),
+		m.getWalReceiverTags(),
 		m.getReplicationTags(),
 		m.getReplicationSlotTags(),
 		m.getSlruTags(),
@@ -88,6 +92,8 @@ func (m *postgresqlMeasurement) getFields() map[string]interface{} {
 		m.getIndexFields(),
 		m.getSizeFields(),
 		m.getStatIOFields(),
+		m.getReplicationStatsFields(),
+		m.getWalReceiverFields(),
 		m.getReplicationFields(),
 		m.getReplicationSlotFields(),
 		m.getSlruFields(),
@@ -225,6 +231,10 @@ func (m *postgresqlMeasurement) addTaggedbyToFields(fields map[string]interface{
 		tags = m.getSizeTags()
 	case TagGroupStatIO:
 		tags = m.getStatIOTags()
+	case TagGroupReplicationStats:
+		tags = m.getReplicationStatsTags()
+	case TagGroupWalReceiver:
+		tags = m.getWalReceiverTags()
 	case TagGroupReplication:
 		tags = m.getReplicationTags()
 	case TagGroupReplicationSlot:
@@ -410,5 +420,25 @@ func (m *postgresqlMeasurement) getDbmConnectionFields() map[string]interface{} 
 	fields := (&dbmConnectionMeasurement{}).Info().Fields
 	fields = m.applyFieldDescOverrides(fields)
 	m.addTaggedbyToFields(fields, TagGroupDbmConnection)
+	return fields
+}
+
+func (m *postgresqlMeasurement) getReplicationStatsTags() map[string]interface{} {
+	return m.filterCommonMetricTags((replicationStatsMeasurement{}).Info().Tags)
+}
+
+func (m *postgresqlMeasurement) getReplicationStatsFields() map[string]interface{} {
+	fields := (replicationStatsMeasurement{}).Info().Fields
+	m.addTaggedbyToFields(fields, TagGroupReplicationStats)
+	return fields
+}
+
+func (m *postgresqlMeasurement) getWalReceiverTags() map[string]interface{} {
+	return m.filterCommonMetricTags((walReceiverMeasurement{}).Info().Tags)
+}
+
+func (m *postgresqlMeasurement) getWalReceiverFields() map[string]interface{} {
+	fields := (walReceiverMeasurement{}).Info().Fields
+	m.addTaggedbyToFields(fields, TagGroupWalReceiver)
 	return fields
 }

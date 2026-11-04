@@ -1,18 +1,20 @@
 import { ArrowUpOutlined } from '@ant-design/icons'
 import { Button, Tooltip } from 'antd'
 import { useTranslation } from 'react-i18next'
-import { getLatestDatakitVersion, isContainerMode, isDatakitManagement, isDatakitSessionLost, isNewerDatakitVersionAvailable } from 'src/helper/helper'
+import { compareDatakitAIXVersions, getLatestDatakitVersion, isContainerMode, isDatakitManagement, isDatakitSessionLost, isNewerDatakitVersionAvailable } from 'src/helper/helper'
 import { IDatakit, ILatestDatakitVersions } from 'src/store/type'
 
-export function DatakitVersion({ host, versions, canManage, onUpgrade }: {
-  host: IDatakit, versions: ILatestDatakitVersions, canManage: boolean, onUpgrade: () => void
+export function DatakitVersion({ host, versions, aixVersion, canManage, onUpgrade }: {
+  host: IDatakit, versions: ILatestDatakitVersions, aixVersion?: string, canManage: boolean, onUpgrade: () => void
 }) {
   const { t } = useTranslation()
   const version = host.version || ''
   const versionText = <span className="host-version-text" title={version || undefined}>{version || '—'}</span>
-  if (!isNewerDatakitVersionAvailable(version, versions)) return versionText
+  const isAIX = host.os === 'aix'
+  const comparison = aixVersion ? compareDatakitAIXVersions(version, aixVersion) : undefined
+  if (isAIX ? comparison === undefined || comparison >= 0 : !isNewerDatakitVersionAvailable(version, versions)) return versionText
 
-  const target = getLatestDatakitVersion(version, versions)
+  const target = isAIX ? aixVersion : getLatestDatakitVersion(version, versions)
   const disabledReason = !canManage ? t('api.permission.denied')
     : isDatakitSessionLost(host) ? t('datakit.operation_disabled.no_session')
     : !isDatakitManagement(host) ? t('datakit.operation_disabled.not_running')

@@ -61,6 +61,27 @@ describe('fetchWithIntercept', () => {
     jest.clearAllMocks();
   });
 
+  it('coalesces connection failures without hiding the rejected requests', async () => {
+    const { alertError } = require('src/helper/helper');
+    const { fetchBaseQuery } = require('@reduxjs/toolkit/query/react');
+    const failure = { status: 'FETCH_ERROR', error: 'TypeError: Failed to fetch' };
+    fetchBaseQuery.mockImplementation(() => jest.fn().mockResolvedValue({ error: failure }));
+    const { fetchWithIntercept } = require('./baseApi');
+    const results = await Promise.allSettled(Array.from({ length: 4 }, () => fetchWithIntercept('/api/datakit/list', {} as any, {} as any)));
+    expect(results.every(result => result.status === 'rejected')).toBe(true);
+    expect(alertError).toHaveBeenCalledTimes(1);
+    expect(alertError).toHaveBeenCalledWith('api.connection.unavailable');
+  });
+
+  it('identifies non-JSON responses without displaying raw HTML or an unexpected-error toast', async () => {
+    const { alertError } = require('src/helper/helper');
+    const { fetchBaseQuery } = require('@reduxjs/toolkit/query/react');
+    fetchBaseQuery.mockImplementation(() => jest.fn().mockResolvedValue({ error: { status: 'PARSING_ERROR', originalStatus: 200, data: '<html>upstream failure</html>', error: 'invalid JSON' } }));
+    const { fetchWithIntercept } = require('./baseApi');
+    await expect(fetchWithIntercept('/api/test', {} as any, {} as any)).rejects.toBe('<html>upstream failure</html>');
+    expect(alertError).toHaveBeenCalledWith('api.response.invalid');
+  });
+
   it('translates invalid regex responses and preserves their filter error message', async () => {
     const { alertError } = require('src/helper/helper');
     const { fetchBaseQuery } = require('@reduxjs/toolkit/query/react');
@@ -113,7 +134,7 @@ describe('fetchWithIntercept', () => {
     window.removeEventListener('dca-session-expired', listener);
   });
 
-  it('falls back to a generic error when neither data nor structured error details exist', async () => {
+  it('identifies an empty response when neither data nor structured error details exist', async () => {
     const { alertError } = require('src/helper/helper');
     const { fetchBaseQuery } = require('@reduxjs/toolkit/query/react');
     fetchBaseQuery.mockImplementation(() => jest.fn().mockResolvedValue({
@@ -124,7 +145,7 @@ describe('fetchWithIntercept', () => {
     const { fetchWithIntercept } = require('./baseApi');
 
     await expect(fetchWithIntercept('/api/test', {} as any, {} as any)).rejects.toThrow('empty response data');
-    expect(alertError).toHaveBeenCalledWith('Unexpected server error');
+    expect(alertError).toHaveBeenCalledWith('api.response.empty');
   });
 
   it('does not report aborted fetches as unexpected server errors', async () => {

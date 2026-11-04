@@ -61,3 +61,20 @@ describe('useAdditionalColumnOptions', () => {
     expect(second.result.current.translatedColumns.datakit_version.isVisible).toBe(true);
   });
 });
+
+
+it('migrates and changes AIX column preferences without touching DataKit preferences', () => {
+  localStorage.clear();
+  const native = JSON.stringify({ ip: { key: 'ip', isVisible: false } });
+  localStorage.setItem('datakit_columns', native);
+  const aix = renderHook(() => useAdditionalColumnOptions('datakitaix_columns'));
+  act(() => aix.result.current.handleColumnToggle('environment'));
+  expect(aix.result.current.translatedColumns.environment.isVisible).toBe(true);
+  expect(localStorage.getItem('datakit_columns')).toBe(native);
+  expect(localStorage.getItem('datakit_columns_schema')).toBeNull();
+  expect(localStorage.getItem('datakitaix_columns_schema')).toBe('2');
+  aix.unmount();
+  const normal = renderHook(() => useAdditionalColumnOptions());
+  expect(normal.result.current.translatedColumns.environment.isVisible).toBe(false);
+  expect(normal.result.current.translatedColumns.ip.isVisible).toBe(false);
+});

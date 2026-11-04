@@ -36,6 +36,10 @@ const sampleCfg = `
   # GKE Autopilot Cloud API mode. Authentication uses Workload Identity through
   # the GKE metadata server; project, cluster, and location are auto-discovered.
   # gcp_cloud_api_enabled        = false
+  # Cloud container CPU/memory capacity comes from Kubernetes Node Capacity
+  # (requires get nodes), cached for 5m, up to 4096 nodes; failed GETs for 30s.
+  # Memory usage is Google's non-evictable memory. Missing usage/capacity omits
+  # the corresponding percentage; a real zero usage sample is preserved.
   # Optional overrides for cross-project or non-standard collection:
   # gcp_project_id               = "my-project"
   # gcp_cluster_name             = "my-autopilot-cluster"
@@ -45,6 +49,16 @@ const sampleCfg = `
   # enable_gcp_cloud_logging     = true
   # gcp_cloud_logging_lookback   = "2m"
   # gcp_cloud_logging_overlap    = "2m"
+
+  # Optional LogEntry metadata becomes fields, never tags. Empty exact
+  # allowlists forward no labels/HTTP members (not resource.labels).
+  # gcp_cloud_logging_metadata_enabled = false
+  # gcp_cloud_logging_label_keys = [] # e.g. ["app"]
+  # gcp_cloud_logging_http_fields = [] # e.g. ["requestUrl", "status"]
+  # Encoded byte limits; oversized items are omitted whole and reported in
+  # gcp_metadata_omitted. Non-positive limits use defaults.
+  # gcp_cloud_logging_metadata_max_item_bytes = 4096 # capped at 65536
+  # gcp_cloud_logging_metadata_max_total_bytes = 16384 # range 2048..262144
 
   # Feature toggles
   enable_container_metric = true  # Collect container metrics

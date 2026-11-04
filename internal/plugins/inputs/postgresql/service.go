@@ -79,7 +79,8 @@ func (p *SQLService) Start() (err error) {
 
 	config, err := pgxpool.ParseConfig(p.Address)
 	if err != nil {
-		return fmt.Errorf("parse config error: %w", err)
+		// Do not expose the original connection string or nested parser error.
+		return fmt.Errorf("invalid PostgreSQL connection configuration; check address syntax and connection options")
 	}
 	config.MaxConns = 5
 	ctx, cancel := context.WithTimeout(context.Background(), p.timeoutDuration())

@@ -219,7 +219,7 @@ export async function reloadSNMPDatakit(datakit: IDatakit): Promise<SNMPProfileR
 }
 
 export async function saveDatakitConfig(datakit: IDatakit, { path, config, isNew, inputName, isForce }): Promise<DatakitResponse<any>> {
-  const [err, data] = await datakitApi(datakit).post(apiPath.datakit.saveConfig, {
+  const [err, data] = await datakitApi(datakit).post(datakit.os === 'aix' ? "/api/datakitaix/saveConfig" : apiPath.datakit.saveConfig, {
     path,
     config,
     isNew,
@@ -248,7 +248,9 @@ export async function deleteDatakitConfig(datakit: IDatakit, { path, inputName }
 }
 
 export async function getDatakitConfig(datakit: IDatakit, path: string): Promise<DatakitResponse<any>> {
-  const [err, data] = await datakitApi(datakit).get(apiPath.datakit.getConfig, { path })
+  const params: Record<string, unknown> = { path }
+  if (datakit.os === 'aix') params.with_path = true
+  const [err, data] = await datakitApi(datakit).get(datakit.os === 'aix' ? "/api/datakitaix/getConfig" : apiPath.datakit.getConfig, params)
 
   if (err) {
     return [getMsg(err), null]

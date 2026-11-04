@@ -46,7 +46,7 @@ proxy -->> dw: Proxy request to DataWay
 
 - 或者准备配置好正向代理的 Nginx
 
-!!! warning "请使用完整的代理安装命令"
+???+ warning "请使用完整的代理安装命令"
 
     请以本节完整命令为基础，替换代理地址、端口和工作空间的 `DK_DATAWAY`（含 Token），不要仅在 Studio 复制的普通安装命令中追加 `HTTPS_PROXY`。
 

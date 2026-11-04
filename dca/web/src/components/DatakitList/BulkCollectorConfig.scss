@@ -1,0 +1,59 @@
+.bulk-collector-config {
+  padding-bottom: 0;
+  .ant-modal-content { display: flex; flex-direction: column; max-height: calc(100dvh - 48px); padding: 20px 24px; overflow: hidden; }
+  .ant-modal-header { flex: none; margin: 0; padding-bottom: 14px; border-bottom: 1px solid var(--ant-color-border-secondary, #f0f0f0); }
+  .ant-modal-body { display: flex; flex-direction: column; gap: 16px; min-height: 0; overflow-y: auto; padding: 14px 0; scrollbar-gutter: stable; }
+  .ant-modal-footer { flex: none; margin: 0; padding-top: 14px; border-top: 1px solid var(--ant-color-border-secondary, #f0f0f0); }
+  .bulk-config-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .bulk-config-scope { align-items: flex-start; flex-wrap: nowrap; }
+  .bulk-config-scope-hosts { display: flex; align-items: center; gap: 12px; min-width: 0; flex-wrap: wrap; }
+  .bulk-config-source { padding: 10px 12px; border: 1px solid var(--ant-color-border-secondary, #f0f0f0); border-radius: 6px; background: var(--ant-color-fill-alter, #fafafa);
+    > .ant-typography { font-size: 12px; }
+    .ant-select { min-width: 104px; max-width: 240px; }
+  }
+  .ant-form-item { margin-bottom: 14px; }
+  .bulk-config-fields { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) minmax(0,2fr); gap: 16px; }
+  .bulk-config-editor-heading { min-height: 36px; padding: 6px 10px; border-bottom: 1px solid var(--ant-color-border-secondary, #f0f0f0); }
+  .bulk-config-editor-label { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-width: 0;
+    code { overflow-wrap: anywhere; }
+  }
+  .bulk-config-code { border: 1px solid var(--ant-color-border, #d9d9d9); border-radius: 6px; overflow: hidden; margin-bottom: 14px; }
+  .bulk-config-editor { height: clamp(180px, 27vh, 280px);
+    .CodeMirror { height: 100%; font: 13px/1.8 Consolas, monospace; }
+  }
+  .bulk-config-apply { margin-bottom: 0;
+    .ant-form-item-row { display: grid; grid-template-columns: 80px minmax(0,1fr); align-items: start; }
+    .ant-form-item-label { padding: 0; text-align: left; }
+    .ant-form-item-extra { min-height: 0; margin-top: 4px; font-size: 12px; }
+  }
+  .bulk-config-notice { padding: 10px 12px;
+    .ant-alert-icon { margin-inline-end: 10px; font-size: 16px; }
+    .ant-alert-message { font-size: 13px; }
+    .ant-alert-description { font-size: 12px; line-height: 1.7; }
+  }
+  .bulk-config-diff { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 16px;
+    section { min-width: 0; }
+    pre { margin: 8px 0 0; padding: 12px; max-height: 350px; min-height: 120px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--ant-color-border, #d9d9d9); border-radius: 6px; font: 12px/1.8 Consolas, monospace; }
+    .bulk-config-removed { color: var(--ant-color-error-text, #a61d24); background: var(--ant-color-error-bg, #fff1f0); }
+    .bulk-config-added { color: var(--ant-color-success-text, #237804); background: var(--ant-color-success-bg, #f6ffed); }
+  }
+  .bulk-config-targets { display: flex; flex-wrap: wrap; gap: 4px; max-height: 64px; overflow: auto;
+    .ant-tag { margin: 0; }
+  }
+  .bulk-config-task-tabs .ant-tabs-nav { margin-bottom: 0; }
+  .bulk-config-task-label { display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere;
+    > .ant-typography-secondary { font: 12px/1.6 Consolas, monospace; }
+  }
+  .bulk-config-task-progress { min-width: 180px;
+    .ant-typography { font-size: 12px; }
+    .ant-progress { display: block; margin: 2px 0; line-height: 1; }
+  }
+  @media(max-width: 700px) {
+    .ant-modal-content { padding: 16px; }
+    .bulk-config-fields, .bulk-config-diff { grid-template-columns: 1fr; gap: 0; }
+    .bulk-config-editor-heading { gap: 6px; }
+    .bulk-config-apply .ant-form-item-row { grid-template-columns: 1fr; gap: 6px; }
+    .bulk-config-source .ant-select { max-width: 180px; }
+    .ant-radio-wrapper { margin-inline-end: 12px; }
+  }
+}

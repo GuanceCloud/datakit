@@ -160,6 +160,6 @@ describe('BlackList', () => {
     renderBlackList();
 
     fireEvent.click(await screen.findByText('help'));
-    expect(mockWindowOpen).toHaveBeenCalledWith('https://docs.example.com/management/overall-blacklist/');
+    expect(mockWindowOpen).toHaveBeenCalledWith('/docs/guance/management/overall-blacklist/');
   });
 });

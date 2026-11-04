@@ -38,6 +38,7 @@ type containerCollector struct {
 
 	podMetadata                podMetadataProvider
 	podCacheMissWarningLimiter *rate.Limiter
+	cloudNodeCapacity          *cloudNodeCapacityCache
 
 	localNodeName        string
 	maxConcurrent        int
@@ -78,6 +79,14 @@ func newECSFargate(ipt *Input, agentURL string) (Collector, error) {
 }
 
 func newGCPCloudMonitoringCollector(ipt *Input, httpClient *http.Client, k8sClient k8sclient.Client) (Collector, error) {
+	var nodeCapacity *cloudNodeCapacityCache
+	if k8sClient != nil {
+		var err error
+		nodeCapacity, err = newCloudNodeCapacityCache(k8sClient.GetNodes())
+		if err != nil {
+			return nil, err
+		}
+	}
 	r, err := gcpmonitoring.NewRuntime(gcpmonitoring.Config{
 		ProjectID:   ipt.GCPProjectID,
 		ClusterName: ipt.GCPClusterName,
@@ -97,10 +106,11 @@ func newGCPCloudMonitoringCollector(ipt *Input, httpClient *http.Client, k8sClie
 	tags["gcp_project_id"] = ipt.GCPProjectID
 	tags["gcp_location"] = ipt.GCPClusterLocation
 	return &containerCollector{
-		ipt:           ipt,
-		runtime:       r,
-		podMetadata:   newAPIPodMetadataProvider(k8sClient),
-		maxConcurrent: ipt.ContainerMaxConcurrent,
+		ipt:               ipt,
+		runtime:           r,
+		podMetadata:       newAPIPodMetadataProvider(k8sClient),
+		cloudNodeCapacity: nodeCapacity,
+		maxConcurrent:     ipt.ContainerMaxConcurrent,
 
 		enableCollectLogging:          false,
 		enableExtractK8sLabelAsTagsV1: ipt.EnableExtractK8sLabelAsTags,

@@ -76,10 +76,8 @@ const initialState: ColumnState = {
   },
 }
 
-const storageColumnsKey = "datakit_columns";
-const storageSchemaKey = "datakit_columns_schema";
-
-const loadColumns = (): ColumnState => {
+const loadColumns = (storageColumnsKey: string): ColumnState => {
+  const storageSchemaKey = storageColumnsKey + "_schema";
   const columnsString = localStorage.getItem(storageColumnsKey);
   if (columnsString) {
     try {
@@ -99,8 +97,9 @@ const loadColumns = (): ColumnState => {
   return initialState;
 }
 
-export const useAdditionalColumnOptions = () => {
-  const [newColumns, setNewColumns] = useState<ColumnState>(loadColumns);
+export const useAdditionalColumnOptions = (storageColumnsKey = "datakit_columns") => {
+  const storageSchemaKey = storageColumnsKey + "_schema";
+  const [newColumns, setNewColumns] = useState<ColumnState>(() => loadColumns(storageColumnsKey));
   const [translatedColumns, setTranslatedColumns] = useState<ColumnState>(newColumns);
   const handleColumnToggle = (key: string) => {
     const columns = { ...newColumns, [key]: { ...newColumns[key], isVisible: !newColumns[key].isVisible } };

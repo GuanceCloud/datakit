@@ -452,6 +452,16 @@ func taskErrorForLog(task dt.ITask, err error) string {
 	if err == nil {
 		return ""
 	}
+	if task != nil && task.Class() == dt.ClassDNS {
+		// Template and validation errors can echo credentials. Only known
+		// configuration-independent errors are safe to include verbatim.
+		switch err.Error() {
+		case "invalid token", "token is required", "invalid post url":
+			return err.Error()
+		default:
+			return "DNS task execution failed"
+		}
+	}
 	if netPathTask, ok := task.(*dt.NetPathTask); ok {
 		return redactNetPathSecureText(netPathTask, err.Error())
 	}

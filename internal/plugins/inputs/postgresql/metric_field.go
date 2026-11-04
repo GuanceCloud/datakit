@@ -917,3 +917,45 @@ var dbmActivityMeasurementInfo = &inputs.MeasurementInfo{
 func (m dbmActivityMeasurement) Info() *inputs.MeasurementInfo {
 	return dbmActivityMeasurementInfo
 }
+
+type replicationStatsMeasurement struct{ inputMeasurement }
+
+func (m replicationStatsMeasurement) Info() *inputs.MeasurementInfo {
+	return &inputs.MeasurementInfo{Name: "postgresql_replication_stats", Desc: "PostgreSQL sender-side replication statistics (PostgreSQL 10+).", Cat: point.Metric,
+		Tags: map[string]interface{}{
+			"server":           inputs.NewTagInfo("The address of the server."),
+			"replication_role": inputs.NewTagInfo("Role of the sending node: master or standby."),
+			"wal_app_name":     inputs.NewTagInfo("Replication application name."),
+			"wal_state":        inputs.NewTagInfo("WAL sender state."),
+			"wal_sync_state":   inputs.NewTagInfo("Synchronization state: async, potential, sync or quorum."),
+			"wal_client_addr":  inputs.NewTagInfo("Address of the replication client."),
+			"slot_name":        inputs.NewTagInfo("Replication slot name, when present."),
+			"slot_type":        inputs.NewTagInfo("Replication slot type, when present."),
+		}, Fields: map[string]interface{}{
+			"backend_xmin_age": &inputs.FieldInfo{DataType: inputs.Float, Type: inputs.Gauge, Unit: inputs.NCount, Desc: "Age of the oldest transaction needed by this standby."},
+			"sent_lsn_delay":   &inputs.FieldInfo{DataType: inputs.Float, Type: inputs.Gauge, Unit: inputs.SizeByte, Desc: "Bytes between the local WAL reference position and the downstream sent position."},
+			"write_lsn_delay":  &inputs.FieldInfo{DataType: inputs.Float, Type: inputs.Gauge, Unit: inputs.SizeByte, Desc: "Bytes between the local WAL reference position and the downstream write position."},
+			"flush_lsn_delay":  &inputs.FieldInfo{DataType: inputs.Float, Type: inputs.Gauge, Unit: inputs.SizeByte, Desc: "Bytes between the local WAL reference position and the downstream flush position."},
+			"replay_lsn_delay": &inputs.FieldInfo{DataType: inputs.Float, Type: inputs.Gauge, Unit: inputs.SizeByte, Desc: "Bytes between the local WAL reference position and the downstream replay position."},
+			"wal_write_lag":    &inputs.FieldInfo{DataType: inputs.Float, Type: inputs.Gauge, Unit: inputs.DurationSecond, Desc: "Time for recent WAL to be written and acknowledged by the standby. NULL is reported as zero, following Datadog."},
+			"wal_flush_lag":    &inputs.FieldInfo{DataType: inputs.Float, Type: inputs.Gauge, Unit: inputs.DurationSecond, Desc: "Time for recent WAL to be flushed and acknowledged by the standby. NULL is reported as zero, following Datadog."},
+			"wal_replay_lag":   &inputs.FieldInfo{DataType: inputs.Float, Type: inputs.Gauge, Unit: inputs.DurationSecond, Desc: "Time for recent WAL to be replayed and acknowledged by the standby. NULL is reported as zero, following Datadog."},
+		}}
+}
+
+type walReceiverMeasurement struct{ inputMeasurement }
+
+func (m walReceiverMeasurement) Info() *inputs.MeasurementInfo {
+	return &inputs.MeasurementInfo{Name: "postgresql_wal_receiver", Desc: "PostgreSQL WAL receiver statistics (PostgreSQL 10+, excluding Aurora).", Cat: point.Metric,
+		Tags: map[string]interface{}{
+			"server":           inputs.NewTagInfo("The address of the server."),
+			"replication_role": inputs.NewTagInfo("Node role: master or standby."),
+			"status":           inputs.NewTagInfo("Receiver status, or disconnected if no receiver exists."),
+		}, Fields: map[string]interface{}{
+			"wal_receiver_connected":            &inputs.FieldInfo{DataType: inputs.Float, Type: inputs.Gauge, Unit: inputs.NCount, Desc: "Always 1. Connection state is represented by the status tag; disconnected is also emitted on primaries."},
+			"wal_receiver_received_timeline":    &inputs.FieldInfo{DataType: inputs.Float, Type: inputs.Gauge, Unit: inputs.NCount, Desc: "Timeline number of the received WAL."},
+			"wal_receiver_last_msg_send_age":    &inputs.FieldInfo{DataType: inputs.Float, Type: inputs.Gauge, Unit: inputs.DurationSecond, Desc: "Seconds since the last message was sent by the upstream."},
+			"wal_receiver_last_msg_receipt_age": &inputs.FieldInfo{DataType: inputs.Float, Type: inputs.Gauge, Unit: inputs.DurationSecond, Desc: "Seconds since the last message was received locally."},
+			"wal_receiver_latest_end_age":       &inputs.FieldInfo{DataType: inputs.Float, Type: inputs.Gauge, Unit: inputs.DurationSecond, Desc: "Seconds since the latest WAL end position was reported by the upstream."},
+		}}
+}

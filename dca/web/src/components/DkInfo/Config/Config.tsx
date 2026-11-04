@@ -1,3 +1,4 @@
+import { getDocURL } from 'src/helper/docURL'
 import { MouseEvent, useContext, useEffect, useState } from 'react'
 import { CaretRightOutlined, CaretDownOutlined, ExclamationCircleOutlined, EditOutlined, QuestionCircleFilled, FileTextOutlined } from '@ant-design/icons'
 import { Button, Input, message, Modal, Space, Tooltip, Typography } from 'antd'
@@ -14,7 +15,6 @@ import { IDatakitStat } from "src/store/type"
 import { useCanManageDatakit } from 'src/hooks/useIsAdmin'
 import EditorWorkspace from 'src/components/DCAEditor/EditorWorkspace'
 import { useTranslation } from 'react-i18next'
-import config from "src/config"
 import SNMPProfiles from './SNMPProfiles'
 
 
@@ -135,7 +135,7 @@ export default function Config() {
   const helpRedirect = () => {
     if (configSelected && configSelected.inputName) {
       let key = configSelected.inputName
-      window.open(`${config.docURL}/integrations/${key}/`)
+      window.open(getDocURL(`integrations/${key}/`))
     }
   }
 

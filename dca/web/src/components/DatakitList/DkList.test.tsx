@@ -3,6 +3,7 @@ import React from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 jest.mock('@standard-schema/utils', () => ({ SchemaError: class SchemaError extends Error {} }))
 const mockDispatch = jest.fn()
+const mockAIXVersion = jest.fn()
 const mockNavigate = jest.fn()
 const mockT = (key, params) => params?.count === undefined ? key : key + ':' + params.count
 const mockHost = { id: '1', host_name: 'sbc-one', os: 'linux', arch: 'amd64', status: 'running', version: '1.0', global_host_tags_string: '{"env":"prod","project":"SBC","region":"north"}' }
@@ -16,13 +17,14 @@ jest.mock('react-i18next', () => ({ useTranslation: () => ({ t: mockT }) }))
 jest.mock('src/store/baseApi', () => ({ getMsg: jest.fn() }))
 jest.mock('src/helper/helper', () => ({ ...jest.requireActual('src/helper/helper'), alertError: jest.fn() }))
 jest.mock('src/pages/Dashboard/Dashboard', () => ({ DashboardContext: require('react').createContext({ currentWorkspace: { uuid: 'workspace-1' }, latestDatakitVersions: {} }), getOSIcon: () => '' }))
-jest.mock('src/store/datakitApi', () => ({ useLazyGetDatakitListQuery: () => [mockQuery, { isFetching: false }], useLazyGetHostSelectionQuery: () => [mockResolve] }))
+jest.mock('src/store/datakitApi', () => ({ useLazyGetDatakitAIXVersionQuery: () => [mockAIXVersion, { currentData: { success: true, content: { version: "1.0.1" } } }], useLazyGetDatakitListQuery: () => [mockQuery, { isFetching: false }], useLazyGetHostSelectionQuery: () => [mockResolve] }))
 jest.mock('./HostFilters', () => ({
   ...jest.requireActual('./HostFilters'),
   HostFilters: ({ onChange }) => <button onClick={() => onChange('tag:env', ['prod'])}>filter-prod</button>,
   HostTags: () => <span>tags</span>
 }))
 jest.mock('./BulkHostOperation', () => ({ BulkHostOperation: ({ hosts }) => <div data-testid="bulk-targets">{hosts.map(host => host.id).join(',')}</div> }))
+jest.mock('./BulkCollectorConfig', () => ({ __esModule: true, default: ({ hosts, history }) => <div data-testid="config-targets">{history ? 'history' : hosts.map(host => host.id).join(',')}</div> }))
 jest.mock('../DatakitStatus/DatakitStatus', () => () => <span>running</span>)
 jest.mock('./AdditionalColumnOptions/AdditionColumnOptions', () => ({ AdditionColumnOptions: () => <span>columns</span> }))
 jest.mock('antd', () => {
@@ -52,6 +54,18 @@ describe('host selection scope', () => {
     jest.clearAllMocks()
     mockQuery.mockImplementation(() => ({ unwrap: () => Promise.resolve({ success: true, content: { data: [mockHost], pageInfo: { totalCount: 26 } } }) }))
     mockResolve.mockImplementation(() => ({ unwrap: () => Promise.resolve({ success: true, content: [mockHost, { ...mockHost, id: '7', host_name: 'sbc-seven' }] }) }))
+  })
+  it('opens collector configuration for explicit selected hosts and history without selecting hosts', async () => {
+    const page = render(<HostExplorer />)
+    await screen.findByText('select-1')
+    fireEvent.click(screen.getByText('select-1'))
+    fireEvent.click(screen.getByText('bulk_config.menu'))
+    expect(screen.getByTestId('config-targets')).toHaveTextContent('1')
+    page.unmount()
+    render(<HostExplorer />)
+    await screen.findByText('select-1')
+    fireEvent.click(screen.getByText('bulk_config.history'))
+    expect(screen.getByTestId('config-targets')).toHaveTextContent('history')
   })
   it('resolves filtered IDs and clears them when filters change', async () => {
     render(<HostExplorer />)
@@ -254,4 +268,49 @@ describe('server-paginated host rows', () => {
    log.mockRestore()
   }
  })
+})
+
+
+describe('AIX host explorer isolation', () => {
+  const aix = { ...mockHost, id: 'aix-1', host_name: 'aix-host', os: 'aix', arch: 'ppc64', version: '1.0.0', workspace_uuid: 'workspace-1' }
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockQuery.mockImplementation(() => ({ unwrap: async () => ({ success: true, content: {
+      data: [mockHost, aix, { ...aix, id: 'other', host_name: 'other-workspace', workspace_uuid: 'workspace-2' }],
+      hasAIX: true, pageInfo: { totalCount: 26 }
+    } }) }))
+  })
+  it('uses AIX queries, state, management route and selected-host operations', async () => {
+    render(<HostExplorer agentType="datakitaix" />)
+    await screen.findByText('aix-host')
+    expect(screen.queryByText('bulk_config.menu')).not.toBeInTheDocument()
+    expect(screen.queryByText('bulk_config.profile_menu')).not.toBeInTheDocument()
+    expect(screen.queryByText('bulk_config.history')).not.toBeInTheDocument()
+    expect(mockQuery).toHaveBeenCalledWith(expect.objectContaining({ agentType: 'datakitaix', workspaceUUID: 'workspace-1' }))
+    expect(mockAIXVersion).toHaveBeenCalled()
+    expect(screen.queryByText('sbc-one')).not.toBeInTheDocument()
+    expect(screen.queryByText('other-workspace')).not.toBeInTheDocument()
+    expect(mockDispatch).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('management'))
+    expect(mockNavigate).toHaveBeenCalledWith('/dashboard/aix/aix-1/config')
+    fireEvent.click(screen.getByText('select-aix-1'))
+    expect(screen.queryByText('host_explorer.select_matching:26')).not.toBeInTheDocument()
+    fireEvent.click(screen.getAllByText('host_explorer.bulk_restart')[0])
+    expect(screen.getByTestId('bulk-targets')).toHaveTextContent('aix-1')
+    expect(mockResolve).not.toHaveBeenCalled()
+  })
+  it('keeps the native list and version source separate while exposing the workspace AIX entry', async () => {
+    render(<HostExplorer />)
+    await screen.findByText('sbc-one')
+    expect(screen.queryByText('aix-host')).not.toBeInTheDocument()
+    expect(mockAIXVersion).not.toHaveBeenCalled()
+    expect(mockDispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'datakit/update', payload: [expect.objectContaining({ id: '1' })] }))
+    fireEvent.click(screen.getByText('DataKit AIX'))
+    expect(mockNavigate).toHaveBeenCalledWith('/dashboard/aix')
+  })
+  it('shows the AIX entry even when the current native page is empty', async () => {
+    mockQuery.mockImplementation(() => ({ unwrap: async () => ({ success: true, content: { data: [], hasAIX: true, pageInfo: { totalCount: 0 } } }) }))
+    render(<HostExplorer />)
+    expect(await screen.findByText('DataKit AIX')).toBeInTheDocument()
+  })
 })

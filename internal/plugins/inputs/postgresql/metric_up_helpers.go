@@ -33,7 +33,7 @@ func (ipt *Input) getUpJob() string {
 func (ipt *Input) getUpInstance() string {
 	uu, err := url.Parse(ipt.Address)
 	if err != nil {
-		l.Errorf("Failed to parse address %s: %v", ipt.Address, err)
+		l.Errorf("Failed to parse address (host=%q port=%d): invalid PostgreSQL connection URL", ipt.host, ipt.port)
 		return ""
 	}
 	var host string

@@ -65,6 +65,8 @@ java \
 
 `dd.service` 的环境变量为 `DD_SERVICE`；不要把它写成 `dd.service.name`。也可以在进程启动环境中设置 `DD_AGENT_HOST`、`DD_TRACE_AGENT_PORT`、`DD_SERVICE`、`DD_ENV` 和 `DD_VERSION`。若设置了 `DD_TRACE_AGENT_URL` / `dd.trace.agent.url`，该 URL 通常优先于 host 与 port；请只保留一种目标配置。
 
+示例中的 `dd.logs.injection=true` 用于提供 MDC 日志关联值，业务日志仍需单独采集。扩展版从 `v1.68.2-ext` 起默认向文本日志 Pattern 补充关联字段；该功能及默认值不适用于任意原生版或历史 JAR，详见[日志 Pattern 注入](ddtrace-ext-java.md#log-pattern)。日志字段提取和 ID 格式要求见[日志与链路关联](ddtrace.md#log-correlation)。
+
 ### Kubernetes {#kubernetes}
 
 在 Kubernetes 中推荐使用 [DataKit Operator 注入 DDTrace](../operator-ddtrace.md)，由 Operator 负责向新建 Pod 注入 JAR、卷挂载和语言相关启动配置。修改 Operator 配置或 Pod 注解后，需要重新创建 Pod（例如执行 rollout restart）才会触发 webhook。
@@ -138,7 +140,7 @@ java -javaagent:/opt/dd-java-agent.jar \
 
 ## 参数解释 {#start-options}
 
-下表列出与 DataKit 接入最相关的参数。完整参数、版本要求和默认值以 [Datadog Java 配置文档](https://docs.datadoghq.com/tracing/trace_collection/library_config/java/){:target="_blank"} 为准。
+下表列出与 DataKit 接入最相关的参数。原生版的完整参数、版本要求和默认值见 [Datadog Java 配置文档](https://docs.datadoghq.com/tracing/trace_collection/library_config/java/){:target="_blank"}；扩展版的附加配置及默认值变更见 [Java 扩展说明](ddtrace-ext-java.md)和对应版本的[更新日志](ddtrace-ext-changelog.md)。
 
 | JVM 属性 | 环境变量 | 用途与 DataKit 接入建议 |
 | --- | --- | --- |
@@ -151,6 +153,7 @@ java -javaagent:/opt/dd-java-agent.jar \
 | `dd.trace.sample.rate` | `DD_TRACE_SAMPLE_RATE` | SDK 侧根 trace 采样率，范围 `0.0` 到 `1.0`。 |
 | `dd.trace.enabled` | `DD_TRACE_ENABLED` | 控制自动插桩和 trace 生成；排障时确认其不是 `false`。 |
 | `dd.logs.injection` | `DD_LOGS_INJECTION` | 向支持的日志框架注入 trace/span 关联字段；仍需单独配置日志采集。 |
+| `dd.logs.pattern.inject` | `DD_LOGS_PATTERN_INJECT` | 扩展版文本日志 Pattern 自动补充；`v1.68.1-ext` 默认关闭，`v1.68.2-ext` 起默认开启。 |
 | `dd.profiling.enabled` | `DD_PROFILING_ENABLED` | 开启 Continuous Profiling；需要 DataKit `profile` 采集器。 |
 | `dd.jmxfetch.enabled` | `DD_JMXFETCH_ENABLED` | 开启 JMXFetch；指标应发送到 DataKit StatsD `8125`。 |
 | `dd.trace.startup.logs`、`dd.trace.debug` | `DD_TRACE_STARTUP_LOGS`、`DD_TRACE_DEBUG` | 输出启动配置或调试日志。仅在排障期间临时开启。 |
@@ -172,6 +175,7 @@ java -javaagent:/opt/dd-java-agent.jar \
 1. 调用一个已知会经过 HTTP、数据库或 RPC 的接口，在 DataKit monitor 中确认 `/v0.3/traces`、`/v0.4/traces` 或 `/v0.5/traces` 有请求。
 1. Kubernetes 场景同时确认 Pod 模板中的 `JAVA_TOOL_OPTIONS`/启动命令、Agent 文件挂载、`DD_AGENT_HOST` 和 `DD_TRACE_AGENT_PORT`。
 1. 若 trace 存在但跨服务断开，检查各服务的透传协议和 [多链路串联](tracing-propagator.md) 配置。
+1. 若日志无法关联链路，检查日志是否已单独采集、关联字段是否已提取，以及 Trace ID 和 Span ID 的进制、位数是否与链路一致。
 
 ## 更多 {#more-reading}
 

@@ -6,5 +6,7 @@ export function migrateSessionState(state: PersistedState, cacheKey: string): Pr
   if (!state) return Promise.resolve(state);
   const restored = { ...state };
   delete (restored as Record<string, unknown>)[cacheKey];
+  // AIX lists now live only in the mounted page, not in persisted Redux state.
+  delete (restored as Record<string, unknown>).datakitaix;
   return Promise.resolve(restored);
 }

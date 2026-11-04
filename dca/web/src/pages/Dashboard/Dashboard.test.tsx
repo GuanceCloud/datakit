@@ -316,7 +316,7 @@ describe('Dashboard', () => {
     Object.assign(config, truewatchConfig);
     render(<DashboardForTest user={{ name: 'tester' }} setUserInfo={mockSetUserInfo} />);
     expect(screen.getByRole('img', { name: 'TrueWatch' })).toHaveAttribute('src', expect.stringContaining('icon-truewatch.png'));
-    expect(screen.getByRole('link', { name: 'Help' })).toHaveAttribute('href', 'https://docs.truewatch.com/datakit/dca');
+    expect(screen.getByRole('link', { name: 'Help' })).toHaveAttribute('href', '/docs/truewatch/datakit/dca');
     expect(screen.queryByText('Language')).not.toBeInTheDocument();
     expect(screen.getByText('outlet content')).toBeInTheDocument();
     fireEvent.click(screen.getByText('select-test-host'));

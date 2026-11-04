@@ -79,8 +79,7 @@ func ssoLoginHandler(c *gin.Context) {
 		return
 	}
 
-	c.SetCookie(cookieFrontToken, content.Token, 3600, "/", "", false, true)
-	c.SetCookie(cookieWorkspaceUUID, content.WorkspaceUUID, 3600, "/", "", false, true)
+	setSessionCookies(c, content.Token, content.WorkspaceUUID)
 
 	c.Header("Content-Type", "text/html; charset=utf-8")
 	c.Redirect(http.StatusTemporaryRedirect, "/dashboard")
@@ -97,6 +96,22 @@ func consoleHandler(name string) gin.HandlerFunc {
 			res, err := h.pipe(api[0], api[1], h.c.Request.Body)
 			if err != nil {
 				h.fatal(500, err.Error())
+				return
+			}
+			defer res.Body.Close() //nolint:errcheck
+
+			if name == accountPermissionsPath {
+				body, err := io.ReadAll(res.Body)
+				if err != nil {
+					h.fatal(500, "failed to read account permissions")
+					return
+				}
+				var response Response
+				if res.StatusCode == http.StatusOK && json.Unmarshal(body, &response) == nil && response.Success &&
+					(response.Code == 0 || response.Code == http.StatusOK) {
+					setSessionCookies(c, h.getCookie(cookieFrontToken), h.getCookie(cookieWorkspaceUUID))
+				}
+				c.Data(http.StatusOK, "application/json", body)
 				return
 			}
 
@@ -147,13 +162,15 @@ func consoleChangeWorkspaceHandler(c *gin.Context) {
 		return
 	}
 
-	c.SetCookie(cookieWorkspaceUUID, workspaceUUID, 3600, "/", "", false, true)
+	setSessionCookies(c, h.getCookie(cookieFrontToken), workspaceUUID)
 
 	h.success()
 }
 
 func consoleRedirectHandler(c *gin.Context) {
-	c.Redirect(http.StatusTemporaryRedirect, fmt.Sprintf("%s/integration/dca", consoleWebURL))
+	destination := fmt.Sprintf("%s/integration/dca", consoleWebURL)
+	c.Header("Cache-Control", "no-store")
+	c.Redirect(http.StatusTemporaryRedirect, destination)
 }
 
 func datakitLogDownladHandler(ctx *gin.Context) {
@@ -424,8 +441,10 @@ func getLastDatakitVersionsHandler(c *gin.Context) {
 }
 
 func fetchDatakitVersion(path string) (*version.VerInfo, error) {
-	versionURL := strings.TrimRight(staticBaseURL, "/") + path
+	return fetchVersionURL(strings.TrimRight(staticBaseURL, "/") + path)
+}
 
+func fetchVersionURL(versionURL string) (*version.VerInfo, error) {
 	req, err := http.NewRequest(http.MethodGet, versionURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create request for %s: %w", versionURL, err)
@@ -666,6 +685,11 @@ func getHandler(action string) gin.HandlerFunc {
 			h.fatal(400, "datakit not found")
 			return
 		}
+		if datakit.OS == "aix" && action != ws.RestartDatakitAction && action != ws.UpgradeDatakitAction &&
+			action != ws.GetDatakitConfigAction && action != ws.SaveDatakitConfigAction {
+			h.fatal(400, "action is not supported by DataKit AIX")
+			return
+		}
 		res, err := Manager.Action(action, datakit, ctx)
 		if err != nil {
 			if errors.Is(err, ErrDatakitOffline) {
@@ -749,6 +773,11 @@ func datakitSearchValueHandler(c *gin.Context) {
 		return
 	}
 
+	condition, err := agentTypeCondition(requestAgentType(c))
+	if err != nil {
+		h.fatal(400, err.Error())
+		return
+	}
 	searchValues := map[string][]string{}
 
 	// get host and os values
@@ -758,7 +787,7 @@ func datakitSearchValueHandler(c *gin.Context) {
 	for _, field := range fields {
 		res := []fieldValue{}
 		if err := datakitDB.Select(
-			fmt.Sprintf("select distinct %s as value from datakit where workspace_uuid=?", field),
+			fmt.Sprintf("select distinct %s as value from datakit where workspace_uuid=? and %s", field, condition),
 			&res, workspaceUUID); err != nil {
 			l.Errorf("failed to query %s: %s", field, err.Error())
 			h.fatal(500, fmt.Sprintf("failed to query %s", field))
@@ -772,7 +801,7 @@ func datakitSearchValueHandler(c *gin.Context) {
 
 	// get global tags values
 	globalHostTagsRes := []globalHostTagValue{}
-	if err := datakitDB.Select("select distinct t.key,value from global_host_tags,json_each(global_host_tags.tags) as t where workspace_uuid=?",
+	if err := datakitDB.Select("select distinct t.key,value from global_host_tags,json_each(global_host_tags.tags) as t where workspace_uuid=? and conn_id in (select conn_id from datakit where "+condition+")",
 		&globalHostTagsRes, workspaceUUID); err != nil {
 		l.Errorf("failed to query tag: %s", err.Error())
 		h.fatal(500, "failed to query tag")
@@ -812,9 +841,9 @@ func datakitByIDHandler(c *gin.Context) {
 
 	var res []*ws.DataKit
 	if connIDs := c.Query("conn_ids"); connIDs != "" {
-		res, err = getDatakitsByConnection(connIDs, workspaceUUID)
+		res, err = getDatakitsByConnection(connIDs, workspaceUUID, requestAgentType(c))
 	} else {
-		res, err = getDatakits(idStr, workspaceUUID)
+		res, err = getDatakits(idStr, workspaceUUID, requestAgentType(c))
 	}
 	if err != nil {
 		l.Errorf("failed to query datakit list: %s", err.Error())
@@ -825,10 +854,17 @@ func datakitByIDHandler(c *gin.Context) {
 	h.success(datakitListItemsPtr(res))
 }
 
-func getDatakits(idStr, workspaceUUID string) ([]*ws.DataKit, error) {
+func getDatakits(idStr, workspaceUUID string, agentTypes ...string) ([]*ws.DataKit, error) {
 	query := "select * from datakit where workspace_uuid=?"
 
 	values := []interface{}{workspaceUUID}
+	if len(agentTypes) > 0 {
+		condition, err := agentTypeCondition(agentTypes[0])
+		if err != nil {
+			return nil, err
+		}
+		query += " and " + condition
+	}
 
 	if idStr != "all" {
 		ids := strings.Split(idStr, ",")
@@ -881,7 +917,7 @@ func datakitOperationHandler(c *gin.Context) {
 		return
 	}
 
-	datakits, err := getDatakits(idStr, workspaceUUID)
+	datakits, err := getDatakits(idStr, workspaceUUID, requestAgentType(c))
 	if err != nil {
 		h.fatal(http.StatusInternalServerError, fmt.Sprintf("failed to query datakit list: %s", err.Error()))
 		return
@@ -892,7 +928,11 @@ func datakitOperationHandler(c *gin.Context) {
 			l.Infof("Operation is not allowed, current status is %s", dk.Status.String())
 			continue
 		}
-		if _, err := Manager.Action(action, dk, c); err != nil {
+		operationAction := action
+		if dk.OS == "aix" && operationType == "reload" {
+			operationAction = ws.RestartDatakitAction
+		}
+		if _, err := Manager.Action(operationAction, dk, c); err != nil {
 			h.fatal(http.StatusInternalServerError, fmt.Sprintf("failed to %s datakit: %s", action, err.Error()))
 			return
 		}
@@ -993,9 +1033,16 @@ func datakitListHandler(c *gin.Context) {
 		return
 	}
 
-	whereSQL, whereValues, err := getWhereSQL(workspaceUUID, filter, search)
+	whereSQL, whereValues, err := getWhereSQL(workspaceUUID, filter, search, requestAgentType(c))
 	if err != nil {
 		h.failHostFilter(err)
+		return
+	}
+
+	var aixRows []int
+	if err := datakitDB.Select("select count(*) from datakit where workspace_uuid=? and os='aix' and updated_at > ?",
+		&aixRows, workspaceUUID, time.Now().Add(-maxUpdatedAtInterval).UnixMilli()); err != nil {
+		h.fatal(500, "failed to query AIX presence")
 		return
 	}
 
@@ -1034,7 +1081,8 @@ func datakitListHandler(c *gin.Context) {
 
 end:
 	h.success(pageContent{
-		Data: datakitListItems(res),
+		HasAIX: len(aixRows) > 0 && aixRows[0] > 0,
+		Data:   datakitListItems(res),
 		PageInfo: pageInfo{
 			Count:      len(res),
 			PageIndex:  pageIndexNum,
@@ -1044,6 +1092,6 @@ end:
 	})
 }
 
-func getWhereSQL(workspaceUUID, filter, search string) (string, []any, error) {
-	return hostWhereSQL(workspaceUUID, filter, search)
+func getWhereSQL(workspaceUUID, filter, search string, agentTypes ...string) (string, []any, error) {
+	return hostWhereSQL(workspaceUUID, filter, search, agentTypes...)
 }

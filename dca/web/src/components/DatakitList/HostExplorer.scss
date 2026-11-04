@@ -1,6 +1,13 @@
 .host-explorer { padding: 20px 24px; color: #202936; min-height: 100%; background: #f5f7fa; box-sizing: border-box; }
 .host-breadcrumb { color: #8a94a3; font-size: 12px; margin-bottom: 14px; }
 .host-heading { margin-bottom: 20px; h1 { margin: 0 0 5px; font-size: 24px; font-weight: 600; } }
+.host-heading-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
+.host-type-switch.ant-btn {
+  display: inline-flex; align-items: center; gap: 8px; margin-bottom: 5px; padding: 0 10px;
+  border-radius: 6px; font-size: 13px; box-shadow: none;
+  .host-type-label { color: #8590a1; padding-right: 8px; border-right: 1px solid #e0e5ed; font-weight: 400; }
+  .anticon { margin-left: 4px; font-size: 10px; }
+}
 .host-muted { color: #8590a1; font-size: 12px; }
 .host-toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 12px; > .ant-input-affix-wrapper { flex: 1; max-width: 650px; } }
 .host-toolbar-spacer { flex: 1; }

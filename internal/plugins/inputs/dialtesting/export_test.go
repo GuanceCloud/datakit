@@ -35,7 +35,7 @@ func TestExportHelpers(t *testing.T) {
 
 	t.Run("env docs are prefixed and complete", func(t *testing.T) {
 		envs := ipt.GetENVDoc()
-		if !assert.Len(t, envs, 17) {
+		if !assert.Len(t, envs, 20) {
 			return
 		}
 
@@ -51,26 +51,34 @@ func TestExportHelpers(t *testing.T) {
 		assert.Equal(t, "browser.engine", envs[5].ConfField)
 		assert.Equal(t, "ENV_INPUT_DIALTESTING_BROWSER_ENGINE_PATH", envs[6].ENVName)
 		assert.Equal(t, "browser.engine_path", envs[6].ConfField)
-		assert.Equal(t, "ENV_INPUT_DIALTESTING_BROWSER_CA_CERT_FILE", envs[7].ENVName)
-		assert.Equal(t, "browser.ca_cert_file", envs[7].ConfField)
-		assert.Equal(t, "ENV_INPUT_DIALTESTING_BROWSER_CA_CERT_DIR", envs[8].ENVName)
-		assert.Equal(t, "browser.ca_cert_dir", envs[8].ConfField)
-		assert.Equal(t, "ENV_INPUT_DIALTESTING_BROWSER_PROXY_URL", envs[9].ENVName)
-		assert.Equal(t, "browser.proxy_url", envs[9].ConfField)
-		assert.Equal(t, "ENV_INPUT_DIALTESTING_BROWSER_MAX_CONCURRENCY", envs[10].ENVName)
-		assert.Equal(t, "browser.max_concurrency", envs[10].ConfField)
+		assert.Equal(t, "ENV_INPUT_DIALTESTING_BROWSER_LOAD_IMAGES", envs[7].ENVName)
+		assert.Equal(t, "browser.load_images", envs[7].ConfField)
+		assert.Equal(t, "ENV_INPUT_DIALTESTING_BROWSER_LOAD_FONTS", envs[8].ENVName)
+		assert.Equal(t, "browser.load_fonts", envs[8].ConfField)
+		assert.Equal(t, "ENV_INPUT_DIALTESTING_BROWSER_CA_CERT_FILE", envs[9].ENVName)
+		assert.Equal(t, "browser.ca_cert_file", envs[9].ConfField)
+		assert.Equal(t, "ENV_INPUT_DIALTESTING_BROWSER_CA_CERT_DIR", envs[10].ENVName)
+		assert.Equal(t, "browser.ca_cert_dir", envs[10].ConfField)
+		assert.Equal(t, "ENV_INPUT_DIALTESTING_BROWSER_PROXY_URL", envs[11].ENVName)
+		assert.Equal(t, "browser.proxy_url", envs[11].ConfField)
+		assert.Equal(t, "ENV_INPUT_DIALTESTING_BROWSER_MAX_CONCURRENCY", envs[12].ENVName)
+		assert.Equal(t, "browser.max_concurrency", envs[12].ConfField)
 
-		assert.Equal(t, "ENV_DIALTESTING_DEBUG_MAX_CONCURRENT_RUNS", envs[11].ENVName)
-		assert.Equal(t, "Int", envs[11].Type)
-		assert.Equal(t, "`100`", envs[11].Default)
-		assert.Equal(t, "`-`", envs[11].ConfField)
-		assert.Equal(t, "ENV_DIALTESTING_DEBUG_MAX_QUEUED_RUNS", envs[12].ENVName)
-		assert.Equal(t, "ENV_DIALTESTING_DEBUG_MAX_QUEUE_WAIT", envs[13].ENVName)
-		assert.Equal(t, "Duration", envs[13].Type)
-		assert.Equal(t, "`3m`", envs[13].Default)
-		assert.Equal(t, "ENV_DIALTESTING_DEBUG_RESULT_TTL", envs[14].ENVName)
-		assert.Equal(t, "ENV_DIALTESTING_DEBUG_MAX_LONG_POLL_WAIT", envs[15].ENVName)
-		assert.Equal(t, "ENV_DIALTESTING_DEBUG_MAX_RETAINED_TERMINAL_RUNS", envs[16].ENVName)
-		assert.Equal(t, "`2000`", envs[16].Default)
+		assert.Equal(t, "ENV_INPUT_DIALTESTING_BROWSER_ALLOW_NO_SANDBOX", envs[13].ENVName)
+		assert.Equal(t, "browser.allow_no_sandbox", envs[13].ConfField)
+		assert.Equal(t, "`true`", envs[13].Default)
+
+		assert.Equal(t, "ENV_DIALTESTING_DEBUG_MAX_CONCURRENT_RUNS", envs[14].ENVName)
+		assert.Equal(t, "Int", envs[14].Type)
+		assert.Equal(t, "`100`", envs[14].Default)
+		assert.Equal(t, "`-`", envs[14].ConfField)
+		assert.Equal(t, "ENV_DIALTESTING_DEBUG_MAX_QUEUED_RUNS", envs[15].ENVName)
+		assert.Equal(t, "ENV_DIALTESTING_DEBUG_MAX_QUEUE_WAIT", envs[16].ENVName)
+		assert.Equal(t, "Duration", envs[16].Type)
+		assert.Equal(t, "`3m`", envs[16].Default)
+		assert.Equal(t, "ENV_DIALTESTING_DEBUG_RESULT_TTL", envs[17].ENVName)
+		assert.Equal(t, "ENV_DIALTESTING_DEBUG_MAX_LONG_POLL_WAIT", envs[18].ENVName)
+		assert.Equal(t, "ENV_DIALTESTING_DEBUG_MAX_RETAINED_TERMINAL_RUNS", envs[19].ENVName)
+		assert.Equal(t, "`2000`", envs[19].Default)
 	})
 }

@@ -184,41 +184,47 @@ func TestInsecureSkipVerify(t *testing.T) {
 	}
 }
 
-func runTestClientConnections(t *testing.T, host string, tc *testClientConnectionsCase) {
+func runTestClientConnections(t *testing.T, host string, tc *testClientConnectionsCase, nreq int) {
 	t.Helper()
 
 	wg := sync.WaitGroup{}
 
-	nreq := 100
-
 	wg.Add(tc.nclients)
 	for i := 0; i < tc.nclients; i++ {
+		var cli *http.Client
+		if tc.defaultOptions {
+			cli = &http.Client{}
+		} else {
+			cli = Cli(nil)
+		}
+		defer cli.CloseIdleConnections()
+
 		go func() {
 			defer wg.Done()
-			var cli *http.Client
-			if tc.defaultOptions {
-				cli = &http.Client{}
-			} else {
-				cli = Cli(nil)
-			}
 
 			for j := 0; j < nreq; j++ {
 				for u, m := range reqs {
 					req, err := http.NewRequest(m, host+u, nil)
 					if err != nil {
 						t.Error(err)
+						return
 					}
 
 					resp, err := cli.Do(req)
 					if err != nil {
 						t.Error(err)
+						return
 					}
 
-					if resp != nil {
-						io.Copy(io.Discard, resp.Body) //nolint:errcheck
-						if err := resp.Body.Close(); err != nil {
-							t.Error(err)
-						}
+					_, readErr := io.Copy(io.Discard, resp.Body)
+					closeErr := resp.Body.Close()
+					if readErr != nil {
+						t.Error(readErr)
+						return
+					}
+					if closeErr != nil {
+						t.Error(closeErr)
+						return
 					}
 					if tc.closeIdleManually {
 						cli.CloseIdleConnections()
@@ -259,59 +265,55 @@ func TestClientConnections(t *testing.T) {
 		{4, true, false, false},
 	}
 
-	// raw HTTP server
-	ts := httptest.NewUnstartedServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			time.Sleep(time.Millisecond)
-			fmt.Fprintf(w, "{}")
-		}))
-	ts.Start()
-
-	// gin HTTP server wrapped by httptest
-	ginserver := func() *httptest.Server {
-		router := gin.New()
-
-		for u, m := range reqs {
-			if m == "GET" {
-				router.GET(u, func(c *gin.Context) {})
-			} else {
-				router.POST(u, func(c *gin.Context) {})
-			}
-		}
-
-		return httptest.NewServer(router)
-	}()
-
-	ginHost := ginserver.URL
-
-	time.Sleep(time.Second) // wait HTTP servers ok
-
+	const nreq = 100
 	for _, tc := range cases {
-		var cw ConnWatcher
+		name := fmt.Sprintf("gin_%t/clients_%d/default_%t/close_idle_%t", tc.ginServer, tc.nclients, tc.defaultOptions, tc.closeIdleManually)
+		t.Run(name, func(t *testing.T) {
+			var handler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				time.Sleep(time.Millisecond)
+				if _, err := fmt.Fprint(w, "{}"); err != nil {
+					t.Error(err)
+				}
+			})
+			if tc.ginServer {
+				router := gin.New()
+				for u, m := range reqs {
+					if m == "GET" {
+						router.GET(u, func(c *gin.Context) {})
+					} else {
+						router.POST(u, func(c *gin.Context) {})
+					}
+				}
+				handler = router
+			}
 
-		host := ts.URL
-		if tc.ginServer {
-			host = ginHost
-			ginserver.Config.ConnState = cw.OnStateChange
-		} else {
+			// Install the watcher before serving and keep connections within this case.
+			var cw ConnWatcher
+			ts := httptest.NewUnstartedServer(handler)
 			ts.Config.ConnState = cw.OnStateChange
-		}
+			ts.Start()
+			t.Cleanup(ts.Close)
 
-		runTestClientConnections(t, host, &tc)
+			runTestClientConnections(t, ts.URL, &tc, nreq)
+			// Close waits for connection callbacks before reading the counters.
+			ts.Close()
+			t.Logf("cw: %s", cw.String())
+			assert.Zero(t, cw.Count())
+			assert.Equal(t, cw.Max, cw.Close)
 
-		t.Logf("[server: %s, gin: %v, clients: %d, defaultOptions: %v, closeIdleManually: %v]\ncw: %s\n",
-			ts.URL, tc.ginServer, tc.nclients, tc.defaultOptions, tc.closeIdleManually, cw.String())
-
-		if tc.defaultOptions || tc.closeIdleManually {
-			assert.Truef(t, cw.Max >= int64(tc.nclients),
-				"by using default transport, %d should >= %d",
-				cw.Max, tc.nclients)
-		} else {
-			limit := int64(tc.nclients + 1)
-			assert.Truef(t, cw.Max <= limit,
-				"by using specified transport, %d should <= %d",
-				cw.Max, limit)
-		}
+			totalRequests := int64(tc.nclients * nreq * len(reqs))
+			assert.Equal(t, totalRequests, cw.Active, "all requests must reach the server")
+			switch {
+			case tc.closeIdleManually:
+				assert.Equal(t, totalRequests, cw.Max, "closing idle connections must prevent reuse")
+			case tc.defaultOptions:
+				// Default clients share one transport; client count is not a TCP lower bound.
+				assert.GreaterOrEqual(t, cw.Max, int64(1))
+				assert.Less(t, cw.Max, totalRequests, "the shared transport must reuse connections")
+			default:
+				assert.Equal(t, int64(tc.nclients), cw.Max, "each client must reuse its connection")
+			}
+		})
 	}
 }
 

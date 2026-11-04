@@ -74,7 +74,7 @@ func (ipt *Input) GetENVDoc() []*inputs.ENVInfo {
 
 		{
 			FieldName: "ObjectInterval",
-			ENVName:   "object_interval",
+			ENVName:   "OBJECT_INTERVAL",
 			Type:      doc.TimeDuration,
 			Default:   `300s`,
 			Desc:      "Collect interval on object",
@@ -85,14 +85,7 @@ func (ipt *Input) GetENVDoc() []*inputs.ENVInfo {
 	return doc.SetENVDoc("ENV_INPUT_HOST_PROCESSES_", infos)
 }
 
-// ReadEnv support envs：
-//
-//	ENV_INPUT_OPEN_METRIC : booler   // deprecated
-//	ENV_INPUT_HOST_PROCESSES_OPEN_METRIC : booler
-//	ENV_INPUT_HOST_PROCESSES_TAGS : "a=b,c=d"
-//	ENV_INPUT_HOST_PROCESSES_PROCESS_NAME : []string
-//	ENV_INPUT_HOST_PROCESSES_MIN_RUN_TIME : datakit.Duration
-//	ENV_INPUT_HOST_PROCESSES_ENABLE_LISTEN_PORTS : booler
+// ReadEnv applies environment variable overrides.
 func (ipt *Input) ReadEnv(envs map[string]string) {
 	// deprecated
 	if open, ok := envs["ENV_INPUT_OPEN_METRIC"]; ok {
@@ -113,15 +106,21 @@ func (ipt *Input) ReadEnv(envs map[string]string) {
 		}
 	}
 
-	if tagsStr, ok := envs["ENV_INPUT_PROCESSES_TAGS"]; ok {
+	tagsStr, ok := envs["ENV_INPUT_HOST_PROCESSES_TAGS"]
+	if !ok {
+		// Keep the legacy name as a fallback; the documented name takes precedence.
+		tagsStr, ok = envs["ENV_INPUT_PROCESSES_TAGS"]
+	}
+	if ok {
 		tags := config.ParseGlobalTags(tagsStr)
+		if ipt.Tags == nil {
+			ipt.Tags = make(map[string]string)
+		}
 		for k, v := range tags {
 			ipt.Tags[k] = v
 		}
 	}
 
-	//   ENV_INPUT_HOST_PROCESSES_PROCESS_NAME : []string
-	//   ENV_INPUT_HOST_PROCESSES_MIN_RUN_TIME : datakit.Duration
 	if str, ok := envs["ENV_INPUT_HOST_PROCESSES_PROCESS_NAME"]; ok {
 		arrays := strings.Split(str, ",")
 		l.Debugf("add PROCESS_NAME from ENV: %v", arrays)

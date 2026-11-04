@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	ws "gitlab.jiagouyun.com/cloudcare-tools/datakit/dca/websocket"
+	dk "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs/snmp/snmprefiles"
 )
 
@@ -70,6 +71,49 @@ func TestDCAStatsAdvertisesSNMPProfileReload(t *testing.T) {
 	var response map[string]any
 	require.NoError(t, json.Unmarshal(encoded, &response))
 	require.Equal(t, true, response["snmp_profile_reload_supported"])
+	require.Equal(t, true, response["snmp_profile_batch_supported"])
+}
+
+func TestDCAProfilesBackupsAndDeletionPrecheck(t *testing.T) {
+	setupDCAActionTestDatakit(t)
+	require.NoError(t, snmprefiles.ReleaseFiles())
+	base := snmpProfileParam{FileName: "_batch-base.yaml", Category: "custom", Content: "device: {vendor: original}\n", IsNew: true}
+	saved := runProfileMutation(t, "save", base)
+	requireActionSuccess(t, saved)
+	base.IsNew, base.Revision = false, saved.Content.(map[string]string)["revision"]
+	before := base.Content
+	base.Content = "device: {vendor: updated}\n"
+	updated := runProfileMutation(t, "save", base)
+	requireActionSuccess(t, updated)
+	base.Revision = updated.Content.(map[string]string)["revision"]
+	child := snmpProfileParam{FileName: "batch-device.yaml", Category: "custom", IsNew: true, Content: "extends: [_batch-base.yaml]\nsysobjectid: '1.3.6.1.4.1.9876543999'\n"}
+	savedChild := runProfileMutation(t, "save", child)
+	requireActionSuccess(t, savedChild)
+	base.Delete = true
+	denied := runProfileMutation(t, "validate", base)
+	require.False(t, denied.Success)
+	require.Equal(t, "snmp.profile.validation.failed", denied.ErrorCode)
+	path := filepath.Join(snmprefiles.GetExtraProfilesRoot(), base.FileName)
+	actual, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, base.Content, string(actual), "delete precheck must not mutate files")
+	child.IsNew, child.Revision = false, savedChild.Content.(map[string]string)["revision"]
+	requireActionSuccess(t, runProfileMutation(t, "delete", child))
+	requireActionSuccess(t, runProfileMutation(t, "validate", base))
+	requireActionSuccess(t, runProfileMutation(t, "delete", base))
+	backups, err := filepath.Glob(filepath.Join(dk.DataDir, "dca", "snmp-profile-backups", base.FileName+"-*.bak"))
+	require.NoError(t, err)
+	require.Len(t, backups, 2)
+	contents := []string{}
+	for _, file := range backups {
+		body, err := os.ReadFile(file)
+		require.NoError(t, err)
+		contents = append(contents, string(body))
+		info, err := os.Stat(file)
+		require.NoError(t, err)
+		require.EqualValues(t, 0o600, info.Mode().Perm())
+	}
+	require.ElementsMatch(t, []string{before, base.Content}, contents)
 }
 
 func TestDCAProfilesRejectUnsafeRequests(t *testing.T) {

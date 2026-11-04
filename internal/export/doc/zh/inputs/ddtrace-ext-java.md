@@ -33,6 +33,7 @@ tags:
 | 包/方法级插桩 | 自定义业务类与方法 | 包：`v1.47.6-ext`；文件化方法规则：`v1.47.4-ext` |
 | 128 位 Trace ID 与 W3C | 与 OpenTelemetry 的 `tracecontext` 串联 | `v1.14.0-ext` |
 | Log4j2 日志 Pattern | 日志与 trace/span ID 关联 | `v1.3.0-ext` |
+| 日志 Pattern 自动注入 | Logback、Log4j 1.x 和 Log4j2 文本日志 | `v1.68.1-ext`；`v1.68.2-ext` 起默认开启 |
 
 其他扩展（如 HSF、XXL-JOB、PowerJob、Pulsar、Kingbase、MyBatis-Plus 等）请以对应版本的[更新日志](ddtrace-ext-changelog.md)和预发布验证结果为准。
 
@@ -215,15 +216,46 @@ export DD_TRACE_PROPAGATION_STYLE=tracecontext
 
 同时在 DataKit `ddtrace` 采集器中启用 `compatible_otel=true`，并保留默认的 `trace_128_bit_id=true`，详见 [DDTrace 接收端](ddtrace.md#trace_propagator)。配置前后应以跨服务请求验证完整 32 位 Trace ID 和父子关系。
 
-### Log4j2 Pattern {#log-pattern}
+### 日志关联与 Pattern 注入 {#log-pattern}
 
-扩展版可通过 `dd.logs.pattern` 调整 Log4j2 Pattern，使日志包含服务、trace ID 和 span ID：
+`dd.logs.injection`（环境变量 `DD_LOGS_INJECTION`）向 MDC 提供日志关联字段，默认开启。`dd.logs.pattern.inject` 则将缺失的 `dd.service`、`dd.trace_id` 和 `dd.span_id` 占位符补入文本日志 Pattern，支持 Logback classic、Log4j 1.x 和 Log4j2。
 
-```shell
--Ddd.logs.pattern="%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger - %X{dd.service} %X{dd.trace_id} %X{dd.span_id} - %msg%n"
+自动补充功能在 `v1.68.1-ext` 中新增，默认关闭；从 [`v1.68.2-ext`](ddtrace-ext-changelog.md#cl-1.68.2-ext) 起默认开启，无需修改日志配置文件。显式配置仍然生效，升级不会覆盖原有的 `false` 设置。
+
+| 配置项 | 环境变量 | 默认值与作用 |
+| --- | --- | --- |
+| `dd.logs.injection` | `DD_LOGS_INJECTION` | `true`，提供 MDC 关联值 |
+| `dd.logs.pattern.inject` | `DD_LOGS_PATTERN_INJECT` | `v1.68.1-ext` 为 `false`，`v1.68.2-ext` 起为 `true`，补充 Pattern 占位符 |
+
+字段通常添加在日期等第一个完整字段之后，已有字段不重复添加，原有分隔符和日志正文保持不变。例如：
+
+```text
+# 原 Pattern
+%d{HH:mm:ss.SSS} [%thread] %-5level %logger - %msg%n
+
+# 自动补充后
+%d{HH:mm:ss.SSS} dd.service=%X{dd.service} dd.trace_id=%X{dd.trace_id} dd.span_id=%X{dd.span_id} [%thread] %-5level %logger - %msg%n
 ```
 
-对应环境变量为 `DD_LOGS_PATTERN`。该扩展当前仅声明支持 Log4j2；日志采集器还必须保留这些 MDC 字段，才能实现日志与链路关联。
+升级后应同步检查日志采集器的解析规则。需要保留原日志格式时，可仅关闭 Pattern 自动补充，继续使用 MDC 日志关联：
+
+```shell
+-Ddd.logs.pattern.inject=false
+
+# 或
+export DD_LOGS_PATTERN_INJECT=false
+```
+
+如果已有配置关闭了 `dd.logs.injection`，需设置 `DD_LOGS_INJECTION=true` 才能由 Agent 提供关联值。没有有效 span 且应用未自行设置 MDC 时，Trace ID 和 Span ID 为空；日志采集器还需保留这些字段才能关联链路。自动补充只处理文本 Pattern，不处理 JSON 日志或 Log4j2 的自定义 `PatternSelector` 分支。
+
+Log4j2 还支持整段替换 Pattern，需同时开启 `dd.logs.pattern.replace` 并指定 `dd.logs.pattern`：
+
+```shell
+-Ddd.logs.pattern.replace=true \
+  -Ddd.logs.pattern="%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger - %X{dd.service} %X{dd.trace_id} %X{dd.span_id} - %msg%n"
+```
+
+对应环境变量为 `DD_LOGS_PATTERN_REPLACE` 和 `DD_LOGS_PATTERN`。显式整段替换优先于自动补充，替换后的 Pattern 不再追加字段。日志采集、字段映射和 ID 格式要求见[日志与链路关联](ddtrace.md#log-correlation)。
 
 ## 默认端口与批量注入 {#agent-port}
 

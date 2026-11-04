@@ -40,6 +40,7 @@ type snmpProfileParam struct {
 	Content  string `json:"content"`
 	Revision string `json:"revision"`
 	IsNew    bool   `json:"isNew"`
+	Delete   bool   `json:"delete,omitempty"`
 }
 
 func snmpProfileError(code int, key string, err error) *ws.ResponseError {
@@ -154,6 +155,10 @@ func getSNMPProfileAction(_ *ws.Client, response *ws.DCAResponse, data *ws.Actio
 	}
 	content, err := readSNMPProfile(path)
 	if err != nil {
+		if os.IsNotExist(err) {
+			response.SetError(snmpProfileError(404, "not_found", err))
+			return
+		}
 		response.SetError(snmpProfileError(400, "read.failed", err))
 		return
 	}
@@ -184,11 +189,16 @@ func mutateSNMPProfileAction(operation string) ws.HandlerFunc {
 			response.SetError(snmpProfileError(400, "path.invalid", err))
 			return
 		}
+		var existing []byte
 		if operation != "validate" {
-			existing, err := readSNMPProfile(path)
+			var err error
+			existing, err = readSNMPProfile(path)
 			switch {
 			case param.IsNew && err == nil:
 				response.SetError(snmpProfileError(409, "exists", fmt.Errorf("profile already exists")))
+				return
+			case !param.IsNew && os.IsNotExist(err):
+				response.SetError(snmpProfileError(404, "not_found", err))
 				return
 			case err != nil && !(param.IsNew && os.IsNotExist(err)):
 				response.SetError(snmpProfileError(400, "read.failed", err))
@@ -199,7 +209,7 @@ func mutateSNMPProfileAction(operation string) ws.HandlerFunc {
 			}
 		}
 		content := []byte(param.Content)
-		if operation == "delete" {
+		if operation == "delete" || (operation == "validate" && param.Delete) {
 			content = nil
 		}
 		if err := snmputil.ValidateExtraProfile(param.FileName, content); err != nil {
@@ -210,12 +220,22 @@ func mutateSNMPProfileAction(operation string) ws.HandlerFunc {
 			response.SetSuccess(nil)
 			return
 		}
+		if !param.IsNew {
+			if err := backupSNMPProfile(param.FileName, existing); err != nil {
+				response.SetError(snmpProfileError(500, "backup.failed", err))
+				return
+			}
+		}
 		if operation == "delete" {
 			err = os.Remove(path)
 		} else {
-			err = writeSNMPProfile(path, content)
+			err = writeSNMPProfile(path, content, param.IsNew)
 		}
 		if err != nil {
+			if param.IsNew && os.IsExist(err) {
+				response.SetError(snmpProfileError(409, "exists", err))
+				return
+			}
 			response.SetError(snmpProfileError(500, "write.failed", err))
 			return
 		}
@@ -223,7 +243,28 @@ func mutateSNMPProfileAction(operation string) ws.HandlerFunc {
 	}
 }
 
-func writeSNMPProfile(path string, content []byte) error {
+func backupSNMPProfile(name string, content []byte) error {
+	dir := filepath.Join(dk.DataDir, "dca", "snmp-profile-backups")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(dir, name+"-*.bak")
+	if err != nil {
+		return err
+	}
+	_, writeErr := file.Write(content)
+	syncErr := file.Sync()
+	closeErr := file.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if syncErr != nil {
+		return syncErr
+	}
+	return closeErr
+}
+
+func writeSNMPProfile(path string, content []byte, exclusive bool) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -250,6 +291,9 @@ func writeSNMPProfile(path string, content []byte) error {
 	}
 	if closeErr != nil {
 		return closeErr
+	}
+	if exclusive {
+		return os.Link(tempName, path)
 	}
 	return os.Rename(tempName, path)
 }

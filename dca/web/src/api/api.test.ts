@@ -63,6 +63,18 @@ describe('datakit api query params', () => {
     window.removeEventListener('dca-session-expired', listener);
   });
 
+  it('uses separate AIX configuration endpoints', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({
+      status: 200,
+      json: async () => ({ code: 200, success: true, content: {} }),
+    } as Response);
+    const aix = { ...datakit, os: 'aix' };
+    await getDatakitConfig(aix, '');
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/datakitaix/getConfig?path=&with_path=true&datakit_id=dk-1');
+    await saveDatakitConfig(aix, { path: '', config: 'test', isNew: false, inputName: '', isForce: false });
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/datakitaix/saveConfig?datakit_id=dk-1');
+  });
+
   it('does not log request bodies on successful requests', async () => {
     jest.spyOn(global, 'fetch').mockResolvedValue({
       status: 200,

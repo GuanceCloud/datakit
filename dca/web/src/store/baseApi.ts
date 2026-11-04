@@ -17,6 +17,10 @@ const baseQuery = fetchBaseQuery({
   baseUrl: '',
 });
 
+// Polling endpoints can fail together during a DCA restart. Show one useful
+// connection notice for the burst, while preserving every rejected request.
+let nextConnectionNotice = 0
+
 function isResponseError(value: unknown): value is ResonseError {
   return !!value && typeof value === "object" && "errorCode" in value
 }
@@ -87,19 +91,29 @@ const fetchWithIntercept: BaseQueryFn<
 
     if (isResponseError(errorData)) {
       alertError(getMsg(errorData))
-    } else if (typeof errorData === "string" && errorData) {
-      alertError(errorData)
     } else {
-      console.error(error)
-      alertError("Unexpected server error")
+      const connection = error.status === 'FETCH_ERROR' || error.status === 'TIMEOUT_ERROR'
+        || (typeof error.status === 'number' && [502, 503, 504].includes(error.status))
+      const message = error.status === 'TIMEOUT_ERROR' ? 'api.network.error.timeout'
+        : connection ? 'api.connection.unavailable'
+        : error.status === 'PARSING_ERROR' ? 'api.response.invalid' : 'api.server.unavailable'
+      if (!connection || Date.now() >= nextConnectionNotice) {
+        alertError(i18n.t(message))
+        if (connection) nextConnectionNotice = Date.now() + 30000
+      }
     }
 
     return Promise.reject(errorData || error);
   }
 
   if (!data) {
-    alertError("Unexpected server error")
+    alertError(i18n.t('api.response.empty'))
     return Promise.reject(new Error("empty response data"));
+  }
+
+  if (typeof data !== 'object' || typeof data.code !== 'number') {
+    alertError(i18n.t('api.response.invalid'))
+    return Promise.reject(new Error('invalid response data'))
   }
 
   if (data?.code !== 200) {

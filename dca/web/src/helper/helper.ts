@@ -168,6 +168,19 @@ export function compareDatakitVersions(currentVersion: string, latestVersion: st
   return compareVersionSuffix(current.suffix, latest.suffix)
 }
 
+// AIX CI uses <version>-testing_<branch>; keep DataKit's comparison unchanged.
+export function compareDatakitAIXVersions(currentVersion: string, latestVersion: string): number | undefined {
+  const current = parseDatakitVersion(currentVersion)
+  const latest = parseDatakitVersion(latestVersion)
+  if (current && latest && current.major === latest.major && current.minor === latest.minor && current.patch === latest.patch) {
+    if (current.suffix === 'testing' && latest.suffix === '') return -1
+    if (current.suffix === '' && latest.suffix === 'testing') return 1
+    // Branch names do not establish an ordering between different testing builds.
+    if (current.suffix === 'testing' && latest.suffix === 'testing' && currentVersion !== latestVersion) return undefined
+  }
+  return compareDatakitVersions(currentVersion, latestVersion)
+}
+
 export function isNewerDatakitVersionAvailable(version: string, latestVersions: ILatestDatakitVersions): boolean {
   const latestVersion = getLatestDatakitVersion(version, latestVersions)
   if (!latestVersion) {

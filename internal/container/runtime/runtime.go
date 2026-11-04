@@ -64,6 +64,12 @@ type ContainerTop struct {
 	CPULimitMillicores int64
 	CPUCores           int64
 
+	// Cloud APIs can omit individual samples. The zero value preserves the
+	// existing behavior of runtimes that return a complete stats snapshot.
+	CPUUsageMissing    bool
+	CPUCapacityMissing bool
+	MemoryUsageMissing bool
+
 	// unit bytes
 	MemoryWorkingSet   int64
 	MemoryLimitInBytes int64

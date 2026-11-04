@@ -41,6 +41,23 @@ beforeEach(() => {
 })
 afterEach(() => { jest.useRealTimers(); localStorage.clear() })
 
+it('shows unknown collector coverage and refreshes when legacy inventories arrive', async () => {
+  let ready = false
+  mockRequest.mockImplementation(() => ({ unwrap: async () => ready ? response() : ({ success: true, content: { items: [], hasMore: false, inventory_unknown_count: 2 } }), abort: jest.fn() }))
+  const view = render(<FacetValues field="collectors" search="" conditions={[]} onChange={() => {}} />)
+  await advance()
+  expect(screen.getByRole('status')).toHaveTextContent('host_explorer.inventory_pending')
+  expect(screen.queryByText('no_data')).not.toBeInTheDocument()
+  ready = true
+  await act(async () => { jest.advanceTimersByTime(3000) })
+  expect(screen.getByText('snmp')).toBeInTheDocument()
+  expect(screen.queryByRole('status')).not.toBeInTheDocument()
+  view.unmount()
+  const calls = mockRequest.mock.calls.length
+  await act(async () => { jest.advanceTimersByTime(30000) })
+  expect(mockRequest).toHaveBeenCalledTimes(calls)
+})
+
 it.each(['and', 'or'])('uses %s for three combined facet conditions', async (relation) => {
   render(<FacetValues field="collectors" search="sbc" conditions={conditions} relation={relation} onChange={() => {}} />)
   await advance()

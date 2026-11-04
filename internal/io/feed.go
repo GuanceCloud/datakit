@@ -78,6 +78,7 @@ func putFeedData(fd *feedData) {
 	fd.postTimeout = 0
 	fd.plOption = nil
 	fd.pipelineContext = nil
+	fd.queueContext = nil
 	fd.otelAggr = false
 	fd.election = false
 	fd.pts = nil
@@ -119,6 +120,7 @@ type feedData struct {
 	cat             point.Category
 	plOption        *lang.LogOption
 	pipelineContext context.Context
+	queueContext    context.Context
 
 	otelAggr,
 	noGlobalTags,
@@ -184,6 +186,13 @@ func WithPipelineOption(po *lang.LogOption) FeedOption {
 // use a request context that is canceled immediately after enqueueing.
 func WithPipelineContext(ctx context.Context) FeedOption {
 	return func(fd *feedData) { fd.pipelineContext = ctx }
+}
+
+// WithQueueContext cancels admission while waiting for an output queue. Once
+// enqueued, points belong to IO and cancellation cannot retract them. Like any
+// Feed call, the caller must not reuse points when admission returns an error.
+func WithQueueContext(ctx context.Context) FeedOption {
+	return func(fd *feedData) { fd.queueContext = ctx }
 }
 
 func WithInputVersion(v string) FeedOption { return func(fd *feedData) { fd.version = v } }
@@ -513,6 +522,7 @@ func (x *dkIO) doFeed(fd *feedData) error {
 	// optimize the feeding, or we see nothing on monitor about these filtered
 	// points.
 	if x.foDataway != nil {
+		var createdErr error
 		for cat, v := range plCreate {
 			crName := "create_point/" + fd.input
 			crCat := cat.String()
@@ -525,11 +535,26 @@ func (x *dkIO) doFeed(fd *feedData) error {
 			ptsCreateOpt.inputName = pipelineInputName
 			ptsCreateOpt.cat = cat
 			ptsCreateOpt.pts = v
+			ptsCreateOpt.queueContext = fd.queueContext
 			setMetricInputTag(ptsCreateOpt)
 
 			if err := x.foDataway.Write(ptsCreateOpt); err != nil {
 				log.Warnf("send pts created by the script: %s", err.Error())
+				if fd.queueContext != nil {
+					createdErr = err
+				}
 			}
+		}
+
+		// Opt-in cancellable callers must see a derived-output failure even if the
+		// Pipeline dropped all original points. Otherwise they could checkpoint a
+		// batch whose only output never reached IO.
+		if createdErr != nil {
+			if !consumed {
+				datakit.PutbackPoints(fd.pts...)
+			}
+			putFeedData(fd)
+			return createdErr
 		}
 
 		if consumed {

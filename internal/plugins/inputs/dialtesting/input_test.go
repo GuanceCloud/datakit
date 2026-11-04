@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BurntSushi/toml"
 	"github.com/GuanceCloud/cliutils"
 	"github.com/GuanceCloud/cliutils/dialtesting"
 	"github.com/GuanceCloud/cliutils/point"
@@ -685,12 +686,11 @@ func TestDispatchTasks(t *testing.T) {
 		assert.False(t, found)
 	})
 
-	t.Run("deprecated dns and other tasks are ignored", func(t *testing.T) {
+	t.Run("deprecated other tasks are ignored", func(t *testing.T) {
 		ipt := defaultInput()
 
 		payload, err := json.Marshal(map[string]interface{}{
 			"content": map[string]interface{}{
-				dialtesting.ClassDNS:   []string{`{"name":"dns-task"}`},
 				dialtesting.ClassOther: []string{`{"name":"other-task"}`},
 			},
 		})
@@ -1539,7 +1539,7 @@ func TestInputHelpers(t *testing.T) {
 		assert.Contains(t, ipt.SampleConfig(), `ca_cert_file = ""`)
 		assert.Contains(t, ipt.SampleConfig(), `ca_cert_dir = ""`)
 		assert.Contains(t, ipt.SampleConfig(), `proxy_url = ""`)
-		assert.Contains(t, ipt.SampleConfig(), `max_concurrency = 0`)
+		assert.Contains(t, ipt.SampleConfig(), `max_concurrency = 8`)
 		assert.Equal(t, "network", ipt.Catalog())
 	})
 
@@ -1618,7 +1618,7 @@ func TestInputHelpers(t *testing.T) {
 		ipt := defaultInput()
 		ms := ipt.SampleMeasurement()
 		assert.NotEmpty(t, ms)
-		assert.Len(t, ms, 8)
+		assert.Len(t, ms, 9)
 		names := make([]string, 0, len(ms))
 		for _, m := range ms {
 			names = append(names, m.Info().Name)
@@ -1626,6 +1626,7 @@ func TestInputHelpers(t *testing.T) {
 		assert.Contains(t, names, "http_dial_testing")
 		assert.Contains(t, names, "browser_dial_testing")
 		assert.Contains(t, names, "netpath_dial_testing")
+		assert.Contains(t, names, "dns_dial_testing")
 	})
 
 	t.Run("election enabled", func(t *testing.T) {
@@ -1649,7 +1650,7 @@ func TestInputHelpers(t *testing.T) {
 	t.Run("setup browser concurrency", func(t *testing.T) {
 		ipt := defaultInput()
 		ipt.setupBrowserConcurrency()
-		assert.Nil(t, ipt.browserConcurrency)
+		assert.Equal(t, 8, cap(ipt.browserConcurrency))
 
 		ipt.Browser = &BrowserDialConfig{MaxConcurrency: 2}
 		ipt.setupBrowserConcurrency()
@@ -4228,5 +4229,52 @@ func TestSetupCli(t *testing.T) {
 			ipt.setupCli()
 		})
 		assert.NotNil(t, ipt.cli)
+	})
+}
+
+func TestBrowserConcurrencyConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		name, config string
+		envs         map[string]string
+		want         int
+	}{
+		{"omitted", "", nil, 8},
+		{"engine only", "[browser]\nengine = \"chrome\"", nil, 8},
+		{"explicit zero", "[browser]\nmax_concurrency = 0", nil, 0},
+		{"explicit value", "[browser]\nmax_concurrency = 3", nil, 3},
+		{"env zero", "", map[string]string{"ENV_INPUT_DIALTESTING_BROWSER_MAX_CONCURRENCY": "0"}, 0},
+		{"env override", "[browser]\nmax_concurrency = 3", map[string]string{"ENV_INPUT_DIALTESTING_BROWSER_MAX_CONCURRENCY": "5"}, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ipt := defaultInput()
+			_, err := toml.Decode(tc.config, ipt)
+			require.NoError(t, err)
+			ipt.ReadEnv(tc.envs)
+			assert.Equal(t, tc.want, ipt.Browser.MaxConcurrency)
+			ipt.setupBrowserConcurrency()
+			assert.Equal(t, tc.want, cap(ipt.browserConcurrency))
+
+			// Explicit zero must survive a save/reload now that omission defaults to eight.
+			var encoded bytes.Buffer
+			require.NoError(t, toml.NewEncoder(&encoded).Encode(struct {
+				Browser *BrowserDialConfig `toml:"browser"`
+			}{Browser: ipt.Browser}))
+			reloaded := defaultInput()
+			_, err = toml.Decode(encoded.String(), reloaded)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, reloaded.Browser.MaxConcurrency)
+		})
+	}
+	t.Run("nil browser and engine env", func(t *testing.T) {
+		ipt := defaultInput()
+		ipt.Browser = nil
+		ipt.ReadEnv(map[string]string{"ENV_INPUT_DIALTESTING_BROWSER_ENGINE": "chrome"})
+		assert.Equal(t, 8, ipt.Browser.MaxConcurrency)
+	})
+	t.Run("nil browser fallback", func(t *testing.T) {
+		ipt := defaultInput()
+		ipt.Browser = nil
+		ipt.setupBrowserConcurrency()
+		assert.Equal(t, 8, cap(ipt.browserConcurrency))
 	})
 }

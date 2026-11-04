@@ -65,6 +65,8 @@ java \
 
 The environment-variable equivalent of `dd.service` is `DD_SERVICE`; do not write the property as `dd.service.name`. You can also set `DD_AGENT_HOST`, `DD_TRACE_AGENT_PORT`, `DD_SERVICE`, `DD_ENV`, and `DD_VERSION` before process startup. `DD_TRACE_AGENT_URL` / `dd.trace.agent.url`, when set, normally takes precedence over host and port, so use only one destination mechanism.
 
+The example's `dd.logs.injection=true` supplies MDC correlation values; business logs still need separate collection. From `v1.68.2-ext`, the extended Agent adds correlation fields to text log patterns by default. This feature and default do not apply to every upstream or historical JAR; see [log pattern injection](ddtrace-ext-java.md#log-pattern). For field extraction and ID formats, see [log-to-trace correlation](ddtrace.md#log-correlation).
+
 ### Kubernetes {#kubernetes}
 
 For Kubernetes, use [DataKit Operator DDTrace injection](../operator-ddtrace.md) where possible. The Operator injects the JAR, volumes, and language-specific startup configuration into newly created Pods. Changing Operator configuration or a Pod annotation requires Pod recreation (for example, a rollout restart) before the webhook runs again.
@@ -138,7 +140,7 @@ Do not set `DD_JMXFETCH_STATSD_PORT` to `9529`. See [DDTrace JMX](ddtrace-jmxfet
 
 ## Parameter Explanation {#start-options}
 
-The table lists settings most relevant to DataKit. For the complete set, version requirements, and defaults, use the [Datadog Java configuration guide](https://docs.datadoghq.com/tracing/trace_collection/library_config/java/){:target="_blank"}.
+The table lists settings most relevant to DataKit. For upstream settings, version requirements, and defaults, use the [Datadog Java configuration guide](https://docs.datadoghq.com/tracing/trace_collection/library_config/java/){:target="_blank"}. For extension settings and default changes, use the [Java extension guide](ddtrace-ext-java.md) and version-specific [changelog](ddtrace-ext-changelog.md).
 
 | JVM property | Environment variable | Purpose and DataKit guidance |
 | --- | --- | --- |
@@ -151,6 +153,7 @@ The table lists settings most relevant to DataKit. For the complete set, version
 | `dd.trace.sample.rate` | `DD_TRACE_SAMPLE_RATE` | SDK-side root-trace sampling rate from `0.0` to `1.0`. |
 | `dd.trace.enabled` | `DD_TRACE_ENABLED` | Controls automatic instrumentation and trace generation; during troubleshooting, make sure it is not `false`. |
 | `dd.logs.injection` | `DD_LOGS_INJECTION` | Adds trace/span correlation fields to supported log frameworks; log collection remains a separate setup. |
+| `dd.logs.pattern.inject` | `DD_LOGS_PATTERN_INJECT` | Extended Agent text log pattern injection; disabled by default in `v1.68.1-ext`, enabled by default from `v1.68.2-ext`. |
 | `dd.profiling.enabled` | `DD_PROFILING_ENABLED` | Enables Continuous Profiling and requires DataKit `profile`. |
 | `dd.jmxfetch.enabled` | `DD_JMXFETCH_ENABLED` | Enables JMXFetch; metrics must go to DataKit StatsD on `8125`. |
 | `dd.trace.startup.logs`, `dd.trace.debug` | `DD_TRACE_STARTUP_LOGS`, `DD_TRACE_DEBUG` | Startup configuration and debug logs. Enable only temporarily for troubleshooting. |
@@ -172,6 +175,7 @@ To investigate, reproduce a minimal request and inspect the application log, Age
 1. Call an endpoint that passes through HTTP, a database, or RPC, then confirm requests to `/v0.3/traces`, `/v0.4/traces`, or `/v0.5/traces` in the DataKit monitor.
 1. In Kubernetes, also check `JAVA_TOOL_OPTIONS`/the command line, the Agent-file mount, `DD_AGENT_HOST`, and `DD_TRACE_AGENT_PORT` in the Pod.
 1. If traces arrive but cross-service topology is broken, check propagation protocols and [Multi-Tracing Propagation](tracing-propagator.md).
+1. If logs do not correlate with traces, check separate log collection, extracted correlation fields, and whether Trace ID and Span ID bases and lengths match the traces.
 
 ## More Reading {#more-reading}
 

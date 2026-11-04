@@ -312,13 +312,14 @@ func (db *DB) DeleteGlobalHostTags(dk *ws.DataKit) error {
 // checkStatus check if the status transition is valid.
 // running -> all state
 // all state -> offline
+// stopped -> restarting (a live upgrader can recover a stopped DK)
 // upgrading | restarting | offline | stopped -> running.
 func checkStatus(from, to ws.DataKitStatus) bool {
 	if (from == to) || (from == ws.StatusRunning) || (to == ws.StatusOffline) {
 		return true
 	}
 
-	return to == ws.StatusRunning
+	return to == ws.StatusRunning || (from == ws.StatusStopped && to == ws.StatusRestarting)
 }
 
 func (db *DB) UpdateStatus(dk *ws.DataKit, status ws.DataKitStatus) error {

@@ -52,7 +52,7 @@ Set `json_as_fields = true` in `[inputs.logstreaming]` to convert the JSON root 
 
 logstreaming supports adding parameters to the HTTP URL to manipulate log data. The list of parameters is as follows:
 
-- `type`: Data format, currently only supports `influxdb` and `firelens`.
+- `type`: Data format; supports `influxdb`, `firelens`, and `firehose`.
     - When `type` is `influxdb` (`/v1/write/logstreaming?type=influxdb`), the data itself is in row protocol format (default precision is `s`), and only built-in Tags will be added and nothing else will be done
     - When `type` is `firelens` (`/v1/write/logstreaming?type=firelens`), the data format should be multiple logs in JSON format
     - When `type` is `firehose` (`/v1/write/logstreaming?type=firehose`), the data format is AWS Firehose data source types.
@@ -92,7 +92,7 @@ After extracting the two logs in the list, `log` will be used as the `message` f
 
 #### AWS Firehose Data Source Type {#firehose}
 
-The Firehose data format is:
+Send Firehose-formatted data with `POST /v1/write/logstreaming?type=firehose`. Each `records[].data` value is the Base64 encoding of the original record bytes. For example:
 
 ```json
 {
@@ -100,21 +100,20 @@ The Firehose data format is:
   "timestamp": 1677654321000,
   "records": [
     {
-      "data": "this is log message"
+      "data": "dGhpcyBpcyBsb2cgbWVzc2FnZQ=="
     },
     {
-      "data": "log data..."
+      "data": "bG9nIGRhdGEuLi4="
     }
   ]
 }
 ```
 
-For integration documentation, please refer to [AWS Firehose HTTP Endpoint](./aws_firehose_http_endpoint.md#stream).
+The decoded messages are `this is log message` and `log data...`. Each record produces one log; newlines inside a record remain in `message`.
 
-Note: Distinguish between **DataKit** and **DataWay** interface differences.
+Set `source` and `service` to help select the Pipeline. Firehose common attributes are sent in the `X-Amz-Firehose-Common-Attributes` header; its `source` takes precedence over the URL parameter.
 
-**Best Practice**: To ensure proper processing of log data, it is recommended to include both `source` and `service` parameters in your API calls. These fields help DataKit correctly route and process the logs through the appropriate Pipeline scripts.
-Among these, the priority of `source` in descending order is: request header, request parameter.
+For cloud ingestion and optional newline splitting, see [AWS Firehose HTTP Endpoint](aws_firehose_http_endpoint.md#stream). That page's `/v1/input/firehose` is the cloud ingestion endpoint. Its `firehose_split=newline` common attribute does not apply to this DataKit endpoint, which does not split records based on that attribute.
 
 ### Usage {#usage}
 

@@ -4,6 +4,7 @@ it('drops saved pending requests and permissions while retaining session data', 
   const state = {
     _persist: { version: -1, rehydrated: true },
     baseApi: { queries: { hosts: { status: 'pending' }, permissions: { status: 'fulfilled' } } },
+    datakitaix: { value: [{ id: 'old-aix-host' }] },
     workspace: { uuid: 'workspace-1' },
     user: { name: 'manager' },
     history: { hosts: ['host-1'] },

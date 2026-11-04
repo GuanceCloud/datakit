@@ -10,6 +10,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"regexp"
@@ -24,6 +25,7 @@ import (
 	"github.com/GuanceCloud/cliutils/point"
 	"github.com/coreos/go-semver/semver"
 	"github.com/hashicorp/golang-lru/v2/expirable"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spf13/cast"
 
@@ -108,6 +110,7 @@ const sampleConfig = `
   ## v2+ overrides metric-category measurement names to "postgresql_metric". Default: v2
   ## Set to "v1" to keep legacy names: postgresql, postgresql_function, postgresql_lock, postgresql_stat,
   ## postgresql_index, postgresql_size, postgresql_statio, postgresql_replication, postgresql_replication_slot,
+  ## postgresql_replication_stats, postgresql_wal_receiver,
   ## postgresql_slru, postgresql_io, postgresql_bgwriter, postgresql_connection, postgresql_conflict,
   ## postgresql_archiver, postgresql_dbm_metric, postgresql_dbm_session, postgresql_dbm_connection
   measurement_version = "v2"
@@ -761,46 +764,6 @@ func (ipt *Input) getArchiverMetrics() error {
 	return ipt.executeQuery(cache)
 }
 
-func (ipt *Input) getReplicationMetrics() error {
-	if ipt.isAurora {
-		l.Debugf("ignore replication check in aurora")
-		return nil
-	}
-
-	cache, ok := ipt.metricQueryCache[ReplicationMetric]
-	if !ok {
-		query := ""
-		if V100.LessThan(*ipt.version) || V100.Equal(*ipt.version) {
-			query = `
-SELECT CASE WHEN pg_last_wal_receive_lsn() IS NULL OR pg_last_wal_receive_lsn() = pg_last_wal_replay_lsn()
-	THEN 0 ELSE GREATEST (0, EXTRACT (EPOCH FROM now() - pg_last_xact_replay_timestamp())) END::double precision AS replication_delay,
-	abs(pg_wal_lsn_diff(pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn()))::double precision AS replication_delay_bytes
-         WHERE (SELECT pg_is_in_recovery())
-`
-		} else if V91.LessThan(*ipt.version) || V91.Equal(*ipt.version) {
-			query = `
-SELECT CASE WHEN pg_last_xlog_receive_location() IS NULL OR pg_last_xlog_receive_location() = pg_last_xlog_replay_location()
-	THEN 0 ELSE GREATEST (0, EXTRACT (EPOCH FROM now() - pg_last_xact_replay_timestamp())) END::double precision AS replication_delay
-`
-			if V92.LessThan(*ipt.version) || V92.Equal(*ipt.version) {
-				query += `,
-	abs(pg_xlog_location_diff(pg_last_xlog_receive_location(), pg_last_xlog_replay_location()))::double precision AS replication_delay_bytes
-`
-			}
-
-			query += " WHERE (SELECT pg_is_in_recovery())"
-		}
-		cache = &queryCacheItem{
-			q:               query,
-			measurementInfo: replicationMeasurement{}.Info(),
-		}
-		ipt.metricQueryCache[ReplicationMetric] = cache
-		l.Infof("Query for metric [%s]: %s", cache.measurementInfo.Name, query)
-	}
-
-	return ipt.executeQuery(cache)
-}
-
 func (ipt *Input) getReplicationSlotMetrics() error {
 	cache, ok := ipt.metricQueryCache[ReplicationSlot]
 	if !ok {
@@ -1129,6 +1092,21 @@ func (ipt *Input) makePoints(columnMap map[string]*interface{}, measurementInfo 
 			isMeasurementTag = true
 		}
 
+		// pgx numeric fields need explicit conversion; cast cannot handle the struct.
+		if numeric, ok := (*val).(pgtype.Numeric); ok && !isMeasurementTag {
+			value, err := numeric.Float64Value()
+			if err == nil && value.Valid && (math.IsNaN(value.Float64) || math.IsInf(value.Float64, 0)) {
+				err = fmt.Errorf("non-finite numeric value")
+			}
+			if err != nil {
+				l.Warnf("skip metric %q field %q (pgtype.Numeric): cannot convert to finite float64: %s",
+					measurementInfo.Name, col, err)
+			} else if value.Valid {
+				kvs = kvs.Set(col, value.Float64)
+			}
+			continue
+		}
+
 		stringVal := "" // unit8 to string
 		if *val != nil {
 			switch trueVal := (*val).(type) {
@@ -1265,7 +1243,8 @@ func (ipt *Input) initDB() error {
 
 	config, err := pgxpool.ParseConfig(ipt.Address)
 	if err != nil {
-		return fmt.Errorf("parse config error: %w", err)
+		// The parser error may contain credentials or password fragments.
+		return fmt.Errorf("invalid PostgreSQL connection configuration; check address syntax and connection options")
 	}
 	ipt.port = config.ConnConfig.Port
 	ipt.host = config.ConnConfig.Host
@@ -1286,7 +1265,7 @@ func (ipt *Input) initDB() error {
 	// set default Tags
 	dbName, err := getDBName(ipt.Address)
 	if err != nil {
-		l.Warnf("get db name error: %s, use postgres instead", err.Error())
+		l.Warnf("get db name error (host=%q port=%d): invalid PostgreSQL connection URL, use postgres instead", ipt.host, ipt.port)
 		dbName = "postgres"
 	}
 	ipt.dbName = dbName
@@ -1453,7 +1432,7 @@ func (ipt *Input) Run() {
 			l.Debug("not leader, database initialization skipped")
 		} else if err := ipt.initDB(); err != nil {
 			ipt.FeedCoByErr(err)
-			l.Errorf("failed to init postgresql: %s", err.Error())
+			l.Errorf("failed to init postgresql (host=%q port=%d): %s", ipt.host, ipt.port, err.Error())
 			ipt.feeder.FeedLastError(err.Error(),
 				metrics.WithLastErrorInput(inputName),
 				metrics.WithLastErrorCategory(point.Metric),

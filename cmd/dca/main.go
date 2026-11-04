@@ -77,6 +77,12 @@ func initEnv(opt *server.ServerOptions) {
 	if v := os.Getenv("DCA_CONSOLE_API_URL"); v != "" {
 		opt.ConsoleAPIURL = v
 	}
+	if v := os.Getenv("DCA_OPENAPI_URL"); v != "" {
+		opt.OpenAPIURL = v
+	}
+	opt.OpenAPIToken = os.Getenv("DCA_OPENAPI_TOKEN")
+	opt.LoginURL = os.Getenv("DCA_LOGIN_URL")
+	opt.DocURL = os.Getenv("DCA_DOC_URL")
 	if v := os.Getenv("DCA_CONSOLE_WEB_URL"); v != "" {
 		opt.ConsoleWebURL = v
 	}
@@ -99,6 +105,10 @@ func initEnv(opt *server.ServerOptions) {
 
 	if v := os.Getenv("DCA_STATIC_BASE_URL"); v != "" {
 		opt.StaticBaseURL = v
+	}
+
+	if v := os.Getenv("DCA_DATAKITAIX_BASE_URL"); v != "" {
+		opt.DatakitAIXBaseURL = v
 	}
 
 	if v := os.Getenv("DCA_CONSOLE_PROXY"); v != "" {

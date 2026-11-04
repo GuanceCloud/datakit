@@ -1,0 +1,24 @@
+.hostName {
+  padding: 5px 12px;
+  border: 1px solid #e0e5ed;
+  border-radius: 6px;
+  color: #273347;
+  max-width: 300px;
+  overflow-wrap: anywhere;
+}
+
+.hostDetails { color: #8994a5; font-size: 13px; overflow-wrap: anywhere; }
+.content { padding: 12px; background: #f5f7fb; }
+.content > :global(.ant-alert) { margin-bottom: 12px; }
+.configCard { border: 1px solid #e1e6ef; border-radius: 6px; background: #fff; overflow: hidden; }
+.configToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid #e9edf3;
+}
+.path { flex: 1; min-width: 180px; color: #8994a5; overflow-wrap: anywhere; }
+.path code { color: #273347; }

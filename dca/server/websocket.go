@@ -219,6 +219,10 @@ func (c *Client) releaseMessageCh(id int64) {
 
 // request sends message to client in sequence.
 func (c *Client) request(msg *ws.WebsocketMessage, dest *ws.WebsocketMessage) error {
+	return c.requestContext(context.Background(), msg, dest)
+}
+
+func (c *Client) requestContext(parent context.Context, msg *ws.WebsocketMessage, dest *ws.WebsocketMessage) error {
 	if msg == nil || dest == nil {
 		return fmt.Errorf("invalid message: nil")
 	}
@@ -230,7 +234,7 @@ func (c *Client) request(msg *ws.WebsocketMessage, dest *ws.WebsocketMessage) er
 		c.releaseMessageCh(msg.ID)
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), c.Timeout)
+	ctx, cancel := context.WithTimeout(parent, c.Timeout)
 	defer cancel()
 
 	select {
@@ -241,7 +245,7 @@ func (c *Client) request(msg *ws.WebsocketMessage, dest *ws.WebsocketMessage) er
 		return ErrRequestTimeout
 	}
 
-	ctx1, cancel1 := context.WithTimeout(context.Background(), c.Timeout)
+	ctx1, cancel1 := context.WithTimeout(parent, c.Timeout)
 	defer cancel1()
 	select {
 	case <-c.Close:

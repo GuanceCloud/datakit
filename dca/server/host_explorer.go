@@ -37,7 +37,7 @@ func (h *handler) failHostFilter(err error) {
 
 // A registration replaces the DB row, but the connection identity remains
 // stable across a restart. Resolve it only within the authenticated workspace.
-func getDatakitsByConnection(connIDs, workspace string) ([]*ws.DataKit, error) {
+func getDatakitsByConnection(connIDs, workspace string, agentTypes ...string) ([]*ws.DataKit, error) {
 	ids := strings.Split(connIDs, ",")
 	if len(ids) > 100 {
 		return nil, fmt.Errorf("too many connection identities")
@@ -50,14 +50,23 @@ func getDatakitsByConnection(connIDs, workspace string) ([]*ws.DataKit, error) {
 		args = append(args, id)
 	}
 	rows := []*ws.DataKit{}
-	err := datakitDB.Select("SELECT * FROM datakit WHERE workspace_uuid=? AND conn_id IN ("+strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+")", &rows, args...)
+	condition := ""
+	if len(agentTypes) > 0 {
+		predicate, err := agentTypeCondition(agentTypes[0])
+		if err != nil {
+			return nil, err
+		}
+		condition = " AND " + predicate
+	}
+	err := datakitDB.Select("SELECT * FROM datakit WHERE workspace_uuid=? AND conn_id IN ("+strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+")"+condition, &rows, args...)
 	return rows, err
 }
 
 func (db *DB) updateCollectorInventory(dk *ws.DataKit) error {
 	if dk.EnabledInputs == nil {
-		_, err := db.Exec("delete from collector_inventory where conn_id=?", dk.ConnID)
-		return err
+		// Older DKs omit this field. Preserve a stats-derived inventory rather
+		// than deleting it on every metadata push; [] still means known empty.
+		return nil
 	}
 	data, err := json.Marshal(dk.EnabledInputs)
 	if err != nil {
@@ -88,9 +97,16 @@ func hostFieldExpression(field string) (string, []any, error) {
 	return hostFieldExpression("tag:" + field)
 }
 
-func hostWhereSQL(workspaceUUID, filter, search string) (string, []any, error) {
+func hostWhereSQL(workspaceUUID, filter, search string, agentTypes ...string) (string, []any, error) {
 	parts := []string{"datakit.workspace_uuid=?", "datakit.updated_at>?"}
 	args := []any{workspaceUUID, time.Now().Add(-maxUpdatedAtInterval).UnixMilli()}
+	if len(agentTypes) > 0 {
+		condition, err := agentTypeCondition(agentTypes[0])
+		if err != nil {
+			return "", nil, err
+		}
+		parts = append(parts, condition)
+	}
 	if search != "" {
 		parts = append(parts, "(host_name LIKE ? OR ip LIKE ?)")
 		args = append(args, "%"+search+"%", "%"+search+"%")
@@ -216,7 +232,7 @@ func datakitFacetsHandler(c *gin.Context) {
 		}
 		filter = string(encoded)
 	}
-	where, args, err := hostWhereSQL(workspace, filter, c.Query("search"))
+	where, args, err := hostWhereSQL(workspace, filter, c.Query("search"), requestAgentType(c))
 	if err != nil {
 		h.failHostFilter(err)
 		return
@@ -262,7 +278,15 @@ func datakitFacetsHandler(c *gin.Context) {
 	if more {
 		rows = rows[:limit]
 	}
-	h.success(gin.H{"items": rows, "hasMore": more})
+	unknown := 0
+	if field == "collectors" {
+		if err := datakitDB.db.Get(&unknown, `SELECT COUNT(*) FROM datakit `+where+` AND NOT EXISTS
+ (SELECT 1 FROM collector_inventory ci WHERE ci.conn_id=datakit.conn_id AND ci.workspace_uuid=datakit.workspace_uuid)`, args...); err != nil {
+			h.fatal(500, "failed to query collector inventory coverage")
+			return
+		}
+	}
+	h.success(gin.H{"items": rows, "hasMore": more, "inventory_unknown_count": unknown})
 }
 
 // Resolve the complete filtered set in one query. The UI keeps these explicit
@@ -274,7 +298,7 @@ func datakitSelectionHandler(c *gin.Context) {
 		h.fatal(400, "workspace_uuid not found")
 		return
 	}
-	where, args, err := hostWhereSQL(workspace, c.Query("filter"), c.Query("search"))
+	where, args, err := hostWhereSQL(workspace, c.Query("filter"), c.Query("search"), requestAgentType(c))
 	if err != nil {
 		h.failHostFilter(err)
 		return

@@ -80,6 +80,15 @@ func apiDebugDialtestingHandler(w http.ResponseWriter, req *http.Request, whatev
 		return nil, err
 	}
 
+	if prepared.taskType == dt.ClassDNS {
+		if err := req.Context().Err(); err != nil {
+			return nil, err
+		}
+		// Only synchronous DNS runs share the submitting request's lifetime.
+		stopCancel := context.AfterFunc(req.Context(), prepared.task.Stop)
+		defer stopCancel()
+	}
+
 	result, err := executeDialtestingDebug(prepared, tid)
 	if errors.Is(err, errDialtestingInternalNetworkDenied) {
 		return nil, uhttp.Error(ErrInvalidRequest, dialtestingInternalNetworkDeniedMessage)
@@ -118,6 +127,8 @@ func prepareDialtestingDebug(
 		ct = &dt.GRPCTask{}
 	case dt.ClassSSL:
 		ct = &dt.SSLTask{}
+	case dt.ClassDNS:
+		ct = &dt.DNSTask{}
 	case dt.ClassNetPath:
 		ct = &dt.NetPathTask{}
 	default:
@@ -162,6 +173,10 @@ func prepareDialtestingDebug(
 
 	// -- dialtesting debug procedure start --
 	if err := defDialtestingMock.debugInit(t, reqDebug.Variables); err != nil {
+		if taskType == dt.ClassDNS {
+			l.Errorf("[%s] DNS task initialization failed", tid)
+			return nil, uhttp.Error(ErrInvalidRequest, "invalid DNS task configuration")
+		}
 		if taskType == dt.ClassNetPath {
 			l.Errorf("[%s] NETPATH task %s initialization failed", tid, t.GetExternalID())
 			return nil, uhttp.Error(ErrInvalidRequest, "invalid NETPATH task configuration")
@@ -199,6 +214,10 @@ func executeDialtestingDebug(prepared *preparedDialtestingDebug, tid string) (*d
 	traceroute := ""
 
 	if err := defDialtestingMock.debugRun(t); err != nil {
+		if taskType == dt.ClassDNS {
+			l.Errorf("[%s] DNS task run failed", tid)
+			return nil, uhttp.Error(ErrInvalidRequest, "DNS task run failed")
+		}
 		if taskType == dt.ClassNetPath {
 			l.Errorf("[%s] NETPATH task %s run failed", tid, t.GetExternalID())
 			return nil, uhttp.Error(ErrInvalidRequest, "NETPATH task run failed")
@@ -239,6 +258,22 @@ func executeDialtestingDebug(prepared *preparedDialtestingDebug, tid string) (*d
 }
 
 func validateDialtestingDebugDestination(task dt.ITask) error {
+	if dns, ok := task.(*dt.DNSTask); ok {
+		dns.SetResolvedIPValidator(func(ctx context.Context, ip net.IP) error {
+			if !DialtestingDisableInternalNetworkTask {
+				return nil
+			}
+			allowed, err := IsAllowedHostContext(ctx, []string{ip.String()})
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				return errDialtestingInternalNetworkDenied
+			}
+			return nil
+		})
+		return nil
+	}
 	if !DialtestingDisableInternalNetworkTask {
 		return nil
 	}

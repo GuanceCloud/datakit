@@ -127,8 +127,8 @@ func (ipt *Input) GetENVDoc() []*inputs.ENVInfo {
 			Type:      doc.String,
 			Example:   "`lightpanda`",
 			Default:   "`lightpanda`",
-			Desc:      "Browser engine for browser dial testing. Supported value: lightpanda",
-			DescZh:    "浏览器拨测使用的引擎，支持 lightpanda",
+			Desc:      "Browser engine for browser dial testing: lightpanda (default), chrome (official Chrome Headless Shell)",
+			DescZh:    "浏览器拨测使用的引擎：lightpanda（默认）、chrome（官方 Chrome Headless Shell）",
 		},
 
 		{
@@ -139,6 +139,26 @@ func (ipt *Input) GetENVDoc() []*inputs.ENVInfo {
 			Default:   doc.NoDefaultSet,
 			Desc:      "Browser engine executable path for browser dial testing",
 			DescZh:    "浏览器拨测使用的浏览器引擎可执行文件路径",
+		},
+
+		{
+			ENVName:   "BROWSER_LOAD_IMAGES",
+			ConfField: "browser.load_images",
+			Type:      doc.Boolean,
+			Example:   "`true`",
+			Default:   "`false`",
+			Desc:      "Load images in Chrome Headless Shell. Does not apply to Lightpanda",
+			DescZh:    "Chrome Headless Shell 是否加载图片，默认不加载；不影响 Lightpanda",
+		},
+
+		{
+			ENVName:   "BROWSER_LOAD_FONTS",
+			ConfField: "browser.load_fonts",
+			Type:      doc.Boolean,
+			Example:   "`true`",
+			Default:   "`false`",
+			Desc:      "Load web fonts in Chrome Headless Shell. Does not apply to Lightpanda",
+			DescZh:    "Chrome Headless Shell 是否加载网页字体，默认不加载；不影响 Lightpanda",
 		},
 
 		{
@@ -167,8 +187,8 @@ func (ipt *Input) GetENVDoc() []*inputs.ENVInfo {
 			Type:      doc.String,
 			Example:   "`http://proxy.example.com:8080`",
 			Default:   doc.NoDefaultSet,
-			Desc:      "Default HTTP proxy URL for Lightpanda browser dial testing tasks",
-			DescZh:    "Lightpanda 浏览器拨测任务默认 HTTP 代理地址",
+			Desc:      "Node proxy URL for browser dial testing: HTTP for Lightpanda, HTTP/HTTPS for Chrome",
+			DescZh:    "浏览器拨测的节点代理地址：Lightpanda 支持 HTTP，Chrome 支持 HTTP/HTTPS",
 		},
 
 		{
@@ -176,9 +196,18 @@ func (ipt *Input) GetENVDoc() []*inputs.ENVInfo {
 			ConfField: "browser.max_concurrency",
 			Type:      doc.Int,
 			Example:   "`1`",
-			Default:   "`0`",
+			Default:   "`8`",
 			Desc:      "Maximum number of browser dial testing tasks running at the same time. 0 means no limit",
 			DescZh:    "同一时间最多执行的浏览器拨测任务数，0 表示不限制",
+		},
+		{
+			ENVName:   "BROWSER_ALLOW_NO_SANDBOX",
+			ConfField: "browser.allow_no_sandbox",
+			Type:      doc.Boolean,
+			Example:   "`false`",
+			Default:   "`true`",
+			Desc:      "Allow Chrome to run without its sandbox when needed. Set false to require a non-root user and a working sandbox",
+			DescZh:    "是否允许 Chrome 在需要时关闭 sandbox；设为 false 时要求非 root 用户和可用的 sandbox",
 		},
 	}
 

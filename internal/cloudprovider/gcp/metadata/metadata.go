@@ -94,14 +94,15 @@ func (c *Client) get(ctx context.Context, path string) (string, error) {
 	}()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-		return "", fmt.Errorf("gcp metadata %s returned %s: %s",
-			path, resp.Status, strings.TrimSpace(string(body)))
+		return "", fmt.Errorf("gcp metadata %s returned HTTP %d", path, resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024+1))
 	if err != nil {
 		return "", fmt.Errorf("read gcp metadata %s: %w", path, err)
+	}
+	if len(body) > 64*1024 {
+		return "", fmt.Errorf("gcp metadata %s exceeds size limit", path)
 	}
 	value := strings.TrimSpace(string(body))
 	if value == "" {

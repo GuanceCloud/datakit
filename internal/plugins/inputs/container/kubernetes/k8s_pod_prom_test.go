@@ -597,12 +597,13 @@ func TestPromManagerBoundsSkipsAndCancelsScrapes(t *testing.T) {
 		return promValue(t, podAnnotationPromScrapesTotal.WithLabelValues("canceled")) == canceledBefore+2 &&
 			promValue(t, podAnnotationPromInflightScrapes) == 0
 	}, time.Second, 5*time.Millisecond)
-	require.Zero(t, promValue(t, podAnnotationPromActiveTasks))
 	select {
 	case <-manager.done:
 	case <-time.After(time.Second):
 		t.Fatal("manager did not stop after parent cancellation")
 	}
+	// Scrape counters settle in the workers before manager cleanup clears tasks.
+	require.Zero(t, promValue(t, podAnnotationPromActiveTasks))
 }
 
 func TestMaxPromRequestTimeoutHonorsConfiguredUpperBound(t *testing.T) {

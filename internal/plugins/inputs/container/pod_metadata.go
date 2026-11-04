@@ -61,6 +61,8 @@ func newAPIPodMetadataProvider(client k8sclient.Client) podMetadataProvider {
 }
 
 func (p *apiPodMetadataProvider) Get(ctx context.Context, namespace, name string) (*corev1.Pod, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	return p.client.GetPods(namespace).Get(ctx, name, metav1.GetOptions{ResourceVersion: "0"})
 }
 

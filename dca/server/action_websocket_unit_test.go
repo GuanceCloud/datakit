@@ -185,6 +185,19 @@ func TestDoCommonActionAndPreOperation(t *testing.T) {
 	require.False(t, resp.Success)
 }
 
+func TestRestartStoppedDatakitPreOperation(t *testing.T) {
+	db := withTestDatakitDB(t)
+	dk := newTestDataKit("stopped-restart")
+	require.NoError(t, db.Insert(dk))
+	require.NoError(t, db.UpdateStatus(dk, ws.StatusStopped))
+	response := preOperation(dk, ws.StatusRestarting)
+	require.True(t, response.Success, "a live upgrader must be able to restart a stopped DK")
+	current, err := db.Find(dk)
+	require.NoError(t, err)
+	require.Equal(t, ws.StatusRestarting, current.Status)
+	require.False(t, preOperation(dk, ws.StatusRestarting).Success, "do not dispatch a second restart while the first is in progress")
+}
+
 func TestActionHandlers(t *testing.T) {
 	oldDB := datakitDB
 	db := newTestDB(t)

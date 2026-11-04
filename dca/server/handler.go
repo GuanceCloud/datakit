@@ -39,6 +39,7 @@ type pageInfo struct {
 	TotalCount int `json:"totalCount"`
 }
 type pageContent struct {
+	HasAIX   bool     `json:"hasAIX"`
 	Data     any      `json:"data"`
 	PageInfo pageInfo `json:"pageInfo"`
 }
@@ -64,6 +65,9 @@ func (h *handler) getDatakit() *ws.DataKit {
 		return nil
 	}
 
+	if (rows[0].OS == "aix") != (requestAgentType(h.c) == "datakitaix") {
+		return nil
+	}
 	return rows[0]
 }
 

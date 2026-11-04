@@ -511,7 +511,7 @@ func (c *Client) read() {
 			continue
 		}
 
-		c.l.Debugf("get message: %s", string(message))
+		c.l.Debugf("received websocket message (%d bytes)", len(message))
 
 		switch messageType {
 		case websocket.TextMessage:

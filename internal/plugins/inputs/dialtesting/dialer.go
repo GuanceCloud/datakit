@@ -65,6 +65,8 @@ type dialer struct {
 	variablePos          int64
 	triggerType          string
 	runBatchID           string
+	dnsLifecycleMu       sync.Mutex // serializes DNS stop, task replacement, and result enqueueing
+	dnsUpdatePending     bool       // guarded by dnsLifecycleMu; invalidates the current DNS instance
 
 	updateCh chan dt.ITask      // buffered with size 1, keeps only the latest pending update
 	done     <-chan interface{} // input exit signal
@@ -162,9 +164,19 @@ func (d *dialer) updateTask(t dt.ITask) error {
 	default:
 	}
 
-	if t.Class() == dt.ClassNetPath && strings.EqualFold(t.Status(), dt.StatusStop) {
+	if (t.Class() == dt.ClassNetPath || t.Class() == dt.ClassDNS) && strings.EqualFold(t.Status(), dt.StatusStop) {
 		d.stop()
 		return nil
+	}
+
+	if d.class == dt.ClassDNS {
+		d.dnsLifecycleMu.Lock()
+		defer d.dnsLifecycleMu.Unlock()
+		select {
+		case <-d.stopCh:
+			return fmt.Errorf("task exited")
+		default:
+		}
 	}
 
 	// Keep only the latest pending update.
@@ -178,6 +190,10 @@ func (d *dialer) updateTask(t dt.ITask) error {
 		l.Warnf("task %s closed", taskLogID(d.task))
 		return fmt.Errorf("task exited")
 	case d.updateCh <- t:
+		if d.class == dt.ClassDNS {
+			d.dnsUpdatePending = true
+			d.task.Stop()
+		}
 		return nil
 	default:
 		return fmt.Errorf("update channel busy")
@@ -186,6 +202,10 @@ func (d *dialer) updateTask(t dt.ITask) error {
 
 func (d *dialer) stop() {
 	d.stopOnce.Do(func() {
+		if d.class == dt.ClassDNS {
+			d.dnsLifecycleMu.Lock()
+			defer d.dnsLifecycleMu.Unlock()
+		}
 		close(d.stopCh)
 		d.task.Stop()
 	})
@@ -263,6 +283,8 @@ func newDialer(t dt.ITask, ipt *Input) *dialer {
 		info = (&sslMeasurement{}).Info()
 	case dt.ClassHeadless:
 		info = (&browserMeasurement{}).Info()
+	case dt.ClassDNS:
+		info = (&dnsMeasurement{}).Info()
 	case dt.ClassNetPath:
 		info = (&netPathMeasurement{}).Info()
 	}
@@ -282,6 +304,7 @@ func newDialer(t dt.ITask, ipt *Input) *dialer {
 		class:                t.Class(),
 		taskExecTimeInterval: ipt.taskExecTimeInterval,
 		ipt:                  ipt,
+		done:                 ipt.stopWaitChan(),
 		stopCh:               make(chan interface{}),
 	}
 	d.setWorkspaceLanguage(t.GetWorkspaceLanguage())
@@ -310,18 +333,18 @@ func taskLogID(task dt.ITask) string {
 	if task == nil {
 		return ""
 	}
-	if task.Class() == dt.ClassNetPath {
+	if task.Class() == dt.ClassNetPath || task.Class() == dt.ClassDNS {
 		return task.GetExternalID()
 	}
 	return task.ID()
 }
 
 // logSafeValue returns a representation of the dialer that is safe to write
-// to logs. Dumping the full dialer struct would include NETPATH task secrets,
+// to logs. Dumping the full dialer struct would include DNS or NETPATH secrets,
 // such as the access key, post_url token, and secure config vars.
 func (d *dialer) logSafeValue() interface{} {
-	if d.class == dt.ClassNetPath {
-		return fmt.Sprintf("netpath task %s", taskLogID(d.task))
+	if d.class == dt.ClassNetPath || d.class == dt.ClassDNS {
+		return fmt.Sprintf("%s task %s", d.class, taskLogID(d.task))
 	}
 	return d
 }
@@ -475,7 +498,7 @@ func (d *dialer) run() error {
 		taskRunCostSummary.WithLabelValues(d.regionName(), d.class).Observe(float64(time.Since(d.dialingTime)) / float64(time.Second))
 		// dialtesting start
 		if err := d.feedIO(); err != nil {
-			l.Warnf("io feed failed, %s", err.Error())
+			l.Warnf("io feed failed, %s", taskErrorForLog(d.task, err))
 		}
 
 	wait:
@@ -544,7 +567,7 @@ func (d *dialer) checkPostURLToken() error {
 	}
 
 	if isValid, err := dialWorker.sender.checkToken(tokens[0], parts.Scheme, parts.Host); err != nil {
-		l.Warnf("check token error: %s", err.Error())
+		l.Warnf("check token error: %s", taskErrorForLog(d.task, err))
 	} else if !isValid {
 		taskInvalidCounter.WithLabelValues(d.regionName(), d.class, "invalid_token").Inc()
 		return fmt.Errorf("invalid token")
@@ -554,27 +577,91 @@ func (d *dialer) checkPostURLToken() error {
 }
 
 func (d *dialer) runTask() error {
-	sem := d.taskConcurrencySem()
-	if sem == nil {
-		return d.task.Run()
+	if d.class == dt.ClassDNS {
+		d.dnsLifecycleMu.Lock()
+		if d.dnsRunInvalidated() {
+			d.dnsLifecycleMu.Unlock()
+			return errTaskRunSkipped
+		}
+		task := d.task
+		d.dnsLifecycleMu.Unlock()
+
+		// Manual runs are not in curTasks, so cancellation must follow the
+		// collector and process signals directly for the duration of every run.
+		runDone, watcherDone := make(chan struct{}), make(chan struct{})
+		exit := datakit.Exit.Wait()
+		go func() {
+			defer close(watcherDone)
+			select {
+			case <-d.done:
+				task.Stop()
+			case <-exit:
+				task.Stop()
+			case <-runDone:
+			}
+		}()
+		defer func() { close(runDone); <-watcherDone }()
+
+		err := task.Run()
+		d.dnsLifecycleMu.Lock()
+		defer d.dnsLifecycleMu.Unlock()
+		if d.dnsRunInvalidated() {
+			return errTaskRunSkipped
+		}
+		return err
 	}
 
-	select {
-	case sem <- struct{}{}:
-		if d.task.Class() == dt.ClassNetPath {
-			netPathProbesInFlight.Add(1)
-			defer netPathProbesInFlight.Add(-1)
-		}
-		defer func() {
-			<-sem
-		}()
+	sem := d.taskConcurrencySem()
+	if sem == nil && d.task.Class() != dt.ClassHeadless {
 		return d.task.Run()
+	}
+	if sem != nil {
+		select {
+		case sem <- struct{}{}:
+			defer func() {
+				<-sem
+			}()
+		case <-datakit.Exit.Wait():
+			return errTaskRunSkipped
+		case <-d.done:
+			return errTaskRunSkipped
+		case <-d.stopCh:
+			return errTaskRunSkipped
+		}
+	}
+
+	// A free slot and a stop signal can both be ready. Recheck before Run,
+	// including when browser concurrency limiting is disabled.
+	select {
 	case <-datakit.Exit.Wait():
 		return errTaskRunSkipped
 	case <-d.done:
 		return errTaskRunSkipped
 	case <-d.stopCh:
 		return errTaskRunSkipped
+	default:
+	}
+	if sem != nil && d.task.Class() == dt.ClassNetPath {
+		netPathProbesInFlight.Add(1)
+		defer netPathProbesInFlight.Add(-1)
+	}
+	return d.task.Run()
+}
+
+// dnsRunInvalidated must be called while holding dnsLifecycleMu.
+func (d *dialer) dnsRunInvalidated() bool {
+	if d.dnsUpdatePending {
+		return true
+	}
+	select {
+	case <-d.stopCh:
+		return true
+	case <-d.done:
+		return true
+	case <-datakit.Exit.Wait():
+		return true
+	default:
+		return false
 	}
 }
 
@@ -599,6 +686,10 @@ func (d *dialer) taskConcurrencySem() chan struct{} {
 
 // checkInternalNetwork check whether the host is allowed to be tested.
 func (d *dialer) checkInternalNetwork() error {
+	if task, ok := d.task.(*dt.DNSTask); ok {
+		task.SetResolvedIPValidator(d.ipt.dnsResolvedIPValidator())
+		return nil
+	}
 	d.task.SetBeforeRun(func(t *dt.Task) error {
 		if t == nil {
 			return nil
@@ -627,6 +718,14 @@ func (d *dialer) checkInternalNetwork() error {
 }
 
 func (d *dialer) feedIO() error {
+	if d.class == dt.ClassDNS {
+		d.dnsLifecycleMu.Lock()
+		defer d.dnsLifecycleMu.Unlock()
+		if d.dnsRunInvalidated() {
+			return nil
+		}
+	}
+
 	u, err := url.Parse(d.task.PostURLStr())
 	if err != nil {
 		l.Warn("get invalid url, ignored")
@@ -637,7 +736,7 @@ func (d *dialer) feedIO() error {
 
 	switch d.task.Class() {
 	case dt.ClassHTTP, dt.ClassTCP, dt.ClassICMP, dt.ClassWebsocket, dt.ClassMulti, dt.ClassGRPC, dt.ClassSSL, dt.ClassHeadless,
-		dt.ClassNetPath:
+		dt.ClassNetPath, dt.ClassDNS:
 		d.category = urlStr
 		d.pointsFeed(urlStr)
 	default:
@@ -648,6 +747,16 @@ func (d *dialer) feedIO() error {
 }
 
 func (d *dialer) doUpdateTask(t dt.ITask) error {
+	if d.class == dt.ClassDNS {
+		d.dnsLifecycleMu.Lock()
+		defer d.dnsLifecycleMu.Unlock()
+		select {
+		case <-d.stopCh:
+			return errTaskRunSkipped
+		default:
+		}
+	}
+
 	_, vars := d.ipt.variables.getVariables(d.task.GetGlobalVars())
 	if err := t.RenderTemplateAndInit(vars); err != nil {
 		return fmt.Errorf("render template and init error: %w", err)
@@ -695,6 +804,10 @@ func (d *dialer) doUpdateTask(t dt.ITask) error {
 
 	d.bindNetPathExecutor(t)
 	d.task = t
+	if d.class == dt.ClassDNS {
+		// Another update may have arrived after the scheduler dequeued t.
+		d.dnsUpdatePending = len(d.updateCh) > 0
+	}
 	d.setWorkspaceLanguage(t.GetWorkspaceLanguage())
 	return nil
 }

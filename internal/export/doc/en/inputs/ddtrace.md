@@ -243,8 +243,16 @@ For more combinations, see [Multi-Tracing Propagation](tracing-propagator.md){:t
 ???+ info
 
     - `compatible_otel`: Formats `span_id` and `parent_id` as hexadecimal strings.
-    - `trace_128_bit_id`: Combines `_dd.p.tid` in `meta` and the lower 64-bit `trace_id` into a 32-character hexadecimal string. Default: `true`.
-    - `trace_id_64_bit_hex`: Parses an upstream 64-bit `trace_id` as hexadecimal.
+    - `trace_128_bit_id`: When `meta` contains `_dd.p.tid`, combines it with the lower 64-bit `trace_id` into a 32-character hexadecimal string. Default: `true`. This setting neither controls Agent ID generation nor depends on the similarly named span tag. Removal of that tag in Java extension `v1.66.0-ext` does not affect DataKit's reconstruction of 128-bit IDs.
+    - `trace_id_64_bit_hex`: Outputs Trace IDs as 16-character hexadecimal strings, and span and parent IDs as hexadecimal. Default: `false`. This mode ignores `_dd.p.tid`; use it only for 64-bit B3/B3Multi scenarios, not when preserving 128-bit Trace IDs.
+
+### Log-to-Trace Correlation {#log-correlation}
+
+This collector receives traces. Configure [file log collection](logging.md) or [container log collection](container-log.md) separately for application logs. The Java Agent's `DD_LOGS_INJECTION` supplies MDC correlation values; it does not send business logs to this collector. The extended Agent fills text log patterns by default from `v1.68.2-ext`; see [log pattern injection](ddtrace-ext-java.md#log-pattern) for version differences and how to disable it.
+
+In the log Pipeline, extract `dd.trace_id`, `dd.span_id`, and `dd.service` as `trace_id`, `span_id`, and `service`, and keep `env` and `version` consistent with traces. Preserve IDs as strings to avoid losing precision or leading zeros.
+
+Log IDs must match the ingested trace format. With `compatible_otel=true`, nonzero span IDs are zero-padded to 16 hexadecimal characters, but Java log `dd.span_id` values may remain decimal. This setting does not rewrite logs; normalize their IDs during log processing. See [Multi-Tracing Propagation](tracing-propagator.md#dd-otel-example). Verify correlation with a business log emitted inside a valid span; a trace discarded by sampling may be unavailable for navigation.
 
 ### Inject Pod and Node Information {#add-pod-node-info}
 

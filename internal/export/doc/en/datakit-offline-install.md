@@ -47,7 +47,7 @@ proxy -->> dw: Proxy request to DataWay
 
 - Or Nginx ready to configure the forward proxy
 
-!!! warning "Use the complete proxy installation command"
+???+ warning "Use the complete proxy installation command"
 
     Use the complete command below for your platform. Adjust the proxy address and port, and set `DK_DATAWAY` to your workspace URL (including the token). Do not just add `HTTPS_PROXY` to the normal installation command copied from Studio.
 

@@ -1,6 +1,8 @@
 
 # DCA Client
 
+<!-- cspell:ignore idempotency -->
+
 [:octicons-beaker-24: Experimental](index.md#experimental)
 
 ---
@@ -45,6 +47,8 @@ dca_server -.-> |login/auth| brand_name;
 ```
 
 ## DCA Web Service {#dca-web}
+
+For automated batch management, enable [OpenAPI](dca.md#openapi). Browser login and member permissions retain their existing behavior.
 
 The DCA web service currently supports deployment via container images only, which can be implemented through either Docker or Kubernetes.
 
@@ -97,8 +101,12 @@ By default, DCA will adopt the default configuration of the system. If you need 
 
  | Environment Variable Name | Type   | Default Value                                                    | Description                                                                                |
  | :---------                | ----:  | :---                                                             | ------                                                                                     |
+ | `DCA_OPENAPI_TOKEN` | string | None | Instance-specific OpenAPI credential, 32–512 non-whitespace characters; unset disables OpenAPI. See [OpenAPI](dca.md#openapi) |
+ | `DCA_DB_PATH` | string | `:memory:` | Batch tasks require a real database file on a persistent volume |
  | `DCA_CONSOLE_API_URL`     | string | `https://console-api.<<<custom_key.brand_main_domain>>>`         | <<<custom_key.brand_name>>> console API address, refer [node address](dca.md#node-address) |
  | `DCA_CONSOLE_WEB_URL`     | string | `https://console.<<<custom_key.brand_main_domain>>>`             | <<<custom_key.brand_name>>> page address, refer [node address](dca.md#node-address)        |
+ | `DCA_LOGIN_URL` | string | None | Full browser login URL; defaults to `DCA_CONSOLE_WEB_URL/integration/dca` |
+ | `DCA_DOC_URL` | string | `https://docs.<<<custom_key.brand_main_domain>>>` | Documentation root, optionally with a path prefix; applies to DCA, collector and blacklist help links |
  | `DCA_STATIC_BASE_URL`     | string | `https://static.<<<custom_key.brand_main_domain>>>`              | static resource address                                                                    |
  | `DCA_CONSOLE_PROXY`       | string | None                                                             | <<<custom_key.brand_name>>> API proxy, but does not proxy the DataKit API                  |
  | `DCA_LOG_LEVEL`           | string | info                                                             | Log level, the value is debug/info/warn/error (lowercase).                                   |
@@ -119,6 +127,26 @@ docker run -d --name dca -p 8000:80 -e DCA_LOG_PATH=stdout -e DCA_LOG_LEVEL=info
 docker run -d --name dca -p 8000:80 -e DCA_LOG_PATH=stdout -e DCA_LOG_LEVEL=info pubrepo.<<<custom_key.brand_main_domain>>>/truewatch/dca
 <<<% endif %>>>
 ```
+
+### Login and help URLs for private deployments {#private-browser-urls}
+
+Configure separate addresses for in-cluster requests and browser navigation. `DCA_CONSOLE_API_URL` is used by the DCA container and may point to a Kubernetes Service. `DCA_CONSOLE_WEB_URL` must be reachable from the browser. Set the full `DCA_LOGIN_URL` when a separate login entry point is needed.
+
+These environment variables work with <<<custom_key.brand_name>>>. Restart the DCA container after changing them:
+
+```yaml
+env:
+  - name: DCA_CONSOLE_API_URL
+    value: "http://console-api.namespace.svc:5000"
+  - name: DCA_CONSOLE_WEB_URL
+    value: "https://console.customer.example"
+  - name: DCA_LOGIN_URL
+    value: "https://console.customer.example/integration/dca"
+  - name: DCA_DOC_URL
+    value: "https://docs.customer.example"
+```
+
+Only HTTP/HTTPS URLs are supported. The documentation service must provide matching paths, such as `/datakit/dca` and `/integrations/cpu/`. This setting does not download or deploy documentation. When unset, each brand uses its default documentation domain.
 
 ### Node address {#node-address}
 
@@ -143,6 +171,137 @@ docker run -d --name dca -p 8000:80 -e DCA_LOG_PATH=stdout -e DCA_LOG_LEVEL=info
  | SaaS        | Africa 1 (South Africa)    | `https://za1-console-api.<<<custom_key.brand_main_domain>>>` | `https://za1-console.<<<custom_key.brand_main_domain>>>` |
  | SaaS        | Indonesia 1 (Jakarta)      | `https://id1-console-api.<<<custom_key.brand_main_domain>>>` | `https://id1-console.<<<custom_key.brand_main_domain>>>` |
 <<<% endif %>>>
+
+## DataKit AIX Host Management {#datakitaix}
+
+Host management shows DataKit AIX when the workspace has unexpired AIX hosts. Compatible agents and `datakitaix-upgrader` support main-configuration editing, explicit restart, and upgrades. Restart after saving to apply changes; confirm an upgrade from the host status and version.
+
+## OpenAPI Automation {#openapi}
+
+OpenAPI lets scripts and automation systems manage DataKit instances connected to this DCA. A separate deployment credential grants API management of all workspaces in this DCA instance. Browser login continues to use existing SSO and member permissions.
+
+### Enable and Configure {#openapi-enable}
+
+Use DCA `0.5.0` or later with matching DataKit and `dk_upgrader` updates, generate a separate random credential, and mount a persistent database:
+
+```shell
+export DCA_OPENAPI_TOKEN="$(openssl rand -hex 32)"
+<<<% if custom_key.brand_key == 'guance' %>>>
+DCA_IMAGE="pubrepo.<<<custom_key.brand_main_domain>>>/tools/dca:{{.DCAVersion}}"
+<<<% else %>>>
+DCA_IMAGE="pubrepo.<<<custom_key.brand_main_domain>>>/truewatch/dca:{{.DCAVersion}}"
+<<<% endif %>>>
+docker run -d --name dca -p 8000:80 \
+  -v dca-data:/var/lib/dca \
+  -e DCA_DB_PATH=/var/lib/dca/dca.sqlite \
+  -e DCA_OPENAPI_TOKEN \
+  "$DCA_IMAGE"
+```
+
+`DCA_OPENAPI_TOKEN` must contain 32–512 non-whitespace characters. The example generates 64 random hexadecimal characters; use a different credential for each customer deployment. Leaving the variable unset disables OpenAPI. `DCA_DB_PATH` must name a real database file in an existing directory, rather than the default in-memory database or a SQLite URI.
+
+For Kubernetes, store the credential in a Secret, inject it through `secretKeyRef`, and persist the database directory with a PVC. The task executor supports a single DCA instance; do not share one task database between replicas. The database contains configuration bodies, so protect the volume and backups as sensitive configuration.
+
+The container example exposes a local HTTP port. Configure DCA TLS or a trusted HTTPS reverse proxy for external API access. Browser login for other sites and private deployments still uses the Console URLs in [Node address](dca.md#node-address). OpenAPI validates the deployment credential locally and does not accept a platform API Key or browser Cookie in its place.
+
+Remove the former `DCA_OPENAPI_URL` authentication setting and configure `DCA_OPENAPI_TOKEN` instead. Restart DCA after rotating the credential; the old credential can no longer submit requests, and interrupted targets are marked `unconfirmed`. Pending targets are paused after restart; verify node state, then use the new credential to call `resume`. Credentials are not stored in tasks or forwarded to DKs. Do not put credentials in URLs. API operations using this shared credential are attributed to `deployment`, rather than individual members.
+
+### Authentication and Workspace Discovery {#openapi-auth}
+
+Send `Authorization: Bearer <DCA_OPENAPI_TOKEN>` with every request. Discover workspace UUIDs and host IDs directly:
+
+```shell
+export DCA_URL="https://dca.example.com"
+curl -sS -H "Authorization: Bearer $DCA_OPENAPI_TOKEN" \
+  "$DCA_URL/openapi/v1/workspaces"
+curl -sS -H "Authorization: Bearer $DCA_OPENAPI_TOKEN" \
+  "$DCA_URL/openapi/v1/hosts"
+```
+
+The workspace response contains `content: [{"workspace_uuid":"wksp_xxx","host_count":3}]`. It lists only workspaces represented in this DCA's node inventory. The host response provides the `host_id` values used in tasks. List endpoints support `limit` (1–200, default 100) and `offset` (default 0).
+
+When exactly one workspace is connected, other endpoints select it automatically. With multiple workspaces, send `X-Workspace-Uuid: <workspace_uuid>` to select one; omission returns HTTP 400. Hosts, configurations and tasks are scoped to the selected workspace, and a task cannot mix targets from different workspaces. An empty inventory returns `[]`; an explicit workspace header can still select a known workspace's historical tasks.
+
+### Endpoints {#openapi-endpoints}
+
+All paths below use the `/openapi/v1` prefix. Responses contain `success/code/content/errorCode/message` and use HTTP status codes.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/workspaces` | List connected workspace UUIDs and DK counts without a workspace header |
+| GET | `/hosts` | List hosts and `host_id` values; supports `search/filter/limit/offset` |
+| GET | `/hosts/{host_id}/collector-config?input=cpu&file_name=automation.conf` | Read content and its SHA-256 `revision` |
+| GET | `/hosts/{host_id}/snmp-profiles` | List custom `files` and read-only built-in `templates` |
+| GET | `/hosts/{host_id}/snmp-profile?file_name=vendor.yaml` | Read a custom profile; use `category=builtin` for a built-in template |
+| POST | `/hosts/{host_id}/snmp-profile/validate` | Validate YAML or deletion dependencies without writing |
+| POST | `/tasks` | Submit configuration create/update/delete, reload or restart tasks |
+| GET | `/tasks/{task_id}` | Read task state and target state counts |
+| GET | `/tasks/{task_id}/targets` | Read per-host results with `limit/offset` pagination |
+| POST | `/tasks/{task_id}/pause` | Pause subsequent dispatch; running targets continue |
+| POST | `/tasks/{task_id}/resume` | Resume targets that have not executed |
+
+### Batch Configuration Example {#openapi-config}
+
+Replace placeholders with the discovered workspace UUID and `host_id` values. This example creates the same CPU configuration on two hosts:
+
+```shell
+REQUEST_ID="$(openssl rand -hex 16)"
+curl -sS -X POST "$DCA_URL/openapi/v1/tasks" \
+  -H "Authorization: Bearer $DCA_OPENAPI_TOKEN" \
+  -H "X-Workspace-Uuid: wksp_xxx" \
+  -H "Idempotency-Key: $REQUEST_ID" \
+  -H "Content-Type: application/json" \
+  --data-binary @- <<'JSON'
+{
+  "operation": "create",
+  "input": "cpu",
+  "file_name": "automation.conf",
+  "content": "[[inputs.cpu]]\n  percpu = false\n",
+  "apply": "save",
+  "targets": [{"host_id": "<host-1>"}, {"host_id": "<host-2>"}]
+}
+JSON
+```
+
+Task submissions require an `Idempotency-Key` of 1–128 characters. In the same workspace, the same key and request return the original task; a different request with that key returns HTTP 409. Reuse the original key after a timeout to avoid duplicate tasks. The initial response is HTTP 202 with a task ID. Tasks are persisted before background execution and continue after the HTTP client disconnects.
+
+A task accepts 1–5000 explicit targets. `input` and `file_name` must be names without directory components. Files are written to `conf.d/<input>/<file_name>` and content is limited to 1 MiB. This API cannot modify the main DK configuration, Pipelines or arbitrary host files.
+
+Before updating or deleting, read each host's current configuration and `revision`. Set `operation` to `update` or `delete` and include that host's revision in each `targets` entry; omit `content` for deletion. Updates replace the entire file. Creation never overwrites an existing file. Missing files or changed revisions fail only the affected target. Updates and deletions first back up the original file to the DK's `data/dca/config-backups/` directory with `0600` permissions; automatic rollback and backup cleanup are not provided.
+
+Use `apply` to choose how changes take effect:
+
+- `save`: save or delete the file without changing the running collector.
+- `reload`: reload collectors within the existing DK process after a successful file operation.
+- `restart`: ask the `dk_upgrader` to restart the DK process and verify its start time and online status.
+
+For a standalone batch reload or restart, send only `operation: "reload"/"restart"` and `targets`, without configuration content or `apply`. Both DK and `dk_upgrader` must support the protocol; older versions do not receive an unsafe fallback. Container nodes are read-only. Offline or busy targets fail individually.
+
+### Batch SNMP Profiles {#openapi-snmp-profile}
+
+Use the same task endpoint with `resource: "snmp_profile"` and YAML content:
+
+```json
+{
+  "resource": "snmp_profile",
+  "operation": "create",
+  "input": "snmp",
+  "file_name": "vendor-router.yaml",
+  "content": "extends: [generic-router.yaml]\nsysobjectid: '1.3.6.1.4.1.12345.*'\ndevice: {vendor: custom}\n",
+  "apply": "save",
+  "targets": [{"host_id": "<host-1>"}]
+}
+```
+
+Replace the example sysObjectID with actual device rules. Only custom YAML files under `conf.d/snmp/extra_profiles/` can be mutated; built-in files are read-only. Read a built-in template to create custom copies in a batch. Updates and deletions require each target's `revision`. Each DK validates YAML, inheritance and deletion dependencies. Validation requests contain `operation/file_name/content`; omit content when validating deletion. Deploy dependency files in earlier batches. Updates and deletions back up files to `data/dca/snmp-profile-backups/`. Missing dependencies, referenced profiles or unsupported older DKs cause the target operation to fail.
+
+### Results and Recovery {#openapi-results}
+
+Query `/tasks/{task_id}` for progress and `/tasks/{task_id}/targets` for per-host `config_status/apply_status`. Task states are `active/paused/completed`; `completed` means all targets have finished, not that every target succeeded. Target states are `queued/running/succeeded/failed/unconfirmed`.
+
+All tasks share five concurrent execution slots and serialize operations on the same host within a workspace. At most 100 unfinished tasks are accepted. A failed target does not stop other hosts or later tasks. Timeouts and lost connections with uncertain outcomes are recorded as `unconfirmed` and never retried automatically. After a DCA restart, previously running targets require confirmation and targets not yet dispatched are paused. Verify node state before resuming; completed targets are not executed again.
+
+HTTP 401 indicates an invalid credential, 400 invalid parameters or workspace selection, 404 a resource absent from the selected workspace, 409 an idempotency conflict, and 503 an unavailable task queue. Per-host file conflicts are recorded in target results. Task queries return neither configuration bodies nor credentials.
 
 ## DataKit config {#config}
 
@@ -264,6 +423,15 @@ Scrolling up stops following and buffers new logs. **Back to latest** resumes di
 Controls include wrapping, font size, focus view, copying a line/context, and exporting filtered results. Management accounts can also download the log file. Clearing the display removes browser buffers only; it does not delete the host log file. File viewing is unavailable for stdout logging.
 
 ## Changelog {#change-log}
+
+### 0.5.0 (2026/11/05) {#cl-0.5.0}
+
+- Added OpenAPI with an instance-specific deployment credential for discovering connected workspaces and DataKits and managing collector configurations and custom SNMP profiles in batches (#3251).
+- Added batch configuration in the UI with reference-host, collector and built-in template selection, per-host diff checks and removal of ineligible targets (#3252, #3253).
+- Batch operations are grouped by task with progress, per-host results with loading/refresh controls, failed-target retries, pause/resume and automatic backups before updates or deletion. Operations on the same host run serially.
+- Added `DCA_LOGIN_URL` and `DCA_DOC_URL` to configure browser login and documentation roots separately for private <<<custom_key.brand_name>>> deployments.
+- Fixed empty collector filters for older DKs, untranslated error messages and session recovery issues.
+- Batch configuration requires matching DataKit and `dk_upgrader` updates and persistent tasks through `DCA_DB_PATH`. Configure OpenAPI credentials with `DCA_OPENAPI_TOKEN`; browser access continues to use existing SSO and management permissions.
 
 ### 0.3.0 (2026/10/28) {#cl-0.3.0}
 

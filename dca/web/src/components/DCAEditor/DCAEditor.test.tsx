@@ -65,6 +65,14 @@ describe('CodeMirror document synchronization', () => {
     expect(editor.setOption.mock.calls).toEqual([['mode', 'toml']])
   })
 
+  it('preserves selector focus when asynchronous configuration loading finishes', () => {
+    const view = render(<DCAEditor value="" focusOnEdit={false} editorOptions={{ readOnly: true }} />)
+    view.rerender(<DCAEditor value="loaded configuration" focusOnEdit={false} editorOptions={{ readOnly: false }} />)
+    expect(editor.focus).not.toHaveBeenCalled()
+    expect(editor.getValue()).toBe('loaded configuration')
+    expect(options.readOnly).toBe(false)
+  })
+
   it('allows Escape then Tab and readonly Tab to leave the editor', () => {
     render(<DCAEditor value="source" editorOptions={{ readOnly: false }} />)
     const tab: any = { key: 'Tab' }

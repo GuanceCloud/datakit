@@ -22,6 +22,7 @@ export interface DCAEditorProps extends ICodeMirror {
   onSave?: () => void
   onFind?: () => void
   ariaLabel?: string
+  focusOnEdit?: boolean
 }
 export interface DCAEditorConfiguration extends EditorConfiguration { }
 
@@ -102,8 +103,8 @@ export default function DCAEditor(props: DCAEditorProps) {
       // Cursor/status renders must not restart syntax highlighting for the document.
       if (editor.getOption(option) !== value) editor.setOption(option, value)
     })
-    if (wasReadonly && !options.readOnly) editor.focus()
-  }, [props.editorOptions, props.ariaLabel, extraKeys])
+    if (wasReadonly && !options.readOnly && props.focusOnEdit !== false) editor.focus()
+  }, [props.editorOptions, props.ariaLabel, props.focusOnEdit, extraKeys])
 
   useEffect(() => {
     const editor = instance.current

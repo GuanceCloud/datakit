@@ -75,7 +75,8 @@ const (
   ## make span_id and parent_id to hex encoding.
   # compatible_otel=true
 
-  ##  It is possible to compatible B3/B3Multi TraceID with DDTrace.
+  ## Output 64-bit B3/B3Multi Trace IDs as 16 hexadecimal characters.
+  ## Also output span and parent IDs as hexadecimal; ignore _dd.p.tid.
   # trace_id_64_bit_hex=true
 
   ## api:/telemetry/proxy/api/v2/apmtelemetry is collect jvm metadata.
@@ -83,8 +84,9 @@ const (
   ## default is true.
   # apmtelemetry_route_enable = true
 
-  ## When true, the tracer generates 128 bit Trace IDs, 
-  ## and encodes Trace IDs as 32 lowercase hexadecimal characters with zero padding.
+  ## Reconstruct 128-bit Trace IDs from _dd.p.tid and the lower 64 bits.
+  ## Output 32 lowercase hexadecimal characters when _dd.p.tid is present.
+  ## This receiver setting does not enable Trace ID generation in the SDK.
   ## default is true.
   # trace_128_bit_id = true
 

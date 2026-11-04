@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	dkhttp "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/httpcli"
@@ -26,7 +25,7 @@ type MetadataTokenTransport struct {
 	tokenURL string
 	now      func() time.Time
 
-	mu          sync.Mutex
+	refresh     chan struct{}
 	accessToken string
 	expiry      time.Time
 }
@@ -41,6 +40,8 @@ func NewHTTPClient() *http.Client {
 	return &http.Client{
 		Transport: NewMetadataTokenTransport(dkhttp.DefTransport(), metadataTokenURL(), time.Now),
 		Timeout:   30 * time.Second,
+		// Never send a refreshed Bearer token to a redirect destination.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }
 
@@ -56,6 +57,7 @@ func NewMetadataTokenTransport(base http.RoundTripper, tokenURL string, now func
 	}
 	return &MetadataTokenTransport{
 		base:     base,
+		refresh:  make(chan struct{}, 1),
 		tokenURL: tokenURL,
 		now:      now,
 	}
@@ -74,8 +76,15 @@ func (t *MetadataTokenTransport) RoundTrip(req *http.Request) (*http.Response, e
 }
 
 func (t *MetadataTokenTransport) token(ctx context.Context) (string, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	select {
+	case t.refresh <- struct{}{}:
+		defer func() { <-t.refresh }()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
 
 	now := t.now()
 	if t.accessToken != "" && now.Add(3*time.Minute+45*time.Second).Before(t.expiry) {
@@ -97,13 +106,19 @@ func (t *MetadataTokenTransport) token(ctx context.Context) (string, error) {
 	}()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-		return "", fmt.Errorf("gcp metadata token returned %s: %s", resp.Status, strings.TrimSpace(string(body)))
+		return "", fmt.Errorf("gcp metadata token returned HTTP %d", resp.StatusCode)
 	}
 
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024+1))
+	if err != nil {
+		return "", fmt.Errorf("read gcp metadata token: %w", err)
+	}
+	if len(body) > 64*1024 {
+		return "", fmt.Errorf("gcp metadata token response exceeds size limit")
+	}
 	var token metadataToken
-	if err := json.NewDecoder(resp.Body).Decode(&token); err != nil {
-		return "", fmt.Errorf("decode gcp metadata token: %w", err)
+	if err := json.Unmarshal(body, &token); err != nil {
+		return "", fmt.Errorf("invalid gcp metadata token response")
 	}
 	if token.AccessToken == "" || token.ExpiresIn <= 0 {
 		return "", fmt.Errorf("gcp metadata token response is incomplete")

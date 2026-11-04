@@ -40,9 +40,11 @@ type gcpCloudLoggingCollector struct {
 	k8sClient k8sclient.Client
 	endpoint  string
 
-	defaults  *loggingDefaults
-	logFilter filter.Filter
-	state     cloudLoggingState
+	defaults         *loggingDefaults
+	logFilter        filter.Filter
+	state            cloudLoggingState
+	routes           cloudLogRouteCache
+	nextRouteWarning time.Time
 }
 
 type cloudLogFeedGroup struct {
@@ -50,6 +52,7 @@ type cloudLogFeedGroup struct {
 	pipeline     string
 	storageIndex string
 	points       []*point.Point
+	keys         []string
 }
 
 func newGCPCloudLoggingCollector(ipt *Input, httpClient *http.Client, k8sClient k8sclient.Client) (Collector, error) {
@@ -65,6 +68,7 @@ func newGCPCloudLoggingCollector(ipt *Input, httpClient *http.Client, k8sClient 
 	if httpClient == nil {
 		return nil, fmt.Errorf("http client is required")
 	}
+	ipt.normalizeCloudLogMetadataLimits()
 
 	logFilter, err := createLogFilter(ipt)
 	if err != nil {
@@ -121,130 +125,192 @@ func (c *gcpCloudLoggingCollector) StartCollect() {
 	}
 }
 
+const (
+	cloudLogBatchPoints     = 500
+	cloudLogBatchBytes      = 1 << 20
+	cloudLogPointBytes      = 8 << 20
+	cloudLogPodCacheEntries = 256
+	cloudLogPodCacheBytes   = 4 << 20
+)
+
+type cloudLogPodCache struct {
+	pods  map[string]cloudLogPodLookup
+	bytes int
+}
+
+type cloudLogPodLookup struct {
+	pod       *apicorev1.Pod
+	queriedAt time.Time
+}
+
 func (c *gcpCloudLoggingCollector) collect() {
+	ctx, cancel := cloudCollectionContext(c.ipt.leaderGate().Context())
+	defer cancel()
 	now := time.Now()
 	start := now.Add(-c.ipt.GCPCloudLoggingLookback)
 	if !c.state.Watermark.IsZero() {
 		start = c.state.Watermark.Add(-c.ipt.GCPCloudLoggingOverlap)
+	} else {
+		// Establish the earliest requested boundary before the first attempt. On
+		// failure/restart the extra overlap may replay older logs, but the original
+		// request cannot slide out of the initial lookback window.
+		c.state.Watermark = start
 	}
+	evicted := c.state.Evicted
+	c.state.Prune(now, c.ipt.GCPCloudLoggingOverlap)
+	if err := c.collectWindow(ctx, start, now); err != nil {
+		l.Warnf("collect GCP Cloud Logging failed: %s", err)
+	} else {
+		gcplogging.AdvanceWatermark(&c.state, now)
+	}
+	// Persist accepted batches even when a later page fails, without advancing
+	// the watermark past entries that have not been processed.
+	if err := c.saveState(); err != nil {
+		l.Warnf("save GCP Cloud Logging state failed: %s", err)
+	}
+	if c.state.Evicted > evicted {
+		l.Warnf("cloud logging dedup capacity evicted %d keys; replay may contain duplicates", c.state.Evicted-evicted)
+	}
+}
 
-	entries, err := c.listEntries(context.Background(), start, now)
-	if err != nil {
-		l.Warnf("query GCP Cloud Logging failed: %s", err)
-		return
-	}
-	if len(entries) == 0 {
-		c.advanceWatermark(now)
-		c.pruneSeen(now)
-		if err := c.saveState(); err != nil {
-			l.Warnf("save GCP Cloud Logging state failed: %s", err)
-		}
-		return
-	}
-
-	podCache := map[string]*apicorev1.Pod{}
+func (c *gcpCloudLoggingCollector) collectWindow(ctx context.Context, start, end time.Time) error {
+	cache := &cloudLogPodCache{pods: map[string]cloudLogPodLookup{}}
 	groups := map[string]*cloudLogFeedGroup{}
-	stagedSeen := map[string]int64{}
-
-	for i := range entries {
-		entry := &entries[i]
+	pending := map[string]struct{}{}
+	count, bytes := 0, 0
+	defer func() {
+		for _, g := range groups {
+			datakit.PutbackPoints(g.points...)
+		}
+	}()
+	flush := func() error {
+		if err := c.feedGroups(ctx, groups); err != nil {
+			return err
+		}
+		clear(groups)
+		clear(pending)
+		count, bytes = 0, 0
+		c.state.Prune(time.Now(), c.ipt.GCPCloudLoggingOverlap)
+		return nil
+	}
+	err := gcplogging.WalkEntries(ctx, c.client, gcplogging.Config{
+		ProjectID: c.ipt.GCPProjectID, ClusterName: c.ipt.GCPClusterName, Location: c.ipt.GCPClusterLocation, Endpoint: c.endpoint,
+	}, start, end, func(entry *cloudLogEntry) error {
 		timestamp, ok := cloudLogTimestamp(entry)
 		if !ok {
-			continue
+			return nil
 		}
-
 		key := cloudLogEntryKey(entry)
 		if _, ok := c.state.Seen[key]; ok {
-			continue
+			return nil
 		}
-		if _, ok := stagedSeen[key]; ok {
-			continue
+		if _, ok := pending[key]; ok {
+			return nil
 		}
-
-		pod := c.lookupPod(entry, podCache)
-		cfg, info, ok := c.resolveLogConfig(entry, pod)
+		cfg, info, ok := c.resolveCachedLogConfig(ctx, entry, timestamp, cache)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if !ok {
-			continue
+			return nil
 		}
-
 		message := cloudLogMessage(entry)
 		if message == "" {
-			continue
+			return nil
 		}
 		if cfg.RemoveAnsiEscapeCodes || c.defaults.removeAnsiEscapeCodes {
 			message = string(ansi.Strip([]byte(message)))
 		}
-
 		pt := c.buildLogPoint(entry, timestamp, message, cfg, info)
-		stagedSeen[key] = now.Unix()
 		groupKey := strings.Join([]string{cfg.Source, cfg.Pipeline, cfg.StorageIndex}, "\x00")
+		// Point validation may shorten tag strings without copying their backing
+		// storage. Charge the original values, not just the visible Point size.
+		size := pt.Size() + len(key) + len(groupKey) + len(cfg.Service) + 256
+		for tag, value := range cfg.Tags {
+			size += len(tag) + len(value) + 96
+		}
+		if size > cloudLogPointBytes {
+			datakit.PutbackPoints(pt)
+			return fmt.Errorf("cloud logging point exceeds %d byte budget", cloudLogPointBytes)
+		}
+		if count > 0 && (count >= cloudLogBatchPoints || bytes+size > cloudLogBatchBytes) {
+			if err := flush(); err != nil {
+				datakit.PutbackPoints(pt)
+				return err
+			}
+		}
 		group := groups[groupKey]
 		if group == nil {
-			group = &cloudLogFeedGroup{
-				source:       cfg.Source,
-				pipeline:     cfg.Pipeline,
-				storageIndex: cfg.StorageIndex,
-			}
+			group = &cloudLogFeedGroup{source: cfg.Source, pipeline: cfg.Pipeline, storageIndex: cfg.StorageIndex}
 			groups[groupKey] = group
 		}
 		group.points = append(group.points, pt)
+		group.keys = append(group.keys, key)
+		pending[key] = struct{}{}
+		count++
+		bytes += size
+		if count >= cloudLogBatchPoints || bytes >= cloudLogBatchBytes {
+			return flush()
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
-
-	if err := c.feedGroups(groups); err != nil {
-		l.Warnf("feed GCP Cloud Logging failed: %s", err)
-		return
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-
-	c.advanceWatermark(now)
-	for key, seenAt := range stagedSeen {
-		c.state.Seen[key] = seenAt
-	}
-	c.pruneSeen(now)
-	if err := c.saveState(); err != nil {
-		l.Warnf("save GCP Cloud Logging state failed: %s", err)
-	}
+	return flush()
 }
 
 func (c *gcpCloudLoggingCollector) advanceWatermark(now time.Time) {
 	gcplogging.AdvanceWatermark(&c.state, now)
 }
 
-func (c *gcpCloudLoggingCollector) listEntries(ctx context.Context, start, end time.Time) ([]cloudLogEntry, error) {
-	return gcplogging.ListEntries(ctx, c.client, gcplogging.Config{
-		ProjectID:   c.ipt.GCPProjectID,
-		ClusterName: c.ipt.GCPClusterName,
-		Location:    c.ipt.GCPClusterLocation,
-		Endpoint:    c.endpoint,
-	}, start, end)
-}
-
-func (c *gcpCloudLoggingCollector) lookupPod(entry *cloudLogEntry, cache map[string]*apicorev1.Pod) *apicorev1.Pod {
+func (c *gcpCloudLoggingCollector) lookupPod(ctx context.Context, entry *cloudLogEntry, cache *cloudLogPodCache) cloudLogPodLookup {
 	if c.k8sClient == nil {
-		return nil
+		return cloudLogPodLookup{}
 	}
 	namespace := entry.Resource.Labels["namespace_name"]
 	podName := entry.Resource.Labels["pod_name"]
 	if namespace == "" || podName == "" {
-		return nil
+		return cloudLogPodLookup{}
 	}
 
 	key := namespace + "/" + podName
-	if pod, ok := cache[key]; ok {
-		return pod
+	if result, ok := cache.pods[key]; ok {
+		if result.pod == nil || time.Since(result.queriedAt) < c.routeTTL() {
+			return result
+		}
+		// A long collection must re-query rather than revive an expired result.
+		clear(cache.pods)
+		cache.bytes = 0
 	}
 
+	queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	pod, err := c.k8sClient.GetPods(namespace).Get(
-		context.Background(),
+		queryCtx,
 		podName,
 		metav1.GetOptions{ResourceVersion: "0"},
 	)
 	if err != nil {
-		l.Debugf("query pod %s for cloud logging failed: %s", key, err)
-		cache[key] = nil
-		return nil
+		pod = nil
 	}
-	cache[key] = pod
-	return pod
+	result := cloudLogPodLookup{pod: pod, queriedAt: time.Now()}
+	size := len(key) + 96
+	if pod != nil {
+		size += pod.Size()
+	}
+	if size <= cloudLogPodCacheBytes {
+		if len(cache.pods) >= cloudLogPodCacheEntries || cache.bytes+size > cloudLogPodCacheBytes {
+			clear(cache.pods)
+			cache.bytes = 0
+		}
+		cache.pods[key] = result
+		cache.bytes += size
+	}
+	return result
 }
 
 func (c *gcpCloudLoggingCollector) resolveLogConfig(
@@ -352,6 +418,9 @@ func (c *gcpCloudLoggingCollector) buildLogPoint(
 	for key, value := range cfg.Tags {
 		kvs = kvs.AddTag(key, value)
 	}
+	if c.ipt.GCPCloudLoggingMetadataEnabled {
+		kvs = buildCloudLogMetadata(entry, c.ipt, kvs)
+	}
 
 	return point.NewPoint(
 		cfg.Source,
@@ -360,7 +429,7 @@ func (c *gcpCloudLoggingCollector) buildLogPoint(
 	)
 }
 
-func (c *gcpCloudLoggingCollector) feedGroups(groups map[string]*cloudLogFeedGroup) error {
+func (c *gcpCloudLoggingCollector) feedGroups(ctx context.Context, groups map[string]*cloudLogFeedGroup) error {
 	keys := make([]string, 0, len(groups))
 	for key := range groups {
 		keys = append(keys, key)
@@ -373,14 +442,20 @@ func (c *gcpCloudLoggingCollector) feedGroups(groups map[string]*cloudLogFeedGro
 			continue
 		}
 
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		feedName := dkio.FeedSource("logging", group.source)
+		if group.storageIndex != "" {
+			feedName = dkio.FeedSource(feedName, group.storageIndex)
+		}
 		opts := []dkio.FeedOption{
+			dkio.WithQueueContext(ctx),
+			dkio.WithPipelineContext(ctx),
 			dkio.WithElection(true),
 			dkio.WithSource(feedName),
 		}
 		if group.storageIndex != "" {
-			feedName = dkio.FeedSource(feedName, group.storageIndex)
-			opts[1] = dkio.WithSource(feedName)
 			opts = append(opts, dkio.WithStorageIndex(group.storageIndex))
 		}
 		if group.pipeline != "" {
@@ -389,10 +464,16 @@ func (c *gcpCloudLoggingCollector) feedGroups(groups map[string]*cloudLogFeedGro
 			}))
 		}
 
-		if err := c.ipt.Feeder.Feed(point.Logging, group.points, opts...); err != nil {
+		pts := group.points
+		group.points = nil // Feeder owns them even on error.
+		if err := c.ipt.Feeder.Feed(point.Logging, pts, opts...); err != nil {
 			return err
 		}
-		collectPtsVec.WithLabelValues("cloud-logging").Add(float64(len(group.points)))
+		seenAt := time.Now().Unix()
+		for _, key := range group.keys {
+			c.state.Remember(key, seenAt)
+		}
+		collectPtsVec.WithLabelValues("cloud-logging").Add(float64(len(pts)))
 	}
 	return nil
 }
@@ -403,15 +484,14 @@ func (c *gcpCloudLoggingCollector) loadState() error {
 		return err
 	}
 	c.state = state
+	if state.Evicted > 0 {
+		l.Warnf("cloud logging state exceeded dedup capacity; discarded %d keys, replay may contain duplicates", state.Evicted)
+	}
 	return nil
 }
 
 func (c *gcpCloudLoggingCollector) saveState() error {
 	return gcplogging.SaveState(c.ipt.GCPCloudLoggingStateFile, c.state)
-}
-
-func (c *gcpCloudLoggingCollector) pruneSeen(now time.Time) {
-	gcplogging.PruneSeen(&c.state, now, c.ipt.GCPCloudLoggingOverlap, gcplogging.MaxSeenEntries)
 }
 
 func cloudLogTimestamp(entry *cloudLogEntry) (time.Time, bool) {
@@ -466,7 +546,7 @@ func containerIDFromPod(containerName string, pod *apicorev1.Pod) string {
 			continue
 		}
 		if idx := strings.Index(status.ContainerID, "://"); idx >= 0 {
-			return status.ContainerID[idx+3:]
+			return strings.Clone(status.ContainerID[idx+3:])
 		}
 		return status.ContainerID
 	}

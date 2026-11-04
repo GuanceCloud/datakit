@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
@@ -17,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/GuanceCloud/cliutils/logger"
 )
 
 const (
@@ -31,7 +34,12 @@ const (
 	metricPodNetworkSent       = "kubernetes.io/pod/network/sent_bytes_count"
 
 	defaultMonitoringEndpoint = "https://monitoring.googleapis.com"
+	maxCloudResponseBytes     = 8 << 20
+	maxCloudSeriesBytes       = 32 << 20
+	maxCloudSeries            = 100000
 )
+
+var cloudMonitoringLog = logger.DefaultSLogger("gcp-cloud-monitoring")
 
 type CloudMonitoringConfig struct {
 	ProjectID    string
@@ -88,6 +96,13 @@ func (c *cloudMonitoringRuntime) Version() (*VersionInfo, error) {
 }
 
 func (c *cloudMonitoringRuntime) ListContainers() ([]*Container, error) {
+	return c.ListContainersWithContext(context.Background())
+}
+
+func (c *cloudMonitoringRuntime) ListContainersWithContext(ctx context.Context) ([]*Container, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	c.mu.RLock()
 	if !c.refreshedAt.IsZero() && time.Since(c.refreshedAt) < 30*time.Second {
 		result := copyCloudContainers(c.containers)
@@ -96,7 +111,7 @@ func (c *cloudMonitoringRuntime) ListContainers() ([]*Container, error) {
 	}
 	c.mu.RUnlock()
 
-	containers, tops, err := c.collect(context.Background(), time.Now())
+	containers, tops, err := c.collect(ctx, time.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -180,9 +195,13 @@ func (c *cloudMonitoringRuntime) collect(ctx context.Context, now time.Time) (ma
 
 	var errs []string
 	for _, spec := range specs {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		series, err := c.listTimeSeries(ctx, spec, now.Add(-c.cfg.Window), now)
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", spec.metricType, err))
+			cloudMonitoringLog.Warnf("Cloud Monitoring metric query failed, metric=%s: %s", spec.metricType, err)
 			continue
 		}
 		c.applySeries(
@@ -195,6 +214,9 @@ func (c *cloudMonitoringRuntime) collect(ctx context.Context, now time.Time) (ma
 		)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	for id, item := range containers {
 		top := ensureTop(tops, id)
 		if item.CreatedAt == 0 {
@@ -226,6 +248,9 @@ func (c *cloudMonitoringRuntime) applySeries(
 ) {
 	for i := range series {
 		item := &series[i]
+		if project := item.Resource.Labels["project_id"]; project != "" && project != c.cfg.ProjectID {
+			continue
+		}
 		namespace := item.Resource.Labels["namespace_name"]
 		podName := item.Resource.Labels["pod_name"]
 
@@ -269,17 +294,19 @@ func (c *cloudMonitoringRuntime) applySeries(
 
 		switch metricType {
 		case metricContainerCPUUsage:
-			if cores, ok := cloudPointRate(item.Points); ok {
+			if cores, ok := cloudPointRate(item.Points); ok && cores >= 0 && cores < float64(math.MaxInt64)/1000 {
 				top.CPUPercent = cores * 100
 				top.CPUUsageMillicores = int64(cores * 1000)
+				top.CPUUsageMissing = false
 			}
 		case metricContainerCPULimit:
 			if value, _, ok := latestCloudPoint(item.Points); ok {
 				top.CPULimitMillicores = int64(value * 1000)
 			}
 		case metricContainerMemoryUsage:
-			if value, _, ok := latestCloudPoint(item.Points); ok {
+			if value, _, ok := latestCloudPoint(item.Points); ok && value >= 0 && value < float64(math.MaxInt64) {
 				top.MemoryWorkingSet = int64(value)
+				top.MemoryUsageMissing = false
 			}
 		case metricContainerMemoryLimit:
 			if value, _, ok := latestCloudPoint(item.Points); ok {
@@ -315,7 +342,7 @@ func ensureTop(tops map[string]*ContainerTop, id string) *ContainerTop {
 	if top, ok := tops[id]; ok {
 		return top
 	}
-	top := &ContainerTop{ID: id}
+	top := &ContainerTop{ID: id, CPUUsageMissing: true, CPUCapacityMissing: true, MemoryUsageMissing: true}
 	tops[id] = top
 	return top
 }
@@ -370,6 +397,8 @@ func (c *cloudMonitoringRuntime) listTimeSeries(
 	start, end time.Time,
 ) ([]cloudTimeSeries, error) {
 	var result []cloudTimeSeries
+	indices := map[string]int{}
+	retainedBytes := 0
 	pageToken := ""
 
 	for {
@@ -380,8 +409,8 @@ func (c *cloudMonitoringRuntime) listTimeSeries(
 		}
 
 		filter := fmt.Sprintf(
-			`metric.type = %q AND resource.type = %q AND resource.labels.cluster_name = %q AND resource.labels.location = %q`,
-			spec.metricType, spec.resourceType, c.cfg.ClusterName, c.cfg.Location,
+			`metric.type = %q AND resource.type = %q AND resource.labels.cluster_name = %q AND resource.labels.location = %q AND resource.labels.project_id = %q`,
+			spec.metricType, spec.resourceType, c.cfg.ClusterName, c.cfg.Location, c.cfg.ProjectID,
 		)
 		if spec.metricFilter != "" {
 			filter += " AND " + spec.metricFilter
@@ -411,10 +440,39 @@ func (c *cloudMonitoringRuntime) listTimeSeries(
 		if decodeErr != nil {
 			return nil, decodeErr
 		}
-		result = append(result, body.TimeSeries...)
+		// A FULL page counts points, not complete series. Keep only the latest
+		// two samples per identity across pages, including network metric labels.
+		for _, series := range body.TimeSeries {
+			points := series.Points
+			series.Points = nil
+			identity, _ := json.Marshal(series)
+			key := string(identity)
+			if idx, ok := indices[key]; ok {
+				previousBytes := cloudPointsBytes(result[idx].Points)
+				result[idx].Points = newestCloudPoints(result[idx].Points, points)
+				retainedBytes += cloudPointsBytes(result[idx].Points) - previousBytes
+				if retainedBytes > maxCloudSeriesBytes {
+					return nil, fmt.Errorf("cloud monitoring series exceed cache budget")
+				}
+				continue
+			}
+			// Identity strings and maps duplicate label storage. Include map/struct
+			// overhead; this accounting limit is not a process RSS limit.
+			series.Points = newestCloudPoints(nil, points)
+			size := cloudPointsBytes(series.Points) + 2*len(key) + 96*(len(series.Resource.Labels)+len(series.Metric.Labels)) + 1024
+			if len(indices) >= maxCloudSeries || retainedBytes+size > maxCloudSeriesBytes {
+				return nil, fmt.Errorf("cloud monitoring series exceed cache budget")
+			}
+			retainedBytes += size
+			indices[key] = len(result)
+			result = append(result, series)
+		}
 
 		if body.NextPageToken == "" {
 			return result, nil
+		}
+		if body.NextPageToken == pageToken {
+			return nil, fmt.Errorf("cloud monitoring returned a repeated page token")
 		}
 		pageToken = body.NextPageToken
 	}
@@ -426,13 +484,63 @@ func decodeCloudResponse(resp *http.Response, dst any) error {
 	}()
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-		return fmt.Errorf("cloud api returned %s: %s", resp.Status, strings.TrimSpace(string(body)))
+		return fmt.Errorf("cloud api returned HTTP %d", resp.StatusCode)
 	}
-	if err := json.NewDecoder(resp.Body).Decode(dst); err != nil {
-		return fmt.Errorf("decode cloud api response: %w", err)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCloudResponseBytes+1))
+	if err != nil {
+		return fmt.Errorf("read cloud api response: %w", err)
+	}
+	if len(body) > maxCloudResponseBytes {
+		return fmt.Errorf("cloud api response exceeds size limit")
+	}
+	if err := json.Unmarshal(body, dst); err != nil {
+		return fmt.Errorf("invalid cloud api response")
 	}
 	return nil
+}
+
+func cloudPointsBytes(points []cloudPoint) int {
+	size := 0
+	for _, pt := range points {
+		size += len(pt.Interval.StartTime) + len(pt.Interval.EndTime) + len(pt.Value.Int64Value) + 128
+	}
+	return size
+}
+
+// Keep two valid distinct timestamps without retaining the page's point array.
+func newestCloudPoints(retained, incoming []cloudPoint) []cloudPoint {
+	for _, pt := range incoming {
+		end, err := time.Parse(time.RFC3339Nano, pt.Interval.EndTime)
+		if err != nil {
+			continue
+		}
+		if _, ok := cloudPointValue(pt); !ok {
+			continue
+		}
+		pos := 0
+		for pos < len(retained) {
+			old, _ := time.Parse(time.RFC3339Nano, retained[pos].Interval.EndTime)
+			if !end.Before(old) {
+				break
+			}
+			pos++
+		}
+		if pos < len(retained) {
+			old, _ := time.Parse(time.RFC3339Nano, retained[pos].Interval.EndTime)
+			if end.Equal(old) {
+				continue
+			}
+		}
+		if pos >= 2 {
+			continue
+		}
+		if len(retained) < 2 {
+			retained = append(retained, cloudPoint{})
+		}
+		copy(retained[pos+1:], retained[pos:len(retained)-1])
+		retained[pos] = pt
+	}
+	return retained
 }
 
 func latestCloudPoint(points []cloudPoint) (float64, time.Time, bool) {
@@ -497,7 +605,8 @@ func cloudPointRate(points []cloudPoint) (float64, bool) {
 
 func cloudPointValue(point cloudPoint) (float64, bool) {
 	if point.Value.DoubleValue != nil {
-		return *point.Value.DoubleValue, true
+		value := *point.Value.DoubleValue
+		return value, !math.IsNaN(value) && !math.IsInf(value, 0)
 	}
 	if len(point.Value.Int64Value) == 0 {
 		return 0, false
@@ -508,5 +617,5 @@ func cloudPointValue(point cloudPoint) (float64, bool) {
 	if err != nil {
 		return 0, false
 	}
-	return value, true
+	return value, !math.IsNaN(value) && !math.IsInf(value, 0)
 }

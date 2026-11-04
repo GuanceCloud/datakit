@@ -17,8 +17,11 @@ export const buildDatakitURL = (path: string, params?: Record<string, unknown>) 
   return `${path}?${query.join("&")}`
 }
 
+export type AgentType = "datakit" | "datakitaix"
+const agentAPIPath = (agentType: AgentType = "datakit") => `/api/${agentType}`
+
 const getURL = (datakit: IDatakit, url: string) => {
-  return buildDatakitURL(`/api/datakit/${url}`, {
+  return buildDatakitURL(`${agentAPIPath(datakit.os === "aix" ? "datakitaix" : "datakit")}/${url}`, {
     datakit_id: datakit.id,
   })
 }
@@ -27,9 +30,11 @@ type DatakitPageResponse<T> = IDatakitResponse<
   {
     data: T
     pageInfo?: PageInfo
+    hasAIX?: boolean
   }
 >
 export interface DatakitListParams extends PageQuery {
+  agentType?: AgentType
   // Used in RTK Query's cache key; authorization still comes from the session.
   workspaceUUID?: string
   search?: string
@@ -53,8 +58,8 @@ const datakitApi = baseApi.injectEndpoints({
         }
       }),
       getDatakitList: builder.query<DatakitPageResponse<IDatakit[]>, DatakitListParams>({
-        query: ({ pageIndex = 1, pageSize = 10, search = "", filter = "", minLastUpdateTime, sortBy, sortOrder }) => {
-          const url = buildDatakitURL("/api/datakit/list", {
+        query: ({ pageIndex = 1, pageSize = 10, search = "", filter = "", minLastUpdateTime, sortBy, sortOrder, agentType }) => {
+          const url = buildDatakitURL(`${agentAPIPath(agentType)}/list`, {
             pageIndex,
             pageSize,
             search,
@@ -70,9 +75,9 @@ const datakitApi = baseApi.injectEndpoints({
         },
         keepUnusedDataFor: 0,
       }),
-      getDatakitListByID: builder.query<IDatakitResponse<IDatakit[]>, { ids?: string, conn_ids?: string }>({
-        query: ({ ids, conn_ids }) => {
-          const url = buildDatakitURL("/api/datakit/listByID", {
+      getDatakitListByID: builder.query<IDatakitResponse<IDatakit[]>, { ids?: string, conn_ids?: string, agentType?: AgentType, workspaceUUID?: string }>({
+        query: ({ ids, conn_ids, agentType }) => {
+          const url = buildDatakitURL(`${agentAPIPath(agentType)}/listByID`, {
             ids,
             conn_ids,
           })
@@ -83,17 +88,17 @@ const datakitApi = baseApi.injectEndpoints({
         },
         keepUnusedDataFor: 0,
       }),
-      getHostFacets: builder.query<IDatakitResponse<{ items: { value: string, count: number }[], hasMore: boolean }>, { workspaceUUID?: string, field?: string, q?: string, search?: string, filter?: string, offset?: number }>({
-        query: ({ workspaceUUID, ...params }) => ({ url: buildDatakitURL('/api/datakit/facets', params) }),
+      getHostFacets: builder.query<IDatakitResponse<{ items: { value: string, count: number }[], hasMore: boolean, inventory_unknown_count?: number }>, { agentType?: AgentType, workspaceUUID?: string, field?: string, q?: string, search?: string, filter?: string, offset?: number }>({
+        query: ({ workspaceUUID, agentType, ...params }) => ({ url: buildDatakitURL(`${agentAPIPath(agentType)}/facets`, params) }),
         keepUnusedDataFor: 0,
       }),
       getHostSelection: builder.query<IDatakitResponse<IDatakit[]>, { workspaceUUID?: string, search?: string, filter?: string }>({
         query: ({ workspaceUUID, ...params }) => ({ url: buildDatakitURL('/api/datakit/selection', params) }),
         keepUnusedDataFor: 0,
       }),
-      getSearchValue: builder.query<IDatakitResponse<ISearchValue>, void>({
-        query: () => {
-          let url = `/api/datakit/searchValue`
+      getSearchValue: builder.query<IDatakitResponse<ISearchValue>, { agentType?: AgentType, workspaceUUID?: string } | void>({
+        query: (scope) => {
+          let url = `${agentAPIPath(scope?.agentType)}/searchValue`
           return {
             url,
             method: "get",
@@ -123,30 +128,35 @@ const datakitApi = baseApi.injectEndpoints({
           }
         },
       }),
-      upgradeDatakit: builder.query<IDatakitResponse<any>, IDatakit & { targetVersion: string }>({
+      upgradeDatakit: builder.query<IDatakitResponse<any>, IDatakit & { targetVersion?: string }>({
         query: (datakit) => {
-          if (!datakit.targetVersion) throw new Error('DataKit upgrade target version is required')
+          if (datakit.os !== 'aix' && !datakit.targetVersion) throw new Error('DataKit upgrade target version is required')
           return {
-            url: buildDatakitURL('/api/datakit/upgrade', { datakit_id: datakit.id, version: datakit.targetVersion }),
+            url: buildDatakitURL(`${agentAPIPath(datakit.os === 'aix' ? 'datakitaix' : 'datakit')}/upgrade`, { datakit_id: datakit.id, version: datakit.os === 'aix' ? undefined : datakit.targetVersion }),
             method: "POST"
           }
         },
       }),
-      operateDatakit: builder.query<IDatakitResponse<any>, { ids: string, type: string }>({
-        query: ({ ids, type }) => {
+      operateDatakit: builder.query<IDatakitResponse<any>, { ids: string, type: string, agentType?: AgentType }>({
+        query: ({ ids, type, agentType }) => {
           return {
-            url: buildDatakitURL(`/api/datakit/operation/${encodeURIComponent(type)}`, {
+            url: buildDatakitURL(`${agentAPIPath(agentType)}/operation/${encodeURIComponent(type)}`, {
               ids,
             }),
             method: "POST"
           }
         },
       }),
+      getDatakitAIXVersion: builder.query<IDatakitResponse<{ version: string }>, void>({
+        query: () => ({ url: "/api/lastDatakitAIXVersion" }),
+        keepUnusedDataFor: 0,
+      }),
     }
   }
 })
 
 export const {
+  useLazyGetDatakitAIXVersionQuery,
   useLazyGetHostFacetsQuery,
   useLazyGetHostSelectionQuery,
   useLazyGetDatakitStatQuery,

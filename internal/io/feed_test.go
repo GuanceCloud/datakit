@@ -94,10 +94,11 @@ func TestFeedCancellationPreservesCompletedDrop(t *T.T) {
 func TestFeedPoolClearsPipelineContext(t *T.T) {
 	fd := GetFeedData()
 	WithPipelineContext(context.Background())(fd)
+	WithQueueContext(context.Background())(fd)
 	putFeedData(fd)
 	next := GetFeedData()
 	defer putFeedData(next)
-	if next.pipelineContext != nil {
+	if next.pipelineContext != nil || next.queueContext != nil {
 		t.Fatal("pooled feed retains request context")
 	}
 }

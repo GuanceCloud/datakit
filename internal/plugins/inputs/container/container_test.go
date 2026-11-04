@@ -6,11 +6,16 @@
 package container
 
 import (
+	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	containerfilter "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/container/filter"
+	containerruntime "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/container/runtime"
+	corev1 "k8s.io/api/core/v1"
 )
 
 func TestBuildLabelsOption(t *testing.T) {
@@ -131,4 +136,38 @@ func TestShouldPullLogs(t *testing.T) {
 			assert.Equal(t, tc.should, res)
 		})
 	}
+}
+
+type cloudCancellationRuntime struct{ cloudStatsRuntime }
+
+func (r cloudCancellationRuntime) ListContainers() ([]*containerruntime.Container, error) {
+	return []*containerruntime.Container{{RuntimeName: containerruntime.CloudMonitoringRuntime, Labels: map[string]string{"io.kubernetes.pod.namespace": "test", "io.kubernetes.pod.name": "pod"}}}, nil
+}
+
+type blockingCloudPodProvider struct{ entered chan struct{} }
+
+func (p blockingCloudPodProvider) Get(ctx context.Context, _, _ string) (*corev1.Pod, error) {
+	close(p.entered)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestCloudMonitoringPauseCancelsPodLookup(t *testing.T) {
+	ipt := newInput()
+	gate := ipt.leaderGate()
+	gate.ConfigureElection(true)
+	gate.Resume()
+	provider := blockingCloudPodProvider{entered: make(chan struct{})}
+	feeder := &cloudLoggingTestFeeder{}
+	c := &containerCollector{ipt: ipt, leaderOnly: true, runtime: cloudCancellationRuntime{}, podMetadata: provider, feeder: feeder, maxConcurrent: 1}
+	done := make(chan struct{})
+	go func() { c.gatherMetric(); close(done) }()
+	<-provider.entered
+	gate.Pause()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Pod query did not cancel on election loss")
+	}
+	require.Zero(t, feeder.feeds.Load(), "canceled metrics must not enter IO")
 }

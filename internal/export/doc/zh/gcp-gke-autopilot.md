@@ -120,6 +120,8 @@ extraEnvs:
 
 Cloud API 通过 Cloud Monitoring/Logging 采集，无宿主机访问；不支持本地文件日志、宿主机监控或 eBPF。指标可能延迟数分钟，Pod 或 leader 切换可能导致近期日志重复。
 
+容器 CPU/内存占比以所在节点总容量计算，DataKit ServiceAccount 需要 `get nodes` 权限。指标口径和日志配置见[容器采集说明](../integrations/container.md#gke-autopilot-cloud-api)。
+
 ### 配置 GCP 权限 {#cloud-permissions}
 
 使用有权启用 API、创建服务账号和配置 IAM 的账号执行。设置集群所属项目，启用 API 并通过 Workload Identity 绑定服务账号；已有服务账号时复用其名称并跳过创建命令。
@@ -183,7 +185,7 @@ kubectl apply -f datakit-gke-autopilot.yaml
 
 ### Cloud API 配置 {#cloud-configuration}
 
-GCP project、cluster 和 location 默认从 GKE metadata server 发现。需要覆盖时，在 Helm 用户 values 中加入以下完整列表。**`extraEnvs` 会替换 Chart 默认列表，必须保留前三项，否则 Cloud API 采集将被关闭。**
+GCP project、cluster 和 location 默认从 GKE metadata server 发现，暂时失败会自动重试。需要覆盖时，在 Helm 用户 values 中加入以下完整列表。**`extraEnvs` 会替换 Chart 默认列表，必须保留前三项，否则 Cloud API 采集将被关闭。**
 
 ```yaml
 extraEnvs:
@@ -202,6 +204,17 @@ extraEnvs:
 ```
 
 YAML 安装直接修改容器 env。默认单副本；扩容时保持 election 开启，并让所有副本使用同一套选举配置。可选非 root 运行：Helm 设置 `gkeAutopilot.runAsNonRoot=true`；YAML 按文件中的 `securityContext` 注释配置，确保挂载目录对 UID/GID `10001` 可写。
+
+可选保留 Cloud Logging 的 trace/span、采样标志、顶层 labels 和 HTTP 元数据，默认关闭。以下条目追加到上面的完整 `extraEnvs`，保留原有三项模式配置；详细字段、大小限制和省略标记见[日志元数据配置](../integrations/container.md#gcp-log-metadata)。
+
+```yaml
+  - name: ENV_INPUT_CONTAINER_GCP_CLOUD_LOGGING_METADATA_ENABLED
+    value: "true"
+  - name: ENV_INPUT_CONTAINER_GCP_CLOUD_LOGGING_LABEL_KEYS
+    value: '["app","team"]'
+  - name: ENV_INPUT_CONTAINER_GCP_CLOUD_LOGGING_HTTP_FIELDS
+    value: '["requestMethod","requestUrl","status","responseSize","latency","cacheHit"]'
+```
 
 ## 验证运行与数据 {#verify}
 
@@ -224,6 +237,8 @@ kubectl get --raw '/api/v1/namespaces/datakit/services/http:datakit-service:9529
 确认工作负载 desired 数大于 0、ready 数等于 desired 数，实际 Pod 持续正常运行，健康接口返回 `live=true`。Partner 在没有节点的集群中可能显示 DaemonSet `0/0`，此时 Helm 安装成功不代表 DataKit 已运行；先部署业务工作负载，等待 Autopilot 创建节点，再检查 DataKit Pod 和健康接口。
 
 在平台按 `cluster_name_k8s` 和部署时间检查容器指标、Kubernetes 对象及已启用采集的业务 Pod 日志，确认数据属于目标集群且时间持续更新。DataWay 地址须包含有效 token；仅提供域名无法完成数据上报验收。Pod Ready 只表示运行就绪。
+
+Cloud API 验收还应检查节点容量及容器占比、已开启的 `gcp_*` 日志元数据，以及带 Annotation 的 Pod 删除后尾部日志是否仍执行指定 Pipeline。指标延迟、日志重复和配置缓存边界见[容器采集说明](../integrations/container.md#gke-autopilot-cloud-api)。
 
 Partner V2 禁止 `exec`、`attach` 和 `port-forward`；排查使用 Pod 状态、Events、`kubectl logs` 和 Service proxy。分享日志前移除 token 和完整 DataWay 地址。
 

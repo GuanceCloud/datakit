@@ -661,9 +661,13 @@ func envHTTPAPI() []*inputs.ENVInfo {
 			ENVName: "ENV_HTTP_ALLOWED_CORS_ORIGINS",
 			Type:    doc.List,
 			Default: "-",
-			Example: "Origin,Access-Control-Allow-Origin,Access-Control-Allow-Methods",
-			Desc:    "Setup CORS on DataKit HTTP APIs(split by `,`) [:octicons-tag-24: Version-1.62.0](changelog.md#cl-1.62.0)",
-			DescZh:  "设置 DataKit API CORS 属性（英文逗号分割）[:octicons-tag-24: Version-1.62.0](changelog.md#cl-1.62.0)",
+			Example: "`https://foo.example.com,https://bar.example.com:8443`",
+			Desc: "Allowed CORS origins for DataKit HTTP APIs. Specify origins (scheme, host and optional port), " +
+				"separated by commas without spaces. Origins are matched exactly; do not use HTTP header names or wildcard patterns. " +
+				"[:octicons-tag-24: Version-1.62.0](changelog.md#cl-1.62.0)",
+			DescZh: "设置允许访问 DataKit HTTP API 的跨域来源（Origin），格式为协议、主机名和可选端口，以英文逗号分隔且不要添加空格。" +
+				"按 Origin 精确匹配，不填写 HTTP Header 名称，不支持通配符。" +
+				"[:octicons-tag-24: Version-1.62.0](changelog.md#cl-1.62.0)",
 		},
 	}
 
