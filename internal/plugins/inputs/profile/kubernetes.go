@@ -69,10 +69,11 @@ type KubernetesProfiler struct {
 	EmergencyDuration time.Duration `toml:"emergency_duration"`
 	RequestTimeout    time.Duration `toml:"request_timeout"`
 
-	MonitorInterval time.Duration `toml:"monitor_interval"`
-	TriggerWindow   time.Duration `toml:"trigger_window"`
-	Cooldown        time.Duration `toml:"cooldown"`
-	MaxConcurrency  int           `toml:"max_concurrency"`
+	MonitorInterval  time.Duration `toml:"monitor_interval"`
+	TriggerWindow    time.Duration `toml:"trigger_window"`
+	Cooldown         time.Duration `toml:"cooldown"`
+	MaxConcurrency   int           `toml:"max_concurrency"`
+	MaxProfileFields int           `toml:"max_profile_fields"`
 
 	CPUUsageBaseLimit  float64 `toml:"cpu_usage_base_limit"`
 	CPUUsageMillicores int64   `toml:"cpu_usage_millicores"`
@@ -194,6 +195,14 @@ func normalizeKubernetesProfileRules(configs []*KubernetesProfiler) ([]*kubernet
 		}
 		if cfg.MaxConcurrency < 1 {
 			return nil, fmt.Errorf("kubernetes profile rule %d: max_concurrency must be positive", index)
+		}
+		if cfg.MaxProfileFields == 0 {
+			cfg.MaxProfileFields = defaultKubernetesProfileFields
+		}
+		// Complexity cannot exceed decoded bytes; a larger configured value
+		// would imply a bypass while the decoded-size guard still applies.
+		if cfg.MaxProfileFields < 1 || cfg.MaxProfileFields > maxKubernetesProfileDecodedSize {
+			return nil, fmt.Errorf("kubernetes profile rule %d: max_profile_fields must be between 1 and %d", index, maxKubernetesProfileDecodedSize)
 		}
 
 		if hasResourceTrigger(cfg) && len(cfg.TriggerTypes) == 0 {
@@ -470,6 +479,7 @@ func (m *kubernetesProfileManager) newGoCollector(
 		client:           rule.client,
 		deltaCache:       m.deltaCache,
 		validateResponse: true,
+		maxProfileFields: rule.config.MaxProfileFields,
 		input:            input,
 		tags:             map[string]string{},
 	}

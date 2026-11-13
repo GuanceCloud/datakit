@@ -8,9 +8,12 @@
 package service
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/kardianos/service"
 )
@@ -35,5 +38,22 @@ func (s *sysvLifecycle) Status() (service.Status, error) {
 	} else if err != nil {
 		return service.StatusUnknown, err
 	}
-	return s.Service.Status()
+	// The SysV script reports a normal stop with "Stopped" and exit code 1.
+	// Read stdout here because the service library discards it on command errors.
+	out, err := exec.Command("service", filepath.Base(s.initFile), "status").Output() //nolint:gosec // Known init script name, passed without a shell.
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 && strings.TrimSpace(string(out)) == "Stopped" {
+			return service.StatusStopped, nil
+		}
+		return service.StatusUnknown, err
+	}
+	switch {
+	case strings.HasPrefix(string(out), "Running"):
+		return service.StatusRunning, nil
+	case strings.HasPrefix(string(out), "Stopped"):
+		return service.StatusStopped, nil
+	default:
+		return service.StatusUnknown, service.ErrNotInstalled
+	}
 }

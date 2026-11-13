@@ -58,7 +58,7 @@ func (ipt *Input) collectOracleProcess(ptsTime time.Time) {
 		return
 	}
 
-	if sql, ok := ipt.cacheSQL[metricName]; ok {
+	if sql := ipt.processSQL; sql != "" {
 		if err := selectWrapper(ipt, &rows, sql, getMetricName(metricName, "oracle_process")); err != nil {
 			l.Errorf("failed to collect processes info: %s", err)
 			return
@@ -74,14 +74,14 @@ func (ipt *Input) collectOracleProcess(ptsTime time.Time) {
 					l.Errorf("failed to collect old processes info: %s", err)
 					return
 				} else {
-					ipt.cacheSQL[metricName] = SQLProcessOld
+					ipt.processSQL = SQLProcessOld
 				}
 			} else {
 				l.Errorf("failed to collect processes info: %s", err)
 				return
 			}
 		} else {
-			ipt.cacheSQL[metricName] = SQLProcess
+			ipt.processSQL = SQLProcess
 		}
 	}
 

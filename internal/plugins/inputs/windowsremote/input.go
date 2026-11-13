@@ -7,7 +7,9 @@
 package windowsremote
 
 import (
+	"context"
 	"fmt"
+	"runtime"
 	"sync/atomic"
 	"time"
 
@@ -31,6 +33,8 @@ type Input struct {
 	Snmp *SnmpConfig       `toml:"snmp"`
 	Tags map[string]string `toml:"tags"`
 
+	ctx         context.Context
+	targets     []string
 	instance    RemoteInstance
 	targetPorts []int
 	protocol    string
@@ -45,6 +49,7 @@ type WmiConfig struct {
 	Port      int      `toml:"port"`
 	LogEnable bool     `toml:"log_enable"`
 	Auth      *WmiAuth `toml:"auth"`
+	ctx       context.Context
 	extraTags map[string]string
 }
 
@@ -56,6 +61,7 @@ type WmiAuth struct {
 type SnmpConfig struct {
 	Ports     []int  `toml:"ports"`
 	Community string `toml:"community"`
+	ctx       context.Context
 	extraTags map[string]string
 	// Version   string `toml:"version"` // only supported v2c
 }
@@ -80,8 +86,29 @@ func (ipt *Input) Run() {
 	l.Info("windows_remote input start")
 	if err := ipt.setup(); err != nil {
 		l.Warnf("setup err: %s", err)
+		return
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
+	ipt.ctx = ctx
+	if ipt.Wmi != nil {
+		ipt.Wmi.ctx = ctx
+	}
+	if ipt.Snmp != nil {
+		ipt.Snmp.ctx = ctx
+	}
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		select {
+		case <-datakit.Exit.Wait():
+			cancel()
+		case <-ipt.semStop.Wait():
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	defer func() { cancel(); <-stopped; ipt.instance.Close() }()
 	ipt.startCollect()
 	l.Info("windows_remote input exit")
 }
@@ -94,10 +121,36 @@ func (ipt *Input) setup() error {
 		ipt.ScanInterval = time.Minute * 10
 	}
 
+	cidrIPs, err := getIPsFromCIDRs(ipt.CIDRs)
+	if err != nil {
+		return err
+	}
+	ipt.targets = unique(append(cidrIPs, ipt.IPList...))
+	if len(ipt.targets) == 0 || len(ipt.targets) > maxTargets {
+		return fmt.Errorf("configure between 1 and %d target addresses", maxTargets)
+	}
+	if ipt.semStop == nil {
+		ipt.semStop = cliutils.NewSem()
+	}
 	switch ipt.Mode {
 	case "wmi":
 		if ipt.Wmi == nil {
 			return fmt.Errorf("invalid WMI config: %#v", ipt.Wmi)
+		}
+		if runtime.GOOS != "windows" {
+			return fmt.Errorf("WMI requires Windows")
+		}
+		if ipt.Wmi.Auth == nil {
+			return fmt.Errorf("missing WMI auth configuration")
+		}
+		if (ipt.Wmi.Auth.Username == "") != (ipt.Wmi.Auth.Password == "") {
+			return fmt.Errorf("WMI username and password must both be set or both be empty")
+		}
+		if ipt.Wmi.Port == 0 {
+			ipt.Wmi.Port = 135
+		}
+		if ipt.Wmi.Port != 135 {
+			return fmt.Errorf("WMI uses RPC endpoint mapper port 135; custom ports are not supported")
 		}
 		ipt.Wmi.extraTags = ipt.Tags
 		ipt.targetPorts = []int{ipt.Wmi.Port}
@@ -106,6 +159,14 @@ func (ipt *Input) setup() error {
 	case "snmp":
 		if ipt.Snmp == nil {
 			return fmt.Errorf("invalid SNMP config: %#v", ipt.Snmp)
+		}
+		if len(ipt.Snmp.Ports) == 0 {
+			ipt.Snmp.Ports = []int{161}
+		}
+		for _, port := range ipt.Snmp.Ports {
+			if port < 1 || port > 65535 {
+				return fmt.Errorf("invalid SNMP port %d", port)
+			}
 		}
 		ipt.Snmp.extraTags = ipt.Tags
 		ipt.targetPorts = ipt.Snmp.Ports

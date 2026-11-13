@@ -3,21 +3,16 @@
 // This product includes software developed at Guance Cloud (https://www.guance.com/).
 // Copyright 2021-present Guance, Inc.
 
-//go:build windows
-// +build windows
-
 package class
 
 import (
 	"fmt"
-
 	"strings"
 	"time"
 
 	"github.com/GuanceCloud/cliutils/point"
 )
 
-// nolint:stylecheck
 type Process struct {
 	Win32_Process
 	Win32_PerfFormattedData_PerfProc_Process
@@ -27,90 +22,50 @@ func (p Process) ToPoint(tags map[string]string) *point.Point {
 	if p.CommandLine == "" {
 		p.CommandLine = p.Name
 	}
-	opts := point.DefaultObjectOptions()
 	var kvs point.KVs
 	for k, v := range tags {
 		kvs = kvs.AddTag(k, v)
 	}
-	startTime := time.Now().UnixMilli() - int64(p.ElapsedTime*1000)
 	kvs = kvs.AddTag("host", strings.ToLower(p.CSName)).
-		AddTag("name", fmt.Sprintf("%s_%d", p.CSName, p.IDProcess)).
+		AddTag("name", fmt.Sprintf("%s_%d", p.CSName, p.ProcessId)).
 		AddTag("process_name", p.Name).
-		Add("pid", p.IDProcess).
-		Add("cmdline", p.CommandLine).
-		Add("proc_syscr", p.IODataBytesPersec).
-		Add("proc_read_bytes", p.IOReadBytesPersec).
-		Add("proc_syscw", p.IOWriteBytesPersec).
-		Add("proc_write_bytes", p.IOWriteOperationsPersec).
-		Add("rss", p.PageFileBytes).
-		Add("threads", p.ThreadCount).
-		Add("cpu_usage", float64(p.PercentProcessorTime)/100).
-		Add("start_time", startTime).
-		Add("started_duration", p.ElapsedTime).
-		Add("open_files", p.HandleCount)
-
-	return point.NewPoint("host_processes", kvs, opts...)
+		Add("pid", p.ProcessId).Add("cmdline", p.CommandLine).
+		Add("proc_syscr", p.ReadOperationCount).Add("proc_read_bytes", p.ReadTransferCount).
+		Add("proc_syscw", p.WriteOperationCount).Add("proc_write_bytes", p.WriteTransferCount).
+		Add("rss", p.WorkingSetSize).Add("vms", p.VirtualSize).
+		Add("threads", p.ThreadCount).Add("cpu_usage_top", float64(p.PercentProcessorTime)).
+		Add("handles", p.HandleCount)
+	// CreationDate may be unavailable for protected processes.
+	if !p.CreationDate.IsZero() {
+		elapsed := time.Since(p.CreationDate).Seconds()
+		if elapsed > 0 {
+			usage := (float64(p.UserModeTime) + float64(p.KernelModeTime)) / 1e7 / elapsed * 100
+			kvs = kvs.Add("start_time", p.CreationDate.UnixMilli()).
+				Add("started_duration", uint64(elapsed)).Add("cpu_usage", usage)
+		}
+	}
+	return point.NewPoint("host_processes", kvs, point.DefaultObjectOptions()...)
 }
 
 type Win32_Process struct {
-	Name      string // name
-	ProcessId uint32 // pid
-
-	CommandLine string // cmdline
-	CSName      string
+	Name                string
+	ProcessId           uint32
+	CommandLine         string
+	CSName              string
+	CreationDate        time.Time
+	ReadOperationCount  uint64
+	ReadTransferCount   uint64
+	WriteOperationCount uint64
+	WriteTransferCount  uint64
+	WorkingSetSize      uint64
+	VirtualSize         uint64
+	ThreadCount         uint32
+	HandleCount         uint32
+	UserModeTime        uint64
+	KernelModeTime      uint64
 }
 
 type Win32_PerfFormattedData_PerfProc_Process struct {
-	IDProcess         uint32 // pid
-	IODataBytesPersec uint64 // proc_syscr
-	//IOReadOperationsPersec  uint64 //proc_read_bytes
-	IOReadBytesPersec       uint64 //proc_read_bytes
-	IOWriteBytesPersec      uint64 // proc_syscw
-	IOWriteOperationsPersec uint64 //proc_write_bytes
-	VirtualBytes            uint64 // rss
-	ThreadCount             uint32 // threads
-	PercentProcessorTime    uint64 // cpu_usage
-	ElapsedTime             uint64 // start_time 秒
-	PageFileBytes           uint64 // 分页内存大小 b
-	PageFileBytesPeak       uint64 // 分页内存峰值 b
-	HandleCount             uint32 // open_files
-	/*
-		// -- 保留字段
-		IODataOperationsPersec  uint64 //
-		Caption           string `json:"caption"`
-		CreatingProcessID uint32 `json:"creating_process_id"`
-		Description       string `json:"description"`
-		//ElapsedTime             uint64 `json:"elapsed_time"`
-		FrequencyObject   uint64 `json:"frequency_object"`
-		FrequencyPerfTime uint64 `json:"frequency_perf_time"`
-		FrequencySys100NS uint64 `json:"frequency_sys_100ns"`
-		//HandleCount       uint32 `json:"handle_count"`
-		//IODataBytesPersec       uint64 `json:"io_data_bytes_persec"`
-		IOOtherBytesPersec      uint64 `json:"io_other_bytes_persec"`
-		IOOtherOperationsPersec uint64 `json:"io_other_operations_persec"`
-		IOReadBytesPersec       uint64 `json:"io_read_bytes_persec"`
-		//IOReadOperationsPersec  uint64 `json:"io_read_operations_persec"`
-		//IOWriteBytesPersec    uint64 `json:"io_write_bytes_persec"`
-		Name             string `json:"name"`
-		PageFaultsPersec uint32 `json:"page_faults_persec"`
-		//PageFileBytes         uint64 `json:"page_file_bytes"`
-		//PageFileBytesPeak     uint64 `json:"page_file_bytes_peak"`
-		PercentPrivilegedTime uint64 `json:"percent_privileged_time"`
-		//PercentProcessorTime    uint64 `json:"percent_processor_time"`
-		PercentUserTime   uint64 `json:"percent_user_time"`
-		PoolNonpagedBytes uint32 `json:"pool_nonpaged_bytes"`
-		PoolPagedBytes    uint32 `json:"pool_paged_bytes"`
-		PriorityBase      uint32 `json:"priority_base"`
-		PrivateBytes      uint64 `json:"private_bytes"`
-		//PSComputerName    string `json:"ps_computer_name"`
-		//ThreadCount             uint32 `json:"thread_count"`
-		TimestampObject   uint64 `json:"timestamp_object"`
-		TimestampPerfTime uint64 `json:"timestamp_perf_time"`
-		TimestampSys100NS uint64 `json:"timestamp_sys_100ns"`
-		//VirtualBytes
-		VirtualBytesPeak  uint64 `json:"virtual_bytes_peak"`
-		WorkingSet        uint64 `json:"working_set"`
-		WorkingSetPeak    uint64 `json:"working_set_peak"`
-		WorkingSetPrivate uint64 `json:"working_set_private"`
-	*/
+	IDProcess            uint32
+	PercentProcessorTime uint64
 }

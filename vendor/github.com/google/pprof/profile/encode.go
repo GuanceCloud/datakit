@@ -317,14 +317,17 @@ func (p *Profile) postDecode() error {
 
 	for _, s := range p.Sample {
 		if len(s.labelX) > 0 {
-			labels := make(map[string][]string, len(s.labelX))
-			numLabels := make(map[string][]int64, len(s.labelX))
-			numUnits := make(map[string][]string, len(s.labelX))
+			var labels map[string][]string
+			var numLabels map[string][]int64
+			var numUnits map[string][]string
 			for _, l := range s.labelX {
 				var key, value string
 				key, err = getString(p.stringTable, &l.keyX, err)
 				if l.strX != 0 {
 					value, err = getString(p.stringTable, &l.strX, err)
+					if labels == nil {
+						labels = make(map[string][]string)
+					}
 					labels[key] = append(labels[key], value)
 				} else if l.numX != 0 || l.unitX != 0 {
 					numValues := numLabels[key]
@@ -333,7 +336,13 @@ func (p *Profile) postDecode() error {
 						var unit string
 						unit, err = getString(p.stringTable, &l.unitX, err)
 						units = padStringArray(units, len(numValues))
+						if numUnits == nil {
+							numUnits = make(map[string][]string)
+						}
 						numUnits[key] = append(units, unit)
+					}
+					if numLabels == nil {
+						numLabels = make(map[string][]int64)
 					}
 					numLabels[key] = append(numLabels[key], l.numX)
 				}

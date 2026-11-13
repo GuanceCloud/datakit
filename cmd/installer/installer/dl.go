@@ -7,7 +7,6 @@
 package installer
 
 import (
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"net/http"
@@ -17,6 +16,7 @@ import (
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/cmd/upgrader/upgrader"
 	apmInstaller "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/apminject/installer"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/artifact"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/cmds"
 	cp "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/colorprint"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/config"
@@ -27,10 +27,7 @@ import (
 func (args *InstallerArgs) DownloadFiles(to string) error {
 	dl.CurDownloading = "datakit"
 
-	cliopt := &httpcli.Options{
-		// ignore SSL error
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint
-	}
+	cliopt := &httpcli.Options{}
 
 	if args.Proxy != "" {
 		u, err := url.Parse(args.Proxy)
@@ -50,38 +47,56 @@ func (args *InstallerArgs) DownloadFiles(to string) error {
 		dkURL = args.DistDatakitELinkerURL
 	}
 
-	cp.Infof("Downloading %s => %s\n", dkURL, to)
-	if err := dl.Download(cli, dkURL, to, true, args.FlagDownloadOnly); err != nil {
-		return err
+	type download struct {
+		url, fallback, to string
+		identity          artifact.Identity
+		file              *dl.VerifiedFile
 	}
-	cp.Printf("\n")
-
-	dl.CurDownloading = "data"
-
-	cp.Infof("Downloading %s => %s\n", args.DistDataURL, to)
-	if err := dl.Download(cli, args.DistDataURL, to, true, args.FlagDownloadOnly); err != nil {
-		return err
+	packages := []download{
+		{url: dkURL, to: to, identity: args.ArtifactIdentity("datakit")},
 	}
-
-	// We will not upgrade dk-upgrader default when upgrading Datakit except for setting flagUpgradeManagerService flag
 	if !args.FlagDKUpgrade || args.FlagUpgraderEnabled != 0 || args.FlagDownloadOnly {
 		toUpgrader := to
 		if !args.FlagDownloadOnly {
 			toUpgrader = upgrader.InstallDir
 		}
-		dl.CurDownloading = upgrader.BuildBinName
-		cp.Infof("Downloading %s => %s\n", args.DistDkUpgraderURL, toUpgrader)
-		err := dl.Download(cli, args.DistDkUpgraderURL, toUpgrader, true, args.FlagDownloadOnly)
+		packages = append(packages, download{url: args.DistDkUpgraderURL,
+			fallback: args.DistDkUpgraderFallbackURL, to: toUpgrader, identity: args.ArtifactIdentity("upgrader")})
+	}
+	// Authenticate all required packages before replacing any installed file.
+	for i := range packages {
+		pkg := &packages[i]
+		cp.Infof("Downloading and verifying %s => %s\n", pkg.url, pkg.to)
+		var err error
+		pkg.file, err = dl.FetchVerified(cli, pkg.url, pkg.identity)
 		var statusErr *dl.HTTPStatusError
-		// Older offline sources may only contain the unversioned Upgrader package.
 		if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusNotFound &&
-			args.DistDkUpgraderFallbackURL != "" && args.DistDkUpgraderFallbackURL != args.DistDkUpgraderURL {
-			cp.Infof("Upgrader package not found, falling back to %s => %s\n", args.DistDkUpgraderFallbackURL, toUpgrader)
-			err = dl.Download(cli, args.DistDkUpgraderFallbackURL, toUpgrader, true, args.FlagDownloadOnly)
+			pkg.fallback != "" && pkg.fallback != pkg.url {
+			// The legacy filename must also have a valid signature for this version.
+			pkg.url = pkg.fallback
+			pkg.file, err = dl.FetchVerified(cli, pkg.url, pkg.identity)
 		}
 		if err != nil {
-			return fmt.Errorf("download %s: %w", upgrader.BuildBinName, err)
+			return fmt.Errorf("verify %s: %w", pkg.identity.Kind, err)
 		}
+		defer pkg.file.Close() //nolint:errcheck
+	}
+	cp.Infof("Downloading %s => %s\n", args.DistDataURL, to)
+	if err := dl.DownloadResources(cli, args.DistDataURL, to, "data", true, args.FlagDownloadOnly); err != nil {
+		return err
+	}
+	for _, pkg := range packages {
+		if args.FlagDownloadOnly {
+			if err := pkg.file.Save(pkg.to); err != nil {
+				return err
+			}
+		} else if err := dl.Extract(pkg.file, pkg.to); err != nil {
+			return err
+		}
+	}
+
+	if args.FlagDownloadOnly {
+		return nil
 	}
 
 	if runtime.GOOS == "linux" &&
@@ -123,4 +138,16 @@ func (args *InstallerArgs) DownloadFiles(to string) error {
 
 	cp.Printf("\n")
 	return nil
+}
+
+// ArtifactIdentity selects the signed release and platform for installation.
+func (args *InstallerArgs) ArtifactIdentity(kind string) artifact.Identity {
+	if kind == "datakit" {
+		if args.IsLite {
+			kind = "datakit_lite"
+		} else if args.IsELinker {
+			kind = "datakit_elinker"
+		}
+	}
+	return artifact.Identity{Kind: kind, Version: args.DataKitVersion, OS: runtime.GOOS, Arch: runtime.GOARCH}
 }

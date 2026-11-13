@@ -7,7 +7,6 @@ package httpcli
 
 import (
 	"bytes"
-	"context"
 	"crypto/tls"
 	"fmt"
 	"io"
@@ -59,29 +58,18 @@ func TestProxy(t *testing.T) {
 	proxy := goproxy.NewProxyHttpServer()
 	proxy.Verbose = true
 
-	proxyAddr := "0.0.0.0:0"
-
-	proxysrv := &http.Server{
-		Addr:    proxyAddr,
-		Handler: proxy,
-	}
-
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	proxyAddr := listener.Addr().String()
+	proxysrv := &http.Server{Handler: proxy}
+	serveErr := make(chan error, 1)
 	go func() {
-		l, err := net.Listen("tcp", proxyAddr)
-		require.NoError(t, err)
-
-		proxyAddr = l.Addr().String()
-
-		if err := proxysrv.Serve(l); err != nil {
-			t.Logf("%s", err)
-		}
+		serveErr <- proxysrv.Serve(listener)
 	}()
-
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second*3)
-	defer cancel()
-	defer proxysrv.Shutdown(ctx) //nolint:errcheck
-
-	time.Sleep(time.Second) // wait proxy server OK
+	t.Cleanup(func() {
+		require.NoError(t, proxysrv.Close())
+		require.ErrorIs(t, <-serveErr, http.ErrServerClosed)
+	})
 
 	cases := []struct {
 		cli  *http.Client

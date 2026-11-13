@@ -147,6 +147,7 @@ Stddev
 Tablespace
 Tencent
 tablespace
+Upgrader
 Uprobe
 VXLAN
 Vertx
@@ -291,6 +292,7 @@ CNCF
 COLLSCAN
 CUDA
 DCGM
+DCOM
 DNAT
 GWLB
 JDBC
@@ -346,6 +348,7 @@ mmap
 mmapped
 mountstats
 mult
+multicore
 NAND
 NUMA
 percentrate

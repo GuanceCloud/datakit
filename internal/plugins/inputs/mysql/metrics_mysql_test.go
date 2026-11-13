@@ -6,10 +6,15 @@
 package mysql
 
 import (
+	"fmt"
 	"reflect"
+	"strconv"
 	"testing"
+	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 //----------------------------------------------------------------------
@@ -210,6 +215,61 @@ func TestGetCleanTableSchema(t *testing.T) {
 // mysql_user_status
 
 // go test -v -timeout 30s -run ^TestGetCleanUserStatusName$ gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs/mysql
+func TestCollectMysqlUserStatusMultipleUsers(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		mock.ExpectClose()
+		require.NoError(t, db.Close())
+	})
+	// User queries follow map iteration order.
+	mock.MatchExpectationsInOrder(false)
+	ipt := defaultInput()
+	ipt.db = db
+	ipt.timeoutDuration = time.Second
+	ipt.ptsTime = time.Now()
+
+	type userMetrics struct {
+		bytesSent, currentConnections, totalConnections int64
+	}
+	for _, users := range []map[string]userMetrics{
+		{"alice": {100, 1, 10}, "bob": {200, 2, 20}},
+		// Refresh values and discard users no longer returned on the next collection.
+		{"bob": {300, 3, 30}},
+	} {
+		names := sqlmock.NewRows([]string{"user"})
+		for user, metrics := range users {
+			names.AddRow(user)
+			mock.ExpectQuery(fmt.Sprintf(
+				"select VARIABLE_NAME, VARIABLE_VALUE from performance_schema.status_by_user where user='%s';", user)).
+				WillReturnRows(sqlmock.NewRows([]string{"VARIABLE_NAME", "VARIABLE_VALUE"}).
+					AddRow("Bytes_sent", strconv.FormatInt(metrics.bytesSent, 10))).RowsWillBeClosed()
+			mock.ExpectQuery(fmt.Sprintf(
+				"select USER, CURRENT_CONNECTIONS, TOTAL_CONNECTIONS from performance_schema.users where user = '%s';", user)).
+				WillReturnRows(sqlmock.NewRows([]string{"USER", "CURRENT_CONNECTIONS", "TOTAL_CONNECTIONS"}).
+					AddRow(user, metrics.currentConnections, metrics.totalConnections)).RowsWillBeClosed()
+		}
+		mock.ExpectQuery("select DISTINCT(user) from mysql.user").WillReturnRows(names).RowsWillBeClosed()
+
+		pts, err := ipt.metricCollectMysqlUserStatus()
+		require.NoError(t, err)
+		require.NoError(t, mock.ExpectationsWereMet())
+		require.Len(t, pts, len(users))
+		seen := make(map[string]bool)
+		for _, pt := range pts {
+			user := pt.Tags().GetTag("user")
+			metrics, ok := users[user]
+			require.True(t, ok, "unexpected user %q", user)
+			require.False(t, seen[user], "duplicate user %q", user)
+			seen[user] = true
+			require.Equal(t, metricNameMySQLUserStatus, pt.Name())
+			require.Equal(t, metrics.bytesSent, pt.Get("bytes_sent"), user)
+			require.Equal(t, metrics.currentConnections, pt.Get("current_connect"), user)
+			require.Equal(t, metrics.totalConnections, pt.Get("total_connect"), user)
+		}
+	}
+}
+
 func TestGetCleanUserStatusName(t *testing.T) {
 	cases := []struct {
 		name   string

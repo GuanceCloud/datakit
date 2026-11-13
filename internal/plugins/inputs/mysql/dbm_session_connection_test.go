@@ -285,7 +285,7 @@ func TestMetricCollectMysqlDbmConnectionsPoints(t *testing.T) {
 		},
 	}
 
-	pts := ipt.metricCollectMysqlDbmConnections(connections)
+	pts := ipt.metricCollectMysqlDbmConnections(connections, time.Now())
 	if assert.Len(t, pts, 1) {
 		assert.Equal(t, metricNameMySQLDbmConnection, pts[0].Name())
 		s := pts[0].LineProto()

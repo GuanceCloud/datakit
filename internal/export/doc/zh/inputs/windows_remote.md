@@ -27,13 +27,13 @@ Windows Remote 采集器通过 WMI 或 SNMP 远程采集 Windows 各项基础指
 
 ### 前置条件 {#requirements}
 
-- Windows 2008 R2 及以上
+- 采集服务器运行 Windows Server 2016 或 Windows 10 及以上
 - 使用 SNMP 采集方式，需先在 Windows 开启 SNMP 服务（采集器只支持 SNMP v2c）
-- 使用 WMI 采集方式，对安装机器最低版本要求是不低于 Windows 2012
+- 被采集服务器无需安装 DataKit
 
 ### Windows SNMP 服务开启方式 {#install-windows-snmp}
 
-通过 PowerShell 在 Windows 系统上安装 SNMP 服务、配置访问权限及防火墙规则的完整流程。完整命令如下：
+在被采集的 Windows Server 上，以管理员身份运行以下 PowerShell 命令：
 
 ```shell
 # 安装服务
@@ -45,7 +45,7 @@ New-ItemProperty -Path $regPath -Name "datakit" -PropertyType DWord -Value 4 -Fo
 
 # 配置允许主机
 $allowedHostsPath = "HKLM:\SYSTEM\CurrentControlSet\services\SNMP\Parameters\PermittedManagers"
-New-ItemProperty -Path $allowedHostsPath -Name "1" -PropertyType String -Value "192.168.1.0" -Force
+New-ItemProperty -Path $allowedHostsPath -Name "1" -PropertyType String -Value "192.0.2.20" -Force
 
 # 防火墙配置
 netsh advfirewall firewall add rule name="datakit-snmp" dir=in action=allow protocol=UDP localport=161
@@ -58,7 +58,7 @@ Restart-Service SNMP
 
 1. 需在以管理员身份运行的 PowerShell 中执行
 1. 社区字符串要跟采集器配置文件中的 `inputs.windows_remote.snmp.community` 一致，建议写 `datakit`
-1. 配置允许访问的主机，将 `192.168.1.0` 需替换为实际客户端 IP/网段（例如 10.10.1.0/24），如果要允许所有 IP 可以写成 `-Name "*"`
+1. 将 `192.0.2.20` 替换为采集服务器的 IP 或主机名；多个采集服务器分别添加条目，值名使用 `1`、`2` 等。此处不支持 CIDR 网段
 1. 配置防火墙规则，开放 UDP 161 端口（SNMP 标准端口），规则名称 `datakit-snmp` 可自定义
 1. 最后需要重启服务使配置生效
 
@@ -66,31 +66,30 @@ Restart-Service SNMP
 
 ```shell
 # 检查服务状态，确认服务状态为 Running
-Get-Service -Name "SNMP Service"
+Get-Service -Name SNMP
 
 # 查看防火墙规则
 netsh advfirewall firewall show rule name="datakit-snmp"
 
 # 使用 SNMP 客户端工具验证连通性（可选） ：
-snmpwalk -v 2c -c datakit <Localhost IP> .1.3.6.1.2.1.1.1.0
+snmpwalk -v 2c -c datakit '192.0.2.10' .1.3.6.1.2.1.1.1.0
 ```
+
+在 `conf.d/windows_remote/windows_remote.conf` 中设置 `mode = "snmp"`，并使 `community` 与上述社区字符串一致。
 
 ### 采集器配置 {#input-config}
 
 <!-- markdownlint-disable MD046 -->
 === "主机安装"
 
-    进入 DataKit 安装目录下的 `conf.d/samples` 目录，复制 `{{.InputName}}.conf.sample` 并命名为 `{{.InputName}}.conf`。示例如下：
-    
+    进入 DataKit 安装目录下的 `conf.d/samples` 目录，将 `{{.InputName}}.conf.sample` 复制到 `conf.d/windows_remote/windows_remote.conf`。示例如下：
+
     ```toml
     {{ CodeBlock .InputSample 4 }}
     ```
 
     配置好后，[重启 DataKit](../datakit/datakit-service-how-to.md#manage-service) 即可。
 
-=== "Kubernetes"
-
-    目前可以通过 [ConfigMap 方式注入采集器配置](../datakit/datakit-daemonset-deploy.md#configmap-setting)来开启采集器。
 <!-- markdownlint-enable MD046 -->
 
 ## WMI 数据采集配置指南 {#wmi}
@@ -101,14 +100,14 @@ snmpwalk -v 2c -c datakit <Localhost IP> .1.3.6.1.2.1.1.1.0
 
 1. Windows Management Instrumentation (WMI) 服务名：`winmgmt`
 2. Remote Procedure Call (RPC) 服务名：`RpcSs`
-3. PowerShell 版本在 4.0 及以上。
-4. 被采集的 Windows Server 版本在 2008 及以上。
-5. 作为安装 DataKit 采集器的 Windows 服务器需要在 2012R2 及以上。
+3. 以下配置脚本使用 64 位 Windows PowerShell 5.1（不是 PowerShell 7）。
+4. 被采集服务器必须提供所需的 WMI 类和远程访问权限；旧版 Windows 请按其支持的管理工具手动配置。
+5. 安装当前版本 DataKit 的采集服务器需要 Windows Server 2016 或 Windows 10 及以上。
 
 
 二：防火墙配置
 
-被采集的服务器需要放开防火墙规则，如何防火墙已经关闭，这里跳过。
+在被采集的服务器上，以管理员身份运行 PowerShell，配置以下入站防火墙规则。若已有规则允许采集服务器访问，则无需重复添加。
 
 ```powershell
 # 允许 WMI DCOM 通信
@@ -124,138 +123,65 @@ New-NetFirewallRule -DisplayName "WMI_UnsecApp" -Direction Inbound -Action Allow
 
 三：用户权限配置
 
-运行 PowerShell 脚本创建专用用户并授权访问 WMI 命名空间，执行前填写密码：
+在被采集的服务器上，以管理员身份运行以下 PowerShell 脚本，创建远程访问账号并授权访问 WMI 命名空间，按提示输入密码。如果已有具备所需 WMI/DCOM 权限的账号，可以复用该账号，跳过创建步骤。
 
-> 该脚本的作用是创建用户、添加用户组、赋予权限。无论是采集方还是被采集的一方都需要创建这样的一个用户，否则就需要用管理员用户。
+该账号用于采集器的 `inputs.windows_remote.wmi.auth` 配置，可以与采集服务器上的 DataKit 服务运行账号不同。使用显式远程凭据时，无需在采集服务器上创建同名账号。
 
-```shell
+> 以下脚本为新账号授予 Administrators 等用户组权限。检测到同名账号时会停止，不会删除或重置已有账号；已有账号请按实际需要配置权限。
+
+```powershell
 <#
-Copy and modify from https://github.com/grbray/PowerShell/blob/main/Windows/Set-WMINameSpaceSecurity.ps1
+Namespace permission configuration adapted from:
+https://github.com/grbray/PowerShell/blob/main/Windows/Set-WMINameSpaceSecurity.ps1
 #>
-$UserName = "datakit"
-$password = "xxxxxxxxxxxx" | ConvertTo-SecureString -AsPlainText -ForceS
-$namespaces = "root/cimv2", "root/wmi"
-$allowInherit = $false
-$deny = $false
-$computerName = "."
+$ErrorActionPreference = 'Stop'
+$UserName = 'datakit'
+$password = Read-Host 'Password for the new remote WMI account' -AsSecureString
+$namespace = 'root/cimv2'
 
-#region
-function Remove-LegacyUser {
-    param($UserName)
-    try {
-        
-        $user = Get-WmiObject -Class Win32_UserAccount -Filter "Name='$UserName' AND LocalAccount='True'"
-        if ($user) {
-            Write-Host "[1] delete $UserName ..."
-            $adsi = [ADSI]"WinNT://$env:COMPUTERNAME"
-            $adsi.Delete("User", $UserName)
-            Start-Sleep -Seconds 1
-        }
-    } catch {
-        throw "delete user error: $_"
-    }
+if (Get-LocalUser -Name $UserName -ErrorAction SilentlyContinue) {
+    throw "Account '$UserName' already exists. Configure its permissions separately."
+}
+$localUser = New-LocalUser -Name $UserName -Password $password -Description 'DataKit remote WMI account'
+
+# Resolve built-in groups by SID so localized Windows installations work.
+foreach ($sid in 'S-1-5-32-544', 'S-1-5-32-562', 'S-1-5-32-558', 'S-1-5-32-573') {
+    $group = Get-LocalGroup -SID $sid
+    Add-LocalGroupMember -Group $group -Member $localUser
 }
 
-function New-LegacyUser {
-    param($UserName, $Password, $Description)
-    try {
-        $adsi = [ADSI]"WinNT://$env:COMPUTERNAME"
-        $user = $adsi.Create("User", $UserName)
-        $user.SetPassword([Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($password)))
-        $user.Put("Description", $Description)
-        $user.Put("UserFlags", 0x10000)  # ADS_UF_DONT_EXPIRE_PASSWD
-        $user.SetInfo()
-    } catch {
-        throw "creat user error: $_"
-    }
+$invokeParams = @{Namespace=$namespace; Path='__systemsecurity=@'}
+$output = Invoke-WmiMethod @invokeParams -Name GetSecurityDescriptor
+if ($output.ReturnValue -ne 0) {
+    throw "GetSecurityDescriptor failed: $($output.ReturnValue)"
 }
-
-function Add-LegacyGroupMember {
-    param($Group, $User)
-    try {
-        $group = [ADSI]"WinNT://$env:COMPUTERNAME/$Group,group"
-        $group.Add("WinNT://$env:COMPUTERNAME/$User")
-    } catch {
-        throw "add user to group error: $_"
-    }
-}
-#endregion
-
-Remove-LegacyUser -UserName $UserName
-
-#creat user
-New-LegacyUser -UserName $UserName -Password $password -Description "user datakit for remote_wmi"
-
-#add user to group
-$groups = "Administrators", "Distributed COM Users", "Performance Monitor Users", "Event Log Readers"
-foreach ($group in $groups) {
-    try {
-        Add-LegacyGroupMember -Group $group -User $UserName
-        Write-Host "add user to: $group"
-    } catch {
-        Write-Warning "add to $group error: $_"
-    }
-}
-
-if ($PSBoundParameters.ContainsKey("Credential")) {
-    $remoteparams = @{ComputerName=$computerName;Credential=$credential}
-} else {
-    $remoteparams = @{ComputerName=$computerName}
-}
-
-$computerName = (Get-WmiObject @remoteparams Win32_ComputerSystem).Name
-$accessMask = 0x23
-$domain = $computerName
-
-foreach ($namespace in $namespaces){
-    $invokeparams = @{Namespace=$namespace;Path="__systemsecurity=@"} + $remoteParams
-    $output = Invoke-WmiMethod @invokeparams -Name GetSecurityDescriptor
-    if ($output.ReturnValue -ne 0) {
-        throw "GetSecurityDescriptor failed: $($output.ReturnValue)"
-    }
-    
-    $acl = $output.Descriptor
-    $OBJECT_INHERIT_ACE_FLAG = 0x1
-    $CONTAINER_INHERIT_ACE_FLAG = 0x2
-
-    $getparams = @{Class="Win32_Account";Filter="Domain='$domain' and Name='$UserName'"}
-    $win32account = Get-WmiObject @getparams
-
-    if ($win32account -eq $null) {
-        throw "Account was not found: $UserName"
-    }
-
-    $ace = (New-Object System.Management.ManagementClass("win32_Ace")).CreateInstance()
-    $ace.AccessMask = $accessMask
-    Write-Host "add Enable,MethodExecute,RemoteAccess for ns:'${namespace}' user:'${UserName}'"
-    
-    $ace.AceFlags = if ($allowInherit) { $CONTAINER_INHERIT_ACE_FLAG } else { 0 }
-
-    $trustee = (New-Object System.Management.ManagementClass("win32_Trustee")).CreateInstance()
-    $trustee.SidString = $win32account.Sid
-    $ace.Trustee = $trustee
-
-    $ace.AceType = if ($deny) { 0x1 } else { 0x0 }
-    $acl.DACL += $ace.psobject.immediateBaseObject
-
-    $setparams = @{Name="SetSecurityDescriptor";ArgumentList=$acl.psobject.immediateBaseObject} + $invokeParams
-    $output = Invoke-WmiMethod @setparams
-    if ($output.ReturnValue -ne 0) {
-        throw "SetSecurityDescriptor failed: $($output.ReturnValue)"
-    }
+$acl = $output.Descriptor
+$trustee = (New-Object System.Management.ManagementClass('Win32_Trustee')).CreateInstance()
+$trustee.SidString = $localUser.SID.Value
+$ace = (New-Object System.Management.ManagementClass('Win32_Ace')).CreateInstance()
+$ace.AccessMask = 0x23  # Enable, MethodExecute, RemoteAccess
+$ace.AceFlags = 0
+$ace.AceType = 0  # Allow
+$ace.Trustee = $trustee
+$acl.DACL += $ace.psobject.immediateBaseObject
+$output = Invoke-WmiMethod @invokeParams -Name SetSecurityDescriptor -ArgumentList $acl.psobject.immediateBaseObject
+if ($output.ReturnValue -ne 0) {
+    throw "SetSecurityDescriptor failed: $($output.ReturnValue)"
 }
 ```
 
 
 四：配置验证
 
-执行以下命令验证 WMI 连通性：
+在采集服务器的 Windows PowerShell 中执行以下命令，使用准备配置给采集器的账号验证远程 WMI 访问。将 `TARGET-HOST` 替换为被采集服务器的 Windows 计算机名，`<TargetIP>` 替换为其 IP；域账号使用 `DOMAIN\datakit`。`Get-WmiObject` 不适用于 PowerShell 7。
 
 ```powershell
-wmic /node:"<IP>" /user:".\datakit" /password:"<password>" os get Name
+$credential = Get-Credential -UserName 'TARGET-HOST\datakit' -Message 'Enter the remote WMI account password'
+Get-WmiObject -ComputerName '<TargetIP>' -Namespace 'root\cimv2' -Class Win32_OperatingSystem -Credential $credential |
+    Select-Object CSName, Caption
 ```
 
-✅ 预期结果：返回目标主机的 `Name` 信息。
+预期结果：返回被采集服务器的计算机名 `CSName` 和操作系统名称 `Caption`。连接失败时，先检查网络、防火墙、账号所属主机或域，以及 WMI/DCOM 权限。
 
 至此，作为**被采集**的机器已经配置完毕。
 
@@ -263,17 +189,14 @@ wmic /node:"<IP>" /user:".\datakit" /password:"<password>" os get Name
 
 ## DataKit 部署流程 {#install-datakit}
 
-### 一、创建专用用户并配置 WMI 权限 {#creat-user}
+### 一、准备远程认证账号 {#creat-user}
 
-**目标**：创建具备 WMI 权限的专用用户 `datakit`，作为服务启动账户。
+使用前面已在被采集服务器上配置并验证通过的账号，填写采集器的 `inputs.windows_remote.wmi.auth`。账号写法如下：
 
-1. **执行用户创建脚本**  
-   运行上面提供的脚本后，系统将自动创建用户 `datakit`，并赋予其 WMI 操作权限。
+- 目标主机的本地账号：`TARGET-HOST\datakit`，其中 `TARGET-HOST` 是被采集服务器的 Windows 计算机名。
+- 域账号：`DOMAIN\datakit`，并确保该域账号具有目标主机的远程访问权限。
 
-2. **验证用户权限**  
-   确保用户具有以下权限：
-   - WMI 远程访问权限
-   - "作为服务登录"权限（后续步骤配置）
+工作组环境下，仅填写 `datakit` 可能因账号所属主机不明确而认证失败，建议显式填写目标主机名。TOML 中可使用单引号保留反斜杠，例如 `username = 'TARGET-HOST\datakit'`；使用双引号时需要转义为 `username = "TARGET-HOST\\datakit"`。
 
 ### 二、安装并配置 {#config-wmi}
 **目标**：完成 DataKit 安装，配置 WMI 采集模式。
@@ -283,15 +206,33 @@ wmic /node:"<IP>" /user:".\datakit" /password:"<password>" os get Name
    `C:\Program Files\datakit`
 
 2. **修改采集器配置**  
-   编辑配置文件：  
+   将 `conf.d/samples/windows_remote.conf.sample` 复制为以下配置文件（目录不存在时先创建）：
+
    `C:\Program Files\datakit\conf.d\windows_remote\windows_remote.conf`
 
+   设置目标 IP、WMI 模式和远程认证账号，例如：
 
-### 三、配置服务权限 {#config-user}
-**关键注意事项**：  
-DataKit 服务需使用专用账户 `datakit` 启动，此账户需具备"作为服务登录"权限。
+   ```toml
+   [[inputs.windows_remote]]
+     ip_list = ["192.0.2.10"]
+     mode = "wmi"
+     [inputs.windows_remote.wmi]
+       port = 135
+       log_enable = true
+     [inputs.windows_remote.wmi.auth]
+       username = 'TARGET-HOST\datakit'
+       password = '<REMOTE_ACCOUNT_PASSWORD>'
+   ```
 
-***方法一：图形界面手动配置***
+   将示例 IP、目标计算机名和密码替换为实际值，保存后[重启 DataKit](../datakit/datakit-service-how-to.md#manage-service)。已有配置时修改对应配置项，无需重复添加采集器。
+
+### 三、按需配置服务账号 {#config-user}
+
+DataKit 的服务运行账号与远程 WMI 认证账号是两个独立配置。配置了有效的目标 WMI 凭据，且网络、防火墙和目标账号权限满足要求时，可以保持 DataKit 服务以 `LocalSystem` 运行，无需改用专用账号。
+
+只有需要使用专用服务账号时，才执行本节步骤。该账号必须存在于采集服务器或其所在域，并具有采集服务器上的「作为服务登录」权限，以及 DataKit 安装目录、配置和运行所需文件的访问权限。此处的 `.\datakit` 指采集服务器上的本地账号。
+
+使用服务管理器配置：
 
 1. 打开服务管理器：  
    `Win + R` → 输入 `services.msc` → 回车
@@ -303,92 +244,7 @@ DataKit 服务需使用专用账户 `datakit` 启动，此账户需具备"作为
      `.\datakit`（本地用户）或 `DOMAIN\datakit`（域用户）
    - 输入预设密码并确认
 
-***方法二： PowerShell 脚本自动化***
-
-```shell
-$username = ".\datakit"
-$password = 'xxxxxxxxx'
-
-$service = Get-WmiObject win32_service -filter "DisplayName like 'datakit'"
-
-
-Set-ExecutionPolicy Bypass -Scope Process
-
-
-function Add-ServiceLogonRight {
-    param (
-        [Parameter(Mandatory)]
-        [string]$Username
-    )
-
-    try {
-        $tempPath = [System.IO.Path]::GetTempFileName()
-        $tmpFile = New-Item -Path $tempPath -ItemType File -Force
-
-        secedit /export /cfg "$tmpFile.inf" | Out-Null
-
-        $content = Get-Content "$tmpFile.inf" -Encoding ASCII
-        
-        if ($content -match "^SeServiceLogonRight\s*=") {
-            $content = $content -replace "^SeServiceLogonRight\s*=.*", "`$0, $Username"
-        } else {
-            $content += "`r`nSeServiceLogonRight = $Username"
-        }
-
-        $content | Set-Content "$tmpFile.inf" -Encoding ASCII
-
-        secedit /import /cfg "$tmpFile.inf" /db "$tmpFile.sdb" | Out-Null
-        secedit /configure /db "$tmpFile.sdb" /cfg "$tmpFile.inf" | Out-Null
-
-        Write-Host " user $Username add to Log on as a server"
-    }
-    catch {
-        Write-Error " error: $_"
-    }
-    finally {
-        Remove-Item "$tmpFile*" -Force -ErrorAction SilentlyContinue
-    }
-}
-
-
-Add-ServiceLogonRight -Username "datakit"
-
-# Stop the service if it's running
-if ($service.State -eq "Running") {
-    Write-Host "Stopping service $($service.DisplayName)..."
-    $stopResult = $service.StopService()
-    if ($stopResult.ReturnValue -eq "0") {
-        Write-Host "$($service.DisplayName) stopped successfully."
-    } else {
-        Write-Warning "Failed to stop $($service.DisplayName). Return Value: $($stopResult.ReturnValue). Proceeding with credential change."
-    }
-    # Wait a short time after stopping
-    Start-Sleep -Seconds 15
-}
-
-Start-Sleep -Seconds 3 # Wait before attempting to change
-$returnValue = $service.Change($Null,$Null,$Null,$Null,$Null,$Null,$username,$password,$Null,$Null,$Null)
-Write-Host "return value is $($returnValue.ReturnValue)"
-if ($returnValue.ReturnValue -eq "0") {
-    Write-Host "Successfully changed credentials for $($service.DisplayName)"
-} elseif ($returnValue.ReturnValue -eq "15") {
-    Write-Warning "Service database is locked for $($service.DisplayName). Retrying in 10 seconds..."
-    Start-Sleep -Seconds 10
-    $returnValue = $service.Change($Null,$Null,$Null,$Null,$Null,$Null,$username,$password)
-    if ($returnValue.ReturnValue -eq "0") {
-        Write-Host "Successfully changed credentials for $($service.DisplayName) after retry"
-    } else {
-        Write-Error "Failed to change credentials for $($service.DisplayName) after retry. Return Value: $($returnValue.ReturnValue)"
-    }
-} else {
-    Write-Error "Failed to change credentials for $($service.DisplayName). Return Value: $($returnValue.ReturnValue)"
-}
-
-$service.StartService()
-
-```
-
----
+修改后重启 DataKit 服务，确认服务能够正常启动。若提示登录失败，检查密码、账号状态和「作为服务登录」权限；域策略管理的权限请由管理员调整。
 
 ### 四、验证部署结果 {#Verify-results}
 
@@ -413,41 +269,36 @@ $service.StartService()
    检查日志文件：
    `C:\Program Files\datakit\log`
 
-## 附录 {#appendix}
+## WMI 采集说明 {#collection-behavior}
 
-通过 WMI（Windows Management Instrumentation）协议查询主机性能指标时，是通过以下几个 Class 来获取的：
+- 指标和事件日志每分钟采集，主机及进程对象每 5 分钟采集；`scan_interval` 控制目标发现频率，`worker_num` 控制采集并发数。
+- `cidrs` 仅支持 IPv4（含 `/31`、`/32`），最多展开 65536 个地址，合并后的目标总数也不超过此值。WMI 需要 TCP 135 和目标 RPC 动态端口，`wmi.port` 固定为 135。
+- 连接或查询超过 30 秒会请求取消并在后续周期重连；实际退出时间受 Windows RPC 影响。单次查询最多 4096 行，日志会自动分批；进程对象超限会记录错误，不影响主机指标。
+- 事件日志首次及重启后回溯 1 分钟，上报失败会重试，可能重复。日志进度不持久化，无法保证补齐停机期间、已覆盖或延迟写入的事件。
 
-| Class Name                                     | DataKit            | type    |
-|:-----------------------------------------------|:-------------------|:--------|
-| Win32_PerfFormattedData_PerfOS_Processor       | cpu                | metric  |
-| win32_Processor                                | host_object cpu    | object  |
-| Win32_LogicalDisk                              | host_object disk   | object  |
-| Win32_OperatingSystem                          | host_object system | object  |
-| Win32_OperatingSystem                          | mem                | object  |
-| Win32_PerfFormattedData_Tcpip_NetworkInterface | net                | metric  |
-| Win32_PerfFormattedData_PerfDisk_PhysicalDisk  | diskio             | metric  |
-| Win32_PerfFormattedData_PerfProc_Process       | host_processes     | object  |
-| Win32_Process                                  | host_processes     | object  |
-| Win32_NTLogEvent                               | log                | logging |
+### 采集数据 {#measurements}
 
+| 数据集 | 类型 | 内容 |
+| --- | --- | --- |
+| `cpu`、`mem`、`disk`、`diskio`、`net` | 指标 | CPU、内存、本地磁盘、磁盘 I/O 和网络；磁盘 I/O 为整机汇总 |
+| `HOST` | 对象 | 主机信息及资源使用情况 |
+| `host_processes` | 对象 | 进程、内存、CPU 和累计 I/O 信息 |
+| `log_event` | 日志 | Windows 事件日志，含 `message`、`status`、`service`、`event_code` 等字段 |
 
-查询这些 Class 验证指标：
+### 字段含义 {#fields}
 
-```shell
-#获取 CPU 指标信息
-Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Processor  | Select-Object *
+本次修正了部分字段的历史取值错误。升级时请调整依赖旧取值的图表和告警；原先误报文件数的 `open_files` 已替换为句柄数 `handles`。
 
-#获取 System 信息
-Get-CimInstance -ClassName Win32_OperatingSystem  | Select-Object *
+| 数据集与字段 | 含义 / 单位 |
+| --- | --- |
+| `disk.used_percent`；`HOST.cpu_usage`、`mem_used_percent`、`disk_used_percent` | 百分数，例如 80 表示 80%，不再返回 0.8 |
+| `diskio.read_bytes/sec`、`write_bytes/sec`；`HOST.diskio_read_bytes_per_sec`、`diskio_write_bytes_per_sec` | 读写速率，字节/秒 |
+| `diskio.read_bytes`、`write_bytes`；`reads`、`writes` | 累计读写字节数；累计读写次数 |
+| `diskio.read_time`、`write_time`、`io_time` | 累计耗时，毫秒 |
+| `host_processes.proc_syscr`、`proc_syscw`；`proc_read_bytes`、`proc_write_bytes` | 累计读写操作次数；累计读写字节数 |
+| `host_processes.rss`、`vms` | Working Set、虚拟内存，字节 |
+| `host_processes.cpu_usage`、`cpu_usage_top` | 生命周期平均、当前采样 CPU 百分数；多核进程可能超过 100% |
+| `host_processes.start_time`、`started_duration` | 启动时间（Unix 毫秒时间戳）、运行时长（秒） |
+| `host_processes.handles` | 句柄数量 |
 
-#等等
-```
-
-查询指标中一些特殊的请求：
-
-- 查询 `Win32_NetworkAdapterConfiguration` 时使用查询参数：`where IPEnabled = TRUE` 确保网卡状态。
-- 查询 `Win32_LogicalDisk` 指定磁盘类型为本地磁盘：`where DriveType=3`
-- 查询磁盘性能指标 `Win32_PerfFormattedData_PerfDisk_PhysicalDisk` 时，使用的 `where Name = '_Total'`
-- cpu 性能指标 `Win32_PerfFormattedData_PerfOS_Processor` 使用 `where Name = '_Total'`
-
-所有的查询都是在命名空间 `root\cimv2` 中获取的。
+无法获取进程创建时间时，省略 `cpu_usage`、`start_time` 和 `started_duration`。

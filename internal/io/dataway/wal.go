@@ -44,16 +44,18 @@ type WALConf struct {
 }
 
 type WALQueue struct {
-	disk   Cache
-	mem    chan *compact.Body
-	dw     *Dataway // back-ref to dataway configures
-	noDrop bool
+	disk      Cache
+	mem       chan *compact.Body
+	diskReady chan struct{}
+	dw        *Dataway // back-ref to dataway configures
+	noDrop    bool
 }
 
 func NewWAL(dw *Dataway, c Cache) *WALQueue {
 	q := &WALQueue{
-		disk: c,
-		dw:   dw,
+		disk:      c,
+		dw:        dw,
+		diskReady: make(chan struct{}, 1),
 	}
 
 	if dw.WAL.Workers <= 0 {
@@ -70,14 +72,26 @@ func NewWAL(dw *Dataway, c Cache) *WALQueue {
 		q.mem = make(chan *compact.Body, dw.WAL.MemCap)
 	}
 
+	// Check persisted data at startup, even when no new producer writes arrive.
+	q.wakeDiskReader()
 	return q
+}
+
+// Coalesce notifications; a successful reader hands off to the next worker.
+func (q *WALQueue) wakeDiskReader() {
+	select {
+	case q.diskReady <- struct{}{}:
+	default:
+	}
 }
 
 // Put put a ready-to-send Dataway body to the send queue.
 func (q *WALQueue) Put(b *compact.Body) error {
+	// A waiting consumer may flush and recycle b as soon as the send succeeds.
+	category, points := b.Cat().Alias(), float64(b.Npts())
 	select {
 	case q.mem <- b: // @b will reuse by flush worker
-		walPointCounterVec.WithLabelValues(b.Cat().Alias(), "M").Add(float64(b.Npts()))
+		walPointCounterVec.WithLabelValues(category, "M").Add(points)
 		return nil
 	default: // pass: put b into disk WAL
 	}
@@ -117,6 +131,7 @@ func (q *WALQueue) Put(b *compact.Body) error {
 
 			return err
 		} else {
+			q.wakeDiskReader()
 			if retried > 0 {
 				l.Warnf("WAL retried %d times", retried)
 				walPutRetriedVec.WithLabelValues(b.Cat().Alias()).Observe(float64(retried))
@@ -130,14 +145,18 @@ func (q *WALQueue) Put(b *compact.Body) error {
 
 // Get fetch a ready-to-send Dataway body from the send queue.
 func (q *WALQueue) Get(opts ...compact.BodyOpt) (*compact.Body, error) {
-	var b *compact.Body
 	select {
-	case b = <-q.mem:
+	case b := <-q.mem:
 		// fast path: we get body from WAL.mem
 		return b, nil // NOTE: no opts are applied to @b if comes from channel
 	default: // pass: then read from disk queue.
 	}
+	return q.getDisk(opts...)
+}
 
+// Separate disk reads so an arriving memory stream cannot consume a disk wakeup.
+func (q *WALQueue) getDisk(opts ...compact.BodyOpt) (*compact.Body, error) {
+	var b *compact.Body
 	// slow path: we try get body from WAL.disk
 	defer func() {
 		if b != nil {
@@ -184,6 +203,7 @@ func (q *WALQueue) Get(opts ...compact.BodyOpt) (*compact.Body, error) {
 
 	b.From = compact.WalFromDisk
 	b.Gzon = compact.IsGzip(b.Buf())
+	q.wakeDiskReader()
 
 	return b, nil
 }

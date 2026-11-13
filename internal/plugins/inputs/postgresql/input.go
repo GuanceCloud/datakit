@@ -266,6 +266,7 @@ type Rows interface {
 	Columns() ([]string, error)
 	Next() bool
 	Scan(...interface{}) error
+	Err() error
 }
 
 type Conn interface {
@@ -390,6 +391,7 @@ type Input struct {
 	collectFuncs        map[string]func() error
 	relationMetrics     map[string]relationMetric
 	metricQueryCache    map[string]*queryCacheItem
+	databaseRateCache   map[string]map[string]databaseRateSample
 	dbmMetricCache      *queryCacheItem
 	dbmMetricValueCache map[string]*dbmMetricValueCache
 	dbmMetricTotalCalls int64
@@ -537,15 +539,18 @@ func (ipt *Input) getQueryPoints(cache *queryCacheItem, dealColumnFn ...func(map
 			points = append(points, point)
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 
 	return points, nil
 }
 
-func (ipt *Input) executeQuery(cache *queryCacheItem) error {
+func (ipt *Input) executeQuery(cache *queryCacheItem, dealColumnFn ...func(map[string]*interface{})) error {
 	// set point's time on non-custome query
 	cache.ptsTime = ipt.ptsTime
 
-	if points, err := ipt.getQueryPoints(cache); err != nil {
+	if points, err := ipt.getQueryPoints(cache, dealColumnFn...); err != nil {
 		return fmt.Errorf("getQueryPoints error: %w", err)
 	} else {
 		ipt.collectCache[point.Metric] = append(ipt.collectCache[point.Metric], points...)
@@ -581,7 +586,27 @@ func (ipt *Input) getDBMetrics() error {
 		l.Infof("Query for metric [%s]: %s", cache.measurementInfo.Name, query)
 	}
 
-	return ipt.executeQuery(cache)
+	// Use actual sample times, not the aligned point timestamps.
+	now := time.Now()
+	next := make(map[string]map[string]databaseRateSample, len(ipt.databaseRateCache))
+	err := ipt.executeQuery(cache, func(columns map[string]*interface{}) {
+		dbColumn := columns["db"]
+		if dbColumn == nil {
+			return
+		}
+		db, ok := (*dbColumn).(string)
+		if !ok || db == "" {
+			return
+		}
+		next[db] = addDatabaseRates(columns, ipt.databaseRateCache[db], now)
+	})
+	if err != nil {
+		return err
+	}
+
+	// Update the baseline after a successful query and prune missing databases.
+	ipt.databaseRateCache = next
+	return nil
 }
 
 func (ipt *Input) getAvailableDatabases() []string {
@@ -1305,6 +1330,7 @@ func (ipt *Input) initCfg() {
 
 	// init query cache
 	ipt.metricQueryCache = map[string]*queryCacheItem{}
+	ipt.databaseRateCache = nil
 
 	// setup collectors
 	ipt.collectFuncs = map[string]func() error{

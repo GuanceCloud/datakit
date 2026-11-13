@@ -118,7 +118,8 @@ type MockCollectRows struct {
 	columnError int
 }
 
-func (m *MockCollectRows) Close() {}
+func (m *MockCollectRows) Close()     {}
+func (m *MockCollectRows) Err() error { return nil }
 func (m *MockCollectRows) Columns() ([]string, error) {
 	if m.columnError == 1 {
 		return nil, mockError{}

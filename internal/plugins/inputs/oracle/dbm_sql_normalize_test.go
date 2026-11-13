@@ -38,6 +38,9 @@ func TestGetFullSQLTextUsesCache(t *testing.T) {
 	cache.Add("abc123", "SELECT * FROM users")
 
 	ipt := &Input{fullSQLTextCache: cache}
+	ipt.goOraConnectionMu.Lock()
+	defer ipt.goOraConnectionMu.Unlock()
+	// Cached text remains available while another collector is using the connection.
 	var statement string
 	require.NoError(t, ipt.getFullSQLText(context.Background(), &statement, "sql_id", "abc123"))
 	assert.Equal(t, "SELECT * FROM users", statement)

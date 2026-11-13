@@ -98,7 +98,8 @@ func (ipt *Input) getOracleVersion() {
 }
 
 func (ipt *Input) getOracleUptime() {
-	if ipt.db == nil {
+	db := ipt.getDB()
+	if db == nil {
 		l.Errorf("Database connection is nil")
 		return
 	}
@@ -107,7 +108,7 @@ func (ipt *Input) getOracleUptime() {
 
 	// 获取 Oracle 启动时间
 	var uptimeSeconds float64
-	if err := ipt.db.Get(&uptimeSeconds, uptimeQuery); err != nil {
+	if err := db.Get(&uptimeSeconds, uptimeQuery); err != nil {
 		l.Errorf("Failed to get Oracle uptime: %s", err.Error())
 
 		ipt.setErrUpState()

@@ -57,7 +57,12 @@ func buidlDCATemplates() error {
 }
 
 func buildTemplates() error {
+	keys, err := artifactScriptKeys()
+	if err != nil {
+		return err
+	}
 	x := struct {
+		ArtifactPublicKeys []scriptPublicKey
 		InstallBaseURL,
 		Version,
 		DockerImageRepo,
@@ -65,12 +70,13 @@ func buildTemplates() error {
 		HelmVersion, // NOTE: helm required the version to be 1.2.3, not 1.2.3-iss-xxxx
 		BrandChartRepo string
 	}{
-		InstallBaseURL:  DownloadCDN,
-		Version:         ReleaseVersion,
-		DockerImageRepo: brand(Brand).dockerImageRepo(),
-		BrandDomain:     brand(Brand).domain(),
-		HelmVersion:     strings.Split(ReleaseVersion, "-")[0],
-		BrandChartRepo:  brand(Brand).chartRepo(),
+		ArtifactPublicKeys: keys,
+		InstallBaseURL:     DownloadCDN,
+		Version:            ReleaseVersion,
+		DockerImageRepo:    brand(Brand).dockerImageRepo(),
+		BrandDomain:        brand(Brand).domain(),
+		HelmVersion:        strings.Split(ReleaseVersion, "-")[0],
+		BrandChartRepo:     brand(Brand).chartRepo(),
 	}
 
 	l.Infof("generating install scripts on %+#v", x)

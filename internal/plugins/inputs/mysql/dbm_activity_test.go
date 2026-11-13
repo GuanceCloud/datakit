@@ -9,6 +9,8 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"fmt"
+	"math"
+	"strconv"
 	"testing"
 	"time"
 
@@ -108,7 +110,7 @@ func TestMySQLActivityBlockingAndObfuscation(t *testing.T) {
 				mysqlActivityTestValues("30", "20", 3000000000000),
 				mysqlActivityTestValues("30", "10", 3000000000000),
 				mysqlActivityTestValues("40", "", 4000000000000), untimed, failed, noSQL)
-			pts, rows := ipt.metricCollectMysqlDbmActivity(nil)
+			pts, rows := ipt.metricCollectMysqlDbmActivity(nil, time.Now())
 			require.Len(t, pts, 9)
 			require.Len(t, rows, 9)
 			for _, pt := range pts {
@@ -140,12 +142,93 @@ func TestMySQLActivityBlockingAndObfuscation(t *testing.T) {
 	}
 }
 
+func TestMySQLDBMCollectionTime(t *testing.T) {
+	ipt, mock := mysqlActivityTestInput(t, "8.0.40")
+	baseTime := time.Unix(1700000000, 0)
+	ipt.ptsTime = baseTime
+
+	// Model the main collector updating its timestamp independently of DBM.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 1000; i++ {
+			ipt.ptsTime = baseTime.Add(time.Duration(i) * time.Minute)
+		}
+	}()
+	t.Cleanup(func() { <-done })
+
+	connections := []connectionRow{{connections: sql.NullInt64{Int64: 1, Valid: true}}}
+	for _, offset := range []time.Duration{10 * time.Second, 20 * time.Second} {
+		ptsTime := baseTime.Add(offset)
+		expectMySQLActivityRows(mock, ipt, mysqlActivityTestValues("10", "", 1000000000000))
+		activityPts, rows := ipt.metricCollectMysqlDbmActivity(connections, ptsTime)
+		connectionPts := ipt.metricCollectMysqlDbmConnections(connections, ptsTime)
+		sessionPts := ipt.metricCollectMysqlDbmSession(rows, ptsTime)
+		for _, pts := range [][]*point.Point{activityPts, connectionPts, sessionPts} {
+			require.Len(t, pts, 1)
+			require.Equal(t, ptsTime.UnixNano(), pts[0].Time().UnixNano())
+		}
+	}
+}
+
+func TestMySQLActivityUnsignedTimers(t *testing.T) {
+	for _, start := range []uint64{10038632935564634000, math.MaxUint64 - 1000000} {
+		t.Run(strconv.FormatUint(start, 10), func(t *testing.T) {
+			ipt, mock := mysqlActivityTestInput(t, "8.0.40")
+			end := start + 1000000
+			values := mysqlActivityTestValues("10", "", 0)
+			values[9], values[10] = []byte(strconv.FormatUint(start, 10)), []byte(strconv.FormatUint(end, 10))
+			values[17], values[18], values[11] = values[9], values[10], values[9]
+			expectMySQLActivityRows(mock, ipt, values)
+			pts, rows := ipt.metricCollectMysqlDbmActivity(nil, time.Now())
+			require.Len(t, pts, 1)
+			require.Len(t, rows, 1)
+			require.Equal(t, start, rows[0].EventTimerStart.V)
+			for _, field := range []string{"event_timer_start", "wait_timer_start", "lock_time"} {
+				require.Equal(t, int64(start/1000), pts[0].Get(field), field)
+			}
+			for _, field := range []string{"event_timer_end", "wait_timer_end"} {
+				require.Equal(t, int64(end/1000), pts[0].Get(field), field)
+			}
+			for _, field := range []string{"event_duration", "wait_duration"} {
+				require.Equal(t, int64(1000), pts[0].Get(field), field)
+			}
+			require.Equal(t, generateQuerySignature("", fmt.Sprintf("10:%d", start)), pts[0].Get("exec_id"))
+
+			// An unfinished statement has NULL end timers; it must not underflow.
+			values[10], values[18] = nil, nil
+			expectMySQLActivityRows(mock, ipt, values)
+			pts, _ = ipt.metricCollectMysqlDbmActivity(nil, time.Now())
+			require.Len(t, pts, 1)
+			require.EqualValues(t, 0, pts[0].Get("event_duration"))
+			require.EqualValues(t, 0, pts[0].Get("wait_duration"))
+		})
+	}
+}
+
+func TestMySQLActivityUnsignedTimerDeduplication(t *testing.T) {
+	const start = uint64(10038632935564634000)
+	older := activityRow{
+		ThreadID:        sql.NullString{String: "10", Valid: true},
+		EventTimerStart: sql.Null[uint64]{V: start, Valid: true},
+		EventTimerEnd:   sql.Null[uint64]{V: start + 1000, Valid: true},
+	}
+	newer := older
+	newer.EventTimerStart.V = start + 2000
+	newer.EventTimerEnd.V = start + 3000
+	untimed := activityRow{ThreadID: sql.NullString{String: "20", Valid: true}}
+	rows := getNormalLizeActivityRows(activityRowSlice{untimed, newer, older})
+	require.Len(t, rows, 2)
+	require.Equal(t, newer.EventTimerStart, rows[0].EventTimerStart)
+	require.Equal(t, "20", rows[1].ThreadID.String)
+}
+
 func TestMySQLActivityExecutionIdentity(t *testing.T) {
 	ipt, mock := mysqlActivityTestInput(t, "8.0.40")
 	collect := func(values []driver.Value) *point.Point {
 		t.Helper()
 		expectMySQLActivityRows(mock, ipt, values)
-		pts, _ := ipt.metricCollectMysqlDbmActivity(nil)
+		pts, _ := ipt.metricCollectMysqlDbmActivity(nil, time.Now())
 		require.Len(t, pts, 1)
 		return pts[0]
 	}

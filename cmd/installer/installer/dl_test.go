@@ -23,6 +23,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/cmd/upgrader/upgrader"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/artifact"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/artifact/artifacttest"
 	dl "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/downloader"
 )
 
@@ -40,12 +42,13 @@ func downloadTestArchive(t *testing.T, name, content string) []byte {
 }
 
 func TestDownloadFilesUpgrader(t *testing.T) {
+	artifacttest.Trust(t)
 	const version = "2.16.1"
 	platform := runtime.GOOS + "-" + runtime.GOARCH
 	versionedPath := "/datakit/dk_upgrader-" + platform + "-" + version + ".tar.gz"
 	legacyPath := "/datakit/dk_upgrader-" + platform + ".tar.gz"
 	datakitArchive := downloadTestArchive(t, "datakit", "datakit")
-	dataArchive := downloadTestArchive(t, "resource.txt", "resources")
+	dataArchive := downloadTestArchive(t, "data/resource.txt", "resources")
 	versionedArchive := downloadTestArchive(t, "dk_upgrader", "versioned upgrader")
 	legacyArchive := downloadTestArchive(t, "dk_upgrader", "legacy upgrader")
 
@@ -106,12 +109,7 @@ func TestDownloadFilesUpgrader(t *testing.T) {
 
 				var mu sync.Mutex
 				var paths []string
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if strings.HasPrefix(r.URL.Path, "/datakit/dk_upgrader-") {
-						mu.Lock()
-						paths = append(paths, r.URL.Path)
-						mu.Unlock()
-					}
+				handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					var body []byte
 					status := http.StatusOK
 					switch r.URL.Path {
@@ -127,7 +125,14 @@ func TestDownloadFilesUpgrader(t *testing.T) {
 					case legacyPath:
 						status, body = tc.legacyStatus, legacyArchive
 					default:
+						assert.False(t, downloadOnly, "download-only must not fetch install-time resources")
 						status = http.StatusNotFound
+					}
+					if strings.HasPrefix(r.URL.Path, "/datakit/dk_upgrader-") &&
+						(r.Header.Get("X-Test-Artifact-Metadata") == "" || status != http.StatusOK) {
+						mu.Lock()
+						paths = append(paths, r.URL.Path)
+						mu.Unlock()
 					}
 					if status != http.StatusOK {
 						http.Error(w, http.StatusText(status), status)
@@ -135,6 +140,16 @@ func TestDownloadFilesUpgrader(t *testing.T) {
 					}
 					_, err := w.Write(body)
 					assert.NoError(t, err)
+				})
+				server := httptest.NewServer(artifacttest.SignedHandler(t, handler, func(name string, _ []byte) artifact.Identity {
+					identity := artifact.Identity{Kind: "datakit", Version: version, OS: runtime.GOOS, Arch: runtime.GOARCH}
+					if strings.HasPrefix(name, "dk_upgrader") {
+						identity.Kind = "upgrader"
+					}
+					if name == "data.tar.gz" {
+						return artifact.Identity{}
+					}
+					return identity
 				}))
 				defer server.Close()
 
@@ -145,6 +160,9 @@ func TestDownloadFilesUpgrader(t *testing.T) {
 				require.NoError(t, args.UpdateDownloadURLs())
 				// Optional APM resources are outside this fixture and must not touch the host.
 				args.DistDatakitAPMInjectURL = ""
+				if downloadOnly {
+					args.DistDatakitAPMInjectURL = server.URL + "/unexpected-install-time-resource"
+				}
 				to := filepath.Join(dir, "datakit")
 				if downloadOnly {
 					to = ""
@@ -159,6 +177,10 @@ func TestDownloadFilesUpgrader(t *testing.T) {
 				}
 				require.NoError(t, err)
 				if downloadOnly {
+					for _, suffix := range []string{artifact.ManifestSuffix, artifact.SignatureSuffix} {
+						_, err := os.Stat(filepath.Join(dir, "data.tar.gz"+suffix))
+						require.True(t, os.IsNotExist(err))
+					}
 					name := filepath.Base(tc.wantPaths[len(tc.wantPaths)-1])
 					got, err := os.ReadFile(filepath.Join(dir, name))
 					require.NoError(t, err)
@@ -175,4 +197,49 @@ func TestDownloadFilesUpgrader(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestDownloadFilesRejectsUntrustedTLS(t *testing.T) {
+	artifacttest.Trust(t)
+	server := httptest.NewTLSServer(http.NotFoundHandler())
+	defer server.Close()
+	args := DefaultInstallArgs()
+	args.DistBaseURL, args.DataKitVersion = server.URL, "2.18.0"
+	require.NoError(t, args.UpdateDownloadURLs())
+	err := args.DownloadFiles(t.TempDir())
+	require.ErrorContains(t, err, "certificate signed by unknown authority")
+}
+
+func TestDownloadFilesVerifiesAllRequiredPackagesBeforeReplacing(t *testing.T) {
+	artifacttest.Trust(t)
+	args := DefaultInstallArgs()
+	args.DataKitVersion, args.FlagDKUpgrade, args.FlagUpgraderEnabled = "2.18.0", true, 1
+	dkPayload := downloadTestArchive(t, "datakit", "new")
+	upgraderPayload := downloadTestArchive(t, "dk_upgrader", "new upgrader")
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		payload := dkPayload
+		if strings.Contains(r.URL.Path, "dk_upgrader-") {
+			payload = upgraderPayload
+			if r.Header.Get("X-Test-Artifact-Metadata") == "" {
+				payload = []byte("replaced upgrader package")
+			}
+		}
+		_, _ = w.Write(payload)
+	})
+	server := httptest.NewServer(artifacttest.SignedHandler(t, handler, func(name string, _ []byte) artifact.Identity {
+		if strings.HasPrefix(name, "dk_upgrader-") {
+			return args.ArtifactIdentity("upgrader")
+		}
+		return args.ArtifactIdentity("datakit")
+	}))
+	defer server.Close()
+	args.DistBaseURL = server.URL
+	require.NoError(t, args.UpdateDownloadURLs())
+	dir := t.TempDir()
+	installed := filepath.Join(dir, "datakit")
+	require.NoError(t, os.WriteFile(installed, []byte("old"), 0o755))
+	require.Error(t, args.DownloadFiles(dir))
+	content, err := os.ReadFile(installed)
+	require.NoError(t, err)
+	require.Equal(t, "old", string(content))
 }

@@ -35,6 +35,54 @@ updateHosts() {
 
 set -e
 
+
+# Verify the installer before granting it execution privileges. This script
+# itself must come from a trusted bootstrap channel.
+verify_installer() {
+	local artifact_url="$1" artifact_file="$2"
+	local artifact_manifest="${artifact_file}.manifest"
+	local artifact_signature="${artifact_file}.manifest.sig"
+	local artifact_key_file="${artifact_file}.public-key.der"
+	local artifact_keys=(
+{{range .ArtifactPublicKeys}}		'{{.DER}}'
+{{end}}	)
+	local artifact_key artifact_valid=0 artifact_size artifact_digest
+	local artifact_curl_args=()
+	if [ "${#artifact_keys[@]}" -eq 0 ]; then
+		errorf 'No trusted artifact signing keys in this install script.\n'
+		return 1
+	fi
+	command -v openssl >/dev/null 2>&1 || { errorf 'OpenSSL is required to verify the installer.\n'; return 1; }
+	if [ -n "$proxy" ]; then artifact_curl_args=(-x "$proxy"); fi
+	curl "${artifact_curl_args[@]}" --fail --silent --show-error --max-time 30 --max-filesize 4096 "${artifact_url}.manifest" -o "$artifact_manifest" || return 1
+	curl "${artifact_curl_args[@]}" --fail --silent --show-error --max-time 30 --max-filesize 1024 "${artifact_url}.manifest.sig" -o "$artifact_signature" || return 1
+	[ "$(wc -c < "$artifact_manifest")" -le 4096 ] && [ "$(wc -c < "$artifact_signature")" -le 1024 ] || return 1
+	for artifact_key in "${artifact_keys[@]}"; do
+		printf '%s' "$artifact_key" | openssl base64 -d -A > "$artifact_key_file" || return 1
+		if openssl dgst -sha256 -keyform DER -verify "$artifact_key_file" -signature "$artifact_signature" "$artifact_manifest" >/dev/null 2>&1; then
+			artifact_valid=1
+			break
+		fi
+	done
+	if [ "$artifact_valid" -ne 1 ]; then errorf 'Invalid installer signature.\n'; return 1; fi
+	if [ "$(wc -l < "$artifact_manifest")" -ne 8 ] ||
+		[ "$(sed -n '1p' "$artifact_manifest")" != 'datakit-artifact-v1' ] ||
+		[ "$(sed -n '2p' "$artifact_manifest")" != 'installer' ] ||
+		[ "$(sed -n '3p' "$artifact_manifest")" != '{{.Version}}' ] ||
+		[ "$(sed -n '4p' "$artifact_manifest")" != "$os" ] ||
+		[ "$(sed -n '5p' "$artifact_manifest")" != "$arch" ] ||
+		[ "$(sed -n '6p' "$artifact_manifest")" != "$installer_file" ]; then
+		errorf 'Installer signature does not match the requested version or platform.\n'
+		return 1
+	fi
+	artifact_size=$(sed -n '7p' "$artifact_manifest")
+	case "$artifact_size" in ''|*[!0-9]*) return 1 ;; esac
+	if [ "$artifact_size" -ne "$(wc -c < "$artifact_file")" ]; then errorf 'Installer size mismatch.\n'; return 1; fi
+	artifact_digest=$(openssl dgst -sha256 "$artifact_file" | awk '{print $NF}')
+	if [ "$artifact_digest" != "$(sed -n '8p' "$artifact_manifest")" ]; then errorf 'Installer SHA-256 mismatch.\n'; return 1; fi
+}
+# End of artifact verification.
+
 domain="
 static.guance.com
 openway.guance.com
@@ -603,6 +651,9 @@ else
 	# shellcheck disable=SC2086
 	curl $verbose_mode --fail --progress-bar $installer_url > $installer_bin
 fi
+
+# Authenticate before execution, including private HTTP mirrors.
+verify_installer "$installer_url" "$installer_bin" || exit 1
 
 # Set executable
 chmod +x $installer_bin

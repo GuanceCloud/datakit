@@ -7,199 +7,152 @@ package windowsremote
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/GuanceCloud/cliutils/point"
-	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
-	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/goroutine"
+
 	dkio "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/ntp"
-	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs"
 )
 
 type RemoteInstance interface {
 	Name() string
 	CollectMetric(ip string, timestamp int64) []*point.Point
 	CollectObject(ip string) []*point.Point
-	CollectLogging(ip string) []*point.Point
+	CollectLogging(ip string, feed func([]*point.Point) error)
+	Close()
 }
 
 func (ipt *Input) startCollect() {
-	tickers := []*time.Ticker{
-		time.NewTicker(metricInterval),
-		time.NewTicker(objectInterval),
-		time.NewTicker(loggingInterval),
-		time.NewTicker(ipt.ScanInterval),
-	}
-
-	for _, t := range tickers {
-		defer t.Stop()
-	}
-	l.Infof("windows_remote collect start")
+	metric := time.NewTicker(metricInterval)
+	object := time.NewTicker(objectInterval)
+	logging := time.NewTicker(loggingInterval)
+	scan := time.NewTicker(ipt.ScanInterval)
+	defer metric.Stop()
+	defer object.Stop()
+	defer logging.Stop()
+	defer scan.Stop()
 	var ips []string
-	if !ipt.pause.Load() {
-		l.Infof("ips=%+v, cidrs=%+v", ipt.IPList, ipt.CIDRs)
-		ips = getIPsInRange(ipt.IPList, ipt.CIDRs, ipt.protocol, ipt.targetPorts)
-		ipt.collectObjectFromIPs(ips)
-	}
-	l.Infof("windows_remote collect start ips=%s", ips)
-
-	ptsTime := ntp.Now()
-
-	for {
-		if !ipt.pause.Load() {
-			ipt.collectMetricFromIPs(ips, ptsTime.UnixNano())
+	discovered := false
+	discover := func() {
+		ips = getIPsInRange(ipt.ctx, ipt.targets, ipt.protocol, ipt.targetPorts, ipt.WorkerNum)
+		if wmi, ok := ipt.instance.(*Wmi); ok {
+			wmi.disconnectUnavailable(ips)
 		}
-
+		// Refresh inventory before collecting metrics from newly discovered hosts.
+		ipt.collectObjectFromIPs(ips)
+		discovered = true
+	}
+	if !ipt.pause.Load() {
+		discover()
+		ipt.collectMetricFromIPs(ips, ntp.Now().UnixNano())
+		ipt.collectLoggingFromIPs(ips)
+	}
+	for {
 		select {
-		case <-datakit.Exit.Wait():
-			l.Info("windows_remote collect exit")
+		case <-ipt.ctx.Done():
 			return
-
-		case <-ipt.semStop.Wait():
-			l.Info("windows_remote collect return")
-			return
-
-		case tt := <-tickers[0].C:
-			ptsTime = inputs.AlignTime(tt, ptsTime, metricInterval)
-
-		case <-tickers[1].C:
+		case <-metric.C:
+			if !ipt.pause.Load() {
+				// Election can start the collector paused. Discover on its first active metric tick.
+				if !discovered {
+					discover()
+				}
+				ipt.collectMetricFromIPs(ips, ntp.Now().UnixNano())
+			}
+		case <-object.C:
 			if !ipt.pause.Load() {
 				ipt.collectObjectFromIPs(ips)
 			}
-
-		case <-tickers[2].C:
+		case <-logging.C:
 			if !ipt.pause.Load() {
 				ipt.collectLoggingFromIPs(ips)
 			}
-
-		case <-tickers[3].C:
+		case <-scan.C:
 			if !ipt.pause.Load() {
-				ips = getIPsInRange(ipt.IPList, ipt.CIDRs, ipt.protocol, ipt.targetPorts)
+				discover()
 			}
 		}
 	}
 }
 
 func (ipt *Input) collectMetricFromIPs(ips []string, timestamp int64) {
-	if ipt.instance == nil {
-		l.Warn("unreachable, invalid instance")
-		return
-	}
-
 	name := "windowsremote-" + ipt.instance.Name() + "-metric"
 	start := time.Now()
 
 	fn := func(ip string, timestamp int64) {
 		pts := ipt.instance.CollectMetric(ip, timestamp)
-		feedMetric(name, ipt.feeder, pts, ipt.Election, time.Since(start))
+		if err := ipt.feed(point.Metric, name, pts, time.Since(start)); err != nil {
+			l.Warnf("%s feed failed: %s", name, err)
+		}
 	}
 
-	ipt.doCollect(context.Background(), ips, timestamp, fn)
+	ipt.doCollect(ipt.ctx, ips, timestamp, fn)
 }
 
 func (ipt *Input) collectObjectFromIPs(ips []string) {
-	if ipt.instance == nil {
-		l.Warn("unreachable, invalid instance")
-		return
-	}
-
 	name := "windowsremote-" + ipt.instance.Name() + "-object"
 	start := time.Now()
 
 	fn := func(ip string, _ int64) {
 		pts := ipt.instance.CollectObject(ip)
-		feedObject(name, ipt.feeder, pts, ipt.Election, time.Since(start))
+		if err := ipt.feed(point.Object, name, pts, time.Since(start)); err != nil {
+			l.Warnf("%s feed failed: %s", name, err)
+		}
 	}
 
-	ipt.doCollect(context.Background(), ips, 0, fn)
+	ipt.doCollect(ipt.ctx, ips, 0, fn)
 }
 
 func (ipt *Input) collectLoggingFromIPs(ips []string) {
-	if ipt.instance == nil {
-		l.Warn("unreachable, invalid instance")
-		return
-	}
-
 	name := "windowsremote-" + ipt.instance.Name() + "-logging"
 	start := time.Now()
 
 	fn := func(ip string, _ int64) {
-		pts := ipt.instance.CollectLogging(ip)
-		feedLogging(name, ipt.feeder, pts, ipt.Election, time.Since(start))
+		ipt.instance.CollectLogging(ip, func(pts []*point.Point) error {
+			return ipt.feed(point.Logging, name, pts, time.Since(start))
+		})
 	}
 
-	ipt.doCollect(context.Background(), ips, 0, fn)
+	ipt.doCollect(ipt.ctx, ips, 0, fn)
 }
 
 func (ipt *Input) doCollect(ctx context.Context, ips []string, timestamp int64, collectFunc func(string, int64)) {
-	g := goroutine.NewGroup(goroutine.Option{Name: "windowsremote"})
-
-	for idx := range ips {
-		func(ip string) {
-			g.Go(func(ctx context.Context) error {
+	jobs := make(chan string)
+	var wg sync.WaitGroup
+	for range min(ipt.WorkerNum, len(ips)) {
+		wg.Go(func() {
+			for ip := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
 				collectFunc(ip, timestamp)
-				return nil
-			})
-		}(ips[idx])
-
-		if (idx+1)%ipt.WorkerNum == 0 {
-			if err := g.Wait(); err != nil {
-				l.Warn("waiting err: %s", err)
 			}
+		})
+	}
+collect:
+	for _, ip := range ips {
+		select {
+		case <-ctx.Done():
+			break collect
+		case jobs <- ip:
 		}
 	}
-
-	if err := g.Wait(); err != nil {
-		l.Warn("waiting err: %s", err)
-	}
+	close(jobs)
+	wg.Wait()
 }
 
-func feedMetric(name string, feeder dkio.Feeder, pts []*point.Point, election bool, cost time.Duration) {
-	if feeder == nil || len(pts) == 0 {
-		return
+func (ipt *Input) feed(category point.Category, source string, pts []*point.Point, cost time.Duration) error {
+	if ipt.feeder == nil || len(pts) == 0 {
+		return nil
 	}
-
-	if err := feeder.Feed(
-		point.Metric,
-		pts,
-		dkio.WithElection(election),
+	return ipt.feeder.Feed(category, pts,
+		dkio.WithQueueContext(ipt.ctx),
+		dkio.WithPipelineContext(ipt.ctx),
+		dkio.WithElection(ipt.Election),
 		dkio.WithCollectCost(cost),
-		dkio.WithSource(name),
+		dkio.WithSource(source),
 		dkio.WithInput(inputName),
-	); err != nil {
-		l.Warnf("%s feed failed, err: %s", name, err)
-	}
-}
-
-func feedObject(name string, feeder dkio.Feeder, pts []*point.Point, election bool, cost time.Duration) {
-	if feeder == nil || len(pts) == 0 {
-		return
-	}
-
-	if err := feeder.Feed(
-		point.Object,
-		pts,
-		dkio.WithElection(election),
-		dkio.WithCollectCost(cost),
-		dkio.WithSource(name),
-	); err != nil {
-		l.Warnf("%s feed failed, err: %s", name, err)
-	}
-}
-
-func feedLogging(name string, feeder dkio.Feeder, pts []*point.Point, election bool, cost time.Duration) {
-	if feeder == nil || len(pts) == 0 {
-		return
-	}
-
-	if err := feeder.Feed(
-		point.Logging,
-		pts,
-		dkio.WithElection(election),
-		dkio.WithCollectCost(cost),
-		dkio.WithSource(name),
-	); err != nil {
-		l.Warnf("%s feed logging failed, err: %s", name, err)
-	}
+	)
 }

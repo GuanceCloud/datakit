@@ -17,6 +17,8 @@ import (
 	"strings"
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/cmd/upgrader/upgrader"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/artifact"
+	dl "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/downloader"
 )
 
 // Check every supplied archive before stopping services or modifying files.
@@ -50,7 +52,11 @@ func validateOfflineFiles() error {
 }
 
 func inspectOfflineFile(source string, binaries map[string]bool) (err error) {
-	f, err := os.Open(filepath.Clean(source))
+	identity, err := offlineArtifactIdentity(source)
+	if err != nil {
+		return err
+	}
+	f, err := openOfflineFile(source, identity)
 	if err != nil {
 		return err
 	}
@@ -73,6 +79,10 @@ func inspectOfflineFile(source string, binaries map[string]bool) (err error) {
 }
 
 func inspectOfflineArchive(source string, r io.Reader, binaries map[string]bool, maxBytes int64) error {
+	identity, err := offlineArtifactIdentity(source)
+	if err != nil {
+		return err
+	}
 	limited := &io.LimitedReader{R: r, N: maxBytes + 1}
 	tr := tar.NewReader(limited)
 	for {
@@ -90,6 +100,11 @@ func inspectOfflineArchive(source string, r io.Reader, binaries map[string]bool,
 		}
 		if err != nil {
 			return err
+		}
+		if identity.Kind == "" {
+			if err := dl.CheckResourcePath(header.Name, offlineResourceSubtree(source)); err != nil {
+				return err
+			}
 		}
 		if header.Typeflag == tar.TypeDir {
 			continue
@@ -109,4 +124,49 @@ func inspectOfflineArchive(source string, r io.Reader, binaries map[string]bool,
 			binaries[name] = true
 		}
 	}
+}
+
+func openOfflineFile(source string, identity artifact.Identity) (io.ReadCloser, error) {
+	if identity.Kind == "" {
+		return os.Open(filepath.Clean(source))
+	}
+	return artifact.VerifyLocal(source, identity)
+}
+
+// An empty identity marks auxiliary resources that do not require signatures.
+func offlineArtifactIdentity(source string) (artifact.Identity, error) {
+	name := offlineBaseName(source)
+	var kind string
+	switch {
+	case strings.HasPrefix(name, "datakit-apm-inject-linux-"):
+		return artifact.Identity{}, nil
+	case strings.HasPrefix(name, "dk_upgrader"):
+		kind = "upgrader"
+	case name == "data.tar.gz" || name == "dd-java-agent.jar":
+		return artifact.Identity{}, nil
+	case strings.HasPrefix(name, "datakit_lite-"):
+		kind = "datakit_lite"
+	case strings.HasPrefix(name, "datakit_elinker-"):
+		kind = "datakit_elinker"
+	case strings.HasPrefix(name, "datakit"):
+		kind = "datakit"
+	default:
+		return artifact.Identity{}, fmt.Errorf("unsupported offline artifact %q", name)
+	}
+	return args.ArtifactIdentity(kind), nil
+}
+
+func offlineResourceSubtree(source string) string {
+	if offlineBaseName(source) == "data.tar.gz" {
+		return "data"
+	}
+	return ""
+}
+
+// Match package names the same way when selecting verification and destination.
+func offlineBaseName(source string) string {
+	if i := strings.LastIndexAny(source, `/\`); i >= 0 {
+		source = source[i+1:]
+	}
+	return strings.TrimLeft(strings.TrimSpace(source), ".")
 }

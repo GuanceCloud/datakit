@@ -3,9 +3,6 @@
 // This product includes software developed at Guance Cloud (https://www.guance.com/).
 // Copyright 2021-present Guance, Inc.
 
-//go:build windows
-// +build windows
-
 package class
 
 import (
@@ -67,9 +64,12 @@ func (os *Win32_OperatingSystem) String() string {
 }
 
 func (os Win32_OperatingSystem) ToMemPoint(host string) *point.Point {
-	freePercent := float64(os.FreePhysicalMemory) / float64(os.TotalVisibleMemorySize)
+	freePercent, usedPercent := 0.0, 0.0
 	used := os.TotalVisibleMemorySize - os.FreePhysicalMemory
-	usedPercent := float64(used) / float64(os.TotalVisibleMemorySize)
+	if os.TotalVisibleMemorySize > 0 {
+		freePercent = float64(os.FreePhysicalMemory) / float64(os.TotalVisibleMemorySize)
+		usedPercent = float64(used) / float64(os.TotalVisibleMemorySize)
+	}
 	opts := point.DefaultMetricOptions()
 	var kvs point.KVs
 	kvs = kvs.AddTag("host", host).

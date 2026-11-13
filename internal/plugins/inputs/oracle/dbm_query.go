@@ -166,6 +166,17 @@ func (ipt *Input) getFullSQLText(ctx context.Context, sqlStatement *string, key 
 		return err
 	}
 
+	// go-ora's raw connection cannot run queries concurrently. Keep creation,
+	// execution and error cleanup under the same lock as shutdown.
+	ipt.goOraConnectionMu.Lock()
+	defer ipt.goOraConnectionMu.Unlock()
+
+	if ipt.goOraConnectionClosed {
+		return fmt.Errorf("oracle input has exited")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// Initialize go-ora connection if not already initialized (lazy loading)
 	if ipt.goOraConnection == nil {
 		conn, err := ipt.connectGoOra()
@@ -188,7 +199,7 @@ func (ipt *Input) getFullSQLText(ctx context.Context, sqlStatement *string, key 
 		// Close connection on error so it will be recreated on next call
 		if isConnectionError(err) {
 			l.Debugf("Connection error detected, closing go-ora connection")
-			ipt.closeGoOraConnection()
+			ipt.closeGoOraConnectionLocked()
 		}
 		return fmt.Errorf("failed to query sql full text for %s = %s: %w", key, value, err)
 	}

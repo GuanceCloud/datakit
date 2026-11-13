@@ -263,6 +263,7 @@ Kubernetes 部署下，DataKit 可以按 namespace、Pod label 和容器自动�
   trigger_window = "1m"
   cooldown = "10m"
   max_concurrency = 2
+  max_profile_fields = 1000000
   cpu_usage_base_limit = 80
   mem_usage_base_limit = 80
   cpu_emergency_base_limit = 95
@@ -286,10 +287,45 @@ DataKit 会自动附加 `cluster_name_k8s`、`namespace`、`pod_name`、`pod_uid
 ### 资源限制与目标状态 {#kubernetes-limits}
 
 - `kubernetes_max_concurrency` 位于 `inputs.profile`，默认 2，限制该采集器所有 Kubernetes 规则合计的在途采集数；每条规则的 `max_concurrency` 作为第二层限制。该额度不包含静态 `go` 拉取或其他 Profile 采集器实例。
-- `kubernetes_delta_cache_mb` 位于 `inputs.profile`，默认 32 MiB，限制共享差量基线缓存。缓存保留未解析的 Protobuf 字节，并计入每项固定开销；空间不足时淘汰最久未使用的基线。目标下一次采集只重建已淘汰的基线，再下一次才产生差量；目标删除后立即释放对应缓存。
-- 自动发现只接受 Protobuf pprof。HTTP 响应受 `body_size_limit_mb` 限制，解压后还受该限制与 8 MiB 中较小者约束；解析前另有 100,000 个字段/元素的复杂度预算，样本展开大小也受解压大小限制。超限数据不会上传。缓存预算不是进程 RSS 上限，仍需为在途解析、上传队列及 informer 缓存预留内存；增加并发前应验证实际业务 profile 的大小和 CPU 开销。
+- `kubernetes_delta_cache_mb` 位于 `inputs.profile`，默认 32 MiB，限制共享差量基线缓存。缓存接管未解析的 Protobuf 缓冲区，按缓冲区容量计费，并计入每项固定开销；空间不足时淘汰最久未使用的基线。目标下一次采集只重建已淘汰的基线，再下一次才产生差量；目标删除后立即释放对应缓存。
+- 自动发现只接受 Protobuf pprof。HTTP 响应受 `body_size_limit_mb` 限制，解压后受该限制与 8 MiB 中较小者约束。解压字节数与解析后的 Go 对象内存不是同一概念。
+- `max_profile_fields` 位于每条 `inputs.profile.kubernetes` 规则中，默认 1,000,000；省略或设为 0 使用默认值，不表示无限制。允许的正值范围为 1～8,388,608，负值或超过上界会导致配置校验失败。预算累计嵌套字段和 packed 数值的编码字节数，并非样本数。提高该值只影响当前规则，不绕过其他资源保护。
+- 解析前按对象、引用数组、数值、字符串及标签容器估算分配规模，预算固定为每份 64 MiB；解析后差分工作规模检查也使用独立的 64 MiB 估算预算。共享函数、位置、映射及符号数据不沿每条调用栈重复计费；样本引用和会被差分键复制的标签按使用次数计费。超限数据不会上传。
+- 64 MiB 是资源估算预算，32 MiB 是基线缓存预算，二者均不是进程 RSS 上限。一次差量采集会同时处理前后两份快照，并产生合并、序列化和队列缓冲；多个在途采集会叠加，还需为上传队列和 informer 缓存预留内存。增加字段预算或并发前，应测量实际业务的内存峰值和 CPU 开销。
+- 启用 `generate_metrics` 时会同时生成汇总指标，每个采集器实例最多并发执行 2 个指标提取任务，该限制独立于网络上传 worker 数量。
 - 同一 Pod UID、容器和 endpoint 的暂时 NotReady 会暂停采集并保留互斥、冷却和退避状态；删除、UID/IP 或匹配规则变化会取消旧任务并释放基线。同一 endpoint 的新任务需等旧任务退出。
 - 内部指标 `datakit_profile_kubernetes_skipped_total` 的 `reason` 标签区分 `delta_cache_evicted`、`delta_cache_limit`、`invalid_tag`、`ambiguous_port` 等跳过原因。
+
+### 大型 heap 的配置与验证 {#kubernetes-large-heap}
+
+合法 heap 超过默认字段预算时，可在对应规则中尝试 `max_profile_fields = 2000000`，并按下述步骤验证。该值不是通用推荐值，仍受解压大小及内存估算限制。
+
+首次灰度可采用以下配置。请替换 namespace、selector 和端口为实际值；不要额外创建命中同一 endpoint 的重复规则。确认已有完整配置后修改对应选项即可。
+
+```toml
+[[inputs.profile]]
+  kubernetes_max_concurrency = 1
+  kubernetes_delta_cache_mb = 32
+
+[[inputs.profile.kubernetes]]
+  namespaces = ["middleware"]
+  selector = "app=guancedb"
+  port = "pprof"
+  interval = "10m"
+  scheduled_types = ["heap"]
+  max_concurrency = 1
+  max_profile_fields = 2000000
+```
+
+验证步骤：
+
+1. 先在单节点或少量目标部署，确认 Pod 发现和预算配置生效。heap 第一轮只建立差量基线，第二轮才会产生上传数据；基线被淘汰或重启后需重新建立。
+2. 观察 `datakit_profile_kubernetes_collections_total` 的 `status`、`datakit_profile_kubernetes_skipped_total` 的缓存淘汰原因，以及实际上传数据。检查 DataKit 容器 RSS、内存 limit、CPU 和采集耗时，再扩大目标范围或恢复并发。
+3. 成功解析的 DEBUG 日志包含完整 `consumed`、`decoded_bytes` 和 `estimated_bytes`。解析前预检提前拒绝时，日志中的 `consumed` 和估算量只是截至停止扫描的值，不代表整份 profile 的完整用量。收集间隔内前后两份原始 heap，才能验证实际差分和观察预算变化。
+
+`profile exceeds parsing budget` 表示字段预算超限；`decompressed profile exceeds` 表示解压大小超限；`profile exceeds parsed memory budget` 表示解析前对象规模估算超限；`profile exceeds expanded sample budget` 表示解析后的差分工作规模超限。后三种情况不能仅靠增大 `max_profile_fields` 解决，应结合日志和内存实测评估。
+
+heap 的 `alloc_objects`、`alloc_space` 表示两次采集间的新增分配，`inuse` 保留当前值。
 
 ### 部署与安全要求 {#kubernetes-security}
 

@@ -41,6 +41,18 @@ func (p *Profile) Compact() *Profile {
 // specialization in how headers are combined. There may be other
 // subtleties now or in the future regarding associativity.
 func Merge(srcs []*Profile) (*Profile, error) {
+	return merge(srcs, false)
+}
+
+// MergeOwned is a DataKit extension for merging disposable parsed profiles.
+// It consumes the input samples, values, labels, and location slices. Each input
+// must exclusively own those objects; callers must not use inputs after this
+// call, including when it fails. Use Merge when an input is a retained baseline.
+func MergeOwned(srcs []*Profile) (*Profile, error) {
+	return merge(srcs, true)
+}
+
+func merge(srcs []*Profile, reuseSamples bool) (*Profile, error) {
 	if len(srcs) == 0 {
 		return nil, fmt.Errorf("no profiles to merge")
 	}
@@ -50,11 +62,12 @@ func Merge(srcs []*Profile) (*Profile, error) {
 	}
 
 	pm := &profileMerger{
-		p:         p,
-		samples:   make(map[sampleKey]*Sample, len(srcs[0].Sample)),
-		locations: make(map[locationKey]*Location, len(srcs[0].Location)),
-		functions: make(map[functionKey]*Function, len(srcs[0].Function)),
-		mappings:  make(map[mappingKey]*Mapping, len(srcs[0].Mapping)),
+		p:            p,
+		reuseSamples: reuseSamples,
+		samples:      make(map[sampleKey]*Sample, len(srcs[0].Sample)),
+		locations:    make(map[locationKey]*Location, len(srcs[0].Location)),
+		functions:    make(map[functionKey]*Function, len(srcs[0].Function)),
+		mappings:     make(map[mappingKey]*Mapping, len(srcs[0].Mapping)),
 	}
 
 	for _, src := range srcs {
@@ -82,7 +95,22 @@ func Merge(srcs []*Profile) (*Profile, error) {
 		if isZeroSample(s) {
 			// If there are any zero samples, re-merge the profile to GC
 			// them.
-			return Merge([]*Profile{p})
+			return merge([]*Profile{p}, reuseSamples)
+		}
+	}
+	if reuseSamples {
+		// Parsed location slices share one backing array. Repack survivors so a
+		// small delta cannot pin stack slots and locations of discarded samples.
+		numLocations := 0
+		for _, sample := range p.Sample {
+			numLocations += len(sample.Location)
+		}
+		locations := make([]*Location, numLocations)
+		for _, sample := range p.Sample {
+			count := len(sample.Location)
+			copy(locations, sample.Location)
+			sample.Location = locations[:count:count]
+			locations = locations[count:]
 		}
 	}
 
@@ -134,7 +162,8 @@ func isZeroSample(s *Sample) bool {
 }
 
 type profileMerger struct {
-	p *Profile
+	p            *Profile
+	reuseSamples bool
 
 	// Memoization tables within a profile.
 	locationsByID locationIDMap
@@ -163,32 +192,36 @@ func (pm *profileMerger) mapSample(src *Sample) *Sample {
 		return ss
 	}
 
-	// Make new sample.
-	s := &Sample{
-		Location: make([]*Location, len(src.Location)),
-		Value:    make([]int64, len(src.Value)),
-		Label:    make(map[string][]string, len(src.Label)),
-		NumLabel: make(map[string][]int64, len(src.NumLabel)),
-		NumUnit:  make(map[string][]string, len(src.NumLabel)),
+	// Disposable inputs can supply the result's storage directly. Merge keeps
+	// its existing non-destructive contract and copies the same fields below.
+	s := src
+	if !pm.reuseSamples {
+		s = &Sample{
+			Location: make([]*Location, len(src.Location)),
+			Value:    append([]int64(nil), src.Value...),
+		}
+		if len(src.Label) > 0 {
+			s.Label = make(map[string][]string, len(src.Label))
+			for key, values := range src.Label {
+				s.Label[key] = append([]string(nil), values...)
+			}
+		}
+		if len(src.NumLabel) > 0 {
+			s.NumLabel = make(map[string][]int64, len(src.NumLabel))
+			for key, values := range src.NumLabel {
+				s.NumLabel[key] = append([]int64(nil), values...)
+				if units := src.NumUnit[key]; len(units) > 0 {
+					if s.NumUnit == nil {
+						s.NumUnit = make(map[string][]string)
+					}
+					s.NumUnit[key] = append([]string(nil), units...)
+				}
+			}
+		}
 	}
-	for i, l := range src.Location {
-		s.Location[i] = pm.mapLocation(l)
+	for i, location := range src.Location {
+		s.Location[i] = pm.mapLocation(location)
 	}
-	for k, v := range src.Label {
-		vv := make([]string, len(v))
-		copy(vv, v)
-		s.Label[k] = vv
-	}
-	for k, v := range src.NumLabel {
-		u := src.NumUnit[k]
-		vv := make([]int64, len(v))
-		uu := make([]string, len(u))
-		copy(vv, v)
-		copy(uu, u)
-		s.NumLabel[k] = vv
-		s.NumUnit[k] = uu
-	}
-	copy(s.Value, src.Value)
 	pm.samples[k] = s
 	pm.p.Sample = append(pm.p.Sample, s)
 	return s

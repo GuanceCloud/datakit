@@ -82,9 +82,8 @@ func (b *Body) reset() {
 		b.MarshalBuf = nil
 	}
 
-	// NOTE: do not touch b.sendBuf and b.marshalBuf, we use the buffer for encoding
-	// and WAL protobuf marshal, their len(x) is always it's capacity. If len(x) changed,
-	// this will **panic** body encoding and protobuf marshal.
+	// Retain owned storage; the next borrower sets the active buffer lengths
+	// for its packet limit. The marshal buffer can remain nil until a cache write.
 
 	b.Gzon = GzipNotSet
 	b.compression = CompressionUnknown
@@ -177,15 +176,30 @@ func (b *Body) LoadCache(data []byte) error {
 
 func (b *Body) Dump() ([]byte, error) {
 	// NOTE: check required size before marshal, extra Size() call may cause a bit CPU time.
-	if s := b.CacheData.Size(); s > len(b.MarshalBuf) {
-		return nil, fmt.Errorf("too small(%d) marshal buffer, need %d", len(b.MarshalBuf), s)
-	} else {
-		// MarshalTo() all call Size() within itself.
-		if n, err := b.CacheData.MarshalToSizedBuffer(b.MarshalBuf[:s]); err != nil {
-			return nil, fmt.Errorf("MarshalTo: %w", err)
-		} else {
-			return b.MarshalBuf[:n], nil
+	s := b.CacheData.Size()
+	limit := len(b.MarshalBuf)
+	if b.selfBuffer == bufOnwerSelf {
+		limit = len(b.SendBuf) + len(b.SendBuf)/10
+	}
+	if s > limit {
+		return nil, fmt.Errorf("too small(%d) marshal buffer, need %d", limit, s)
+	}
+	if s > len(b.MarshalBuf) {
+		// Memory-to-HTTP bodies never need this buffer. Grow only when a cache
+		// write is required, within the existing packet-plus-metadata bound.
+		size := 2 * len(b.MarshalBuf)
+		if size < s {
+			size = s
 		}
+		if size > limit {
+			size = limit
+		}
+		b.MarshalBuf = make([]byte, size)
+	}
+	if n, err := b.CacheData.MarshalToSizedBuffer(b.MarshalBuf[:s]); err != nil {
+		return nil, fmt.Errorf("MarshalTo: %w", err)
+	} else {
+		return b.MarshalBuf[:n], nil
 	}
 }
 
@@ -290,7 +304,7 @@ func (w *Writer) BuildPointsBody() error {
 	for {
 		var (
 			compactStart = time.Now()
-			b            = GetNewBufferBody(WithNewBuffer(w.batchBytesSize), WithCaller("buildPointsBody"))
+			b            = GetNewBufferBody(withSendBuffer(w.batchBytesSize), WithCaller("buildPointsBody"))
 		)
 
 		encodeBytes, ok := enc.Next(b.SendBuf)

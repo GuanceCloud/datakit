@@ -111,6 +111,7 @@ func (d *dockerClient) ListContainers() ([]*Container, error) {
 			lastErr = err
 		} else {
 			container.Pid = status.Pid
+			container.StartedAt = status.StartedAt
 			container.LogPath = status.LogPath
 			container.Envs = status.Envs
 			container.MergedDir = status.MergedDir
@@ -154,6 +155,10 @@ func (d *dockerClient) ContainerStatus(id string) (*ContainerStatus, error) {
 
 	if inspect.State != nil {
 		status.Pid = inspect.State.Pid
+		// An unavailable start time must not discard the other container metrics.
+		if startedAt, err := time.Parse(time.RFC3339Nano, inspect.State.StartedAt); err == nil && startedAt.Unix() > 0 {
+			status.StartedAt = startedAt
+		}
 	}
 
 	if inspect.HostConfig != nil {

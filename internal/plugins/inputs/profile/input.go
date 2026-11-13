@@ -46,17 +46,18 @@ import (
 )
 
 const (
-	MiB                      = 1 << 20 // 1MB
-	inputName                = "profile"
-	defaultProfileMaxSize    = 32    // 32MB
-	defaultDiskCacheSize     = 10240 // 10240MB, 10GB
-	defaultDiskCacheFileName = "profile_inputs"
-	defaultHTTPClientTimeout = time.Second * 75
-	defaultHTTPRetryCount    = 4
-	XDataKitVersionHeader    = "X-Datakit-Version"
-	timestampHeaderKey       = "X-Datakit-UnixNano"
-	defaultProfileAPI        = "/profiling/v1/input"
-	sampleConfig             = `
+	MiB                       = 1 << 20 // 1MB
+	inputName                 = "profile"
+	defaultProfileMaxSize     = 32    // 32MB
+	defaultDiskCacheSize      = 10240 // 10240MB, 10GB
+	defaultDiskCacheFileName  = "profile_inputs"
+	defaultHTTPClientTimeout  = time.Second * 75
+	defaultHTTPRetryCount     = 4
+	profileMetricsConcurrency = 2
+	XDataKitVersionHeader     = "X-Datakit-Version"
+	timestampHeaderKey        = "X-Datakit-UnixNano"
+	defaultProfileAPI         = "/profiling/v1/input"
+	sampleConfig              = `
 [[inputs.profile]]
   ## profile Agent endpoints register by version respectively.
   ## Endpoints can be skipped listen by remove them from the list.
@@ -149,6 +150,9 @@ const (
   #trigger_window = "1m"
   #cooldown = "10m"
   #max_concurrency = 2
+  ## Parsing complexity budget; 0 uses 1000000. Range: 1-8388608.
+  ## Decoded-size and 64 MiB resource estimates remain enforced.
+  #max_profile_fields = 1000000
   #cpu_usage_base_limit = 80
   #cpu_usage_millicores = 0
   #mem_usage_base_limit = 80
@@ -298,6 +302,8 @@ type Input struct {
 	Tagger  datakit.GlobalTagger
 
 	observabilityGroup *goroutine.Group
+	metricsOnce        sync.Once
+	metricsSlots       chan struct{}
 }
 
 func (ipt *Input) GetBodySizeLimit() int64 {
@@ -359,11 +365,21 @@ func cacheRequest(w http.ResponseWriter, r *http.Request, bodySizeLimit int64) *
 		observeProfileReceived("read_error", int64(len(bodyBytes)))
 		return dkhttp.NewErr(fmt.Errorf("unable to read profile body: %w", err), http.StatusBadRequest)
 	}
+	return cacheProfileBytes(r.Header, bodyBytes, bodySizeLimit)
+}
+
+// cacheProfileBytes also accepts internally built multipart bodies without an
+// HTTP request and ReadAll copy. External requests are bounded in cacheRequest.
+func cacheProfileBytes(header http.Header, bodyBytes []byte, bodySizeLimit int64) *dkhttp.HttpError {
 	bodySize := int64(len(bodyBytes))
+	if bodySize > bodySizeLimit {
+		observeProfileReceived("read_error", bodySize)
+		return dkhttp.NewErr(fmt.Errorf("profile body exceeds %d bytes", bodySizeLimit), http.StatusBadRequest)
+	}
 
-	headers := make(map[string]string, len(r.Header))
+	headers := make(map[string]string, len(header))
 
-	for k, v := range r.Header {
+	for k, v := range header {
 		if len(v) > 0 {
 			headers[k] = v[0]
 		} else {
@@ -526,23 +542,12 @@ func (ipt *Input) sendRequestToDW(ctx context.Context, pbBytes []byte) error {
 			allCustomTags[k] = v
 		}
 
-		switch language { // nolint:exhaustive
-		case metrics.Java:
-			if pts, err = metrics.ExtractJVMMetrics(req.MultipartForm.File, metadata, allCustomTags); err != nil {
-				log.Errorf("unable to export java ddtrace profiling metrics: %v", err)
+		pts, err = ipt.extractProfileMetrics(req.Context(), language, req.MultipartForm.File, metadata, allCustomTags)
+		if err != nil {
+			if req.Context().Err() != nil {
+				return req.Context().Err()
 			}
-		case metrics.Golang:
-			if pts, err = metrics.ExtractGoMetrics(req.MultipartForm.File, metadata, allCustomTags); err != nil {
-				log.Errorf("unable to export golang ddtrace profiling metrics: %v", err)
-			}
-		case metrics.Python:
-			if isPythonPProfMetadata(metadata) {
-				if pts, err = metrics.ExtractPythonMetrics(req.MultipartForm.File, metadata, allCustomTags); err != nil {
-					log.Errorf("unable to export python ddtrace profiling metrics: %v", err)
-				}
-			} else {
-				log.Debugf("skip python profiling metrics for format=%q profiler=%q", metadata["format"], metadata["profiler"])
-			}
+			log.Errorf("unable to export %s profiling metrics: %v", language, err)
 		}
 
 		if len(pts) > 0 {
@@ -708,6 +713,38 @@ func (ipt *Input) sendRequestToDW(ctx context.Context, pbBytes []byte) error {
 	}
 
 	return sendErr
+}
+
+// Bound object-heavy extraction separately from network upload concurrency.
+func (ipt *Input) extractProfileMetrics(ctx context.Context, language metrics.Language,
+	files map[string][]*multipart.FileHeader, metadata, tags map[string]string,
+) ([]*point.Point, error) {
+	if language == metrics.Python && !isPythonPProfMetadata(metadata) {
+		log.Debugf("skip python profiling metrics for format=%q profiler=%q", metadata["format"], metadata["profiler"])
+		return nil, nil
+	}
+	if language != metrics.Java && language != metrics.Golang && language != metrics.Python {
+		return nil, nil
+	}
+	ipt.metricsOnce.Do(func() { ipt.metricsSlots = make(chan struct{}, profileMetricsConcurrency) })
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case ipt.metricsSlots <- struct{}{}:
+	}
+	defer func() { <-ipt.metricsSlots }()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	switch language { // nolint:exhaustive
+	case metrics.Java:
+		return metrics.ExtractJVMMetrics(files, metadata, tags)
+	case metrics.Golang:
+		return metrics.ExtractGoMetrics(files, metadata, tags)
+	case metrics.Python:
+		return metrics.ExtractPythonMetrics(files, metadata, tags)
+	}
+	return nil, nil
 }
 
 func (ipt *Input) parseProfileMetadata(
@@ -956,8 +993,33 @@ func pushProfileData(opt *pushProfileDataOpt, event *metrics.Metadata, bodySizeL
 		}
 
 		if _, err = io.Copy(ff, pd.buf); err != nil {
-			return fmt.Errorf("unable to copy porfiling data: %w", err)
+			return fmt.Errorf("unable to copy profiling data: %w", err)
 		}
+		pd.buf = nil
+	}
+
+	values := make([][2]any, 0)
+	seen := make(map[string]bool)
+	for _, pd := range opt.profiledatas {
+		for _, value := range pd.goMetrics {
+			name := value[0].(string)
+			if !seen[name] {
+				values = append(values, value)
+				seen[name] = true
+			}
+		}
+	}
+	if len(values) > 0 {
+		file, err := mw.CreateFormFile(metrics.MetricFile, metrics.MetricJSONFile)
+		if err != nil {
+			return err
+		}
+		if err := json.NewEncoder(file).Encode(values); err != nil {
+			return err
+		}
+		metadata := *event
+		metadata.Attachments = append(append([]string(nil), event.Attachments...), metrics.MetricJSONFile)
+		event = &metadata
 	}
 
 	f, err := mw.CreateFormFile(metrics.EventFile, metrics.EventJSONFile)
@@ -977,17 +1039,12 @@ func pushProfileData(opt *pushProfileDataOpt, event *metrics.Metadata, bodySizeL
 		return err
 	}
 
-	req, err := http.NewRequest(http.MethodPost, "/", b)
-	if err != nil {
-		return err
-	}
-
-	req.Header.Set("Content-Type", mw.FormDataContentType())
-	req.Header.Set(XDataKitVersionHeader, datakit.Version)
-	req.Header.Set(timestampHeaderKey, strconv.FormatInt(opt.startTime.UnixNano(), 10))
-
-	if err := cacheRequest(&httpapi.NopResponseWriter{}, req, bodySizeLimit); err != nil {
-		return fmt.Errorf("unbale to cache profiling request: %w", err)
+	header := make(http.Header)
+	header.Set("Content-Type", mw.FormDataContentType())
+	header.Set(XDataKitVersionHeader, datakit.Version)
+	header.Set(timestampHeaderKey, strconv.FormatInt(opt.startTime.UnixNano(), 10))
+	if err := cacheProfileBytes(header, b.Bytes(), bodySizeLimit); err != nil {
+		return fmt.Errorf("unable to cache profiling request: %w", err)
 	}
 	return nil
 }

@@ -37,6 +37,12 @@ func buildInstaller(outdir, goos, goarch string) error {
 		"-X main.BrandDomain=%s",
 		DownloadCDN, ReleaseVersion, brand(Brand).staticURL(), brand(Brand).domain())
 
+	trustedKeys, err := artifactPublicKeys()
+	if err != nil {
+		return err
+	}
+	ldflags += " -X " + artifactKeySymbol + "=" + trustedKeys
+
 	l.Infof("set ldflags on installer: %q", ldflags)
 	cmdArgs = append(cmdArgs, []string{
 		"-o", filepath.Join(outdir, installerExe),

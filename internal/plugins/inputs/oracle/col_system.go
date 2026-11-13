@@ -500,7 +500,12 @@ func (ipt *Input) collectOracleSystem(ptsTime time.Time) {
 
 func (ipt *Input) q(s string, names ...string) rows {
 	now := time.Now()
-	rows, err := ipt.db.Query(s)
+	db := ipt.getDB()
+	if db == nil {
+		l.Errorf("database connection is nil")
+		return nil
+	}
+	rows, err := db.Query(s)
 	if err != nil {
 		l.Errorf(`query failed, sql (%q), error: %s, ignored`, s, err.Error())
 		return nil

@@ -58,7 +58,8 @@ func (r *explainQueryRows) Scan(dest ...interface{}) error {
 	return nil
 }
 
-func (r *explainQueryRows) Close() {}
+func (r *explainQueryRows) Close()     {}
+func (r *explainQueryRows) Err() error { return nil }
 
 type configuredExplainConn struct {
 	explainQueryConn

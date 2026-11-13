@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	T "testing"
 
@@ -22,6 +23,8 @@ import (
 	"golang.org/x/sys/windows"
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/cmd/upgrader/upgrader"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/artifact"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/artifact/artifacttest"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/config"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 )
@@ -100,6 +103,7 @@ func TestWindowsInstallerMainHelper(t *T.T) {
 	} else {
 		service.ChooseSystem(&forbiddenServiceSystem{})
 	}
+	artifact.TrustedPublicKeys = os.Getenv("DK_TEST_ARTIFACT_PUBLIC_KEYS")
 	main()
 }
 
@@ -118,7 +122,7 @@ func TestWindowsInstallerServiceFailureExit(t *T.T) {
 				"--srcs="+strings.Join(packages, ","), "--dataway=http://127.0.0.1:1?token=tkn_00000000000000000000000000000000",
 				"--install-log="+filepath.Join(dir, "install.log"))
 			cmd.Dir = dir
-			cmd.Env = append(os.Environ(), "DK_INSTALLER_MAIN_TEST=1", "DK_INSTALLER_FAILURE_TEST="+stage,
+			cmd.Env = append(os.Environ(), "DK_TEST_ARTIFACT_PUBLIC_KEYS="+artifacttest.PublicKey(t), "DK_INSTALLER_MAIN_TEST=1", "DK_INSTALLER_FAILURE_TEST="+stage,
 				"DK_INSTALLER_ROOT_TEST="+dir)
 			out, err := cmd.CombinedOutput()
 			require.Error(t, err)
@@ -134,13 +138,22 @@ func TestWindowsInstallerServiceFailureExit(t *T.T) {
 func TestWindowsDownloadOnlyProcess(t *T.T) {
 	for _, missingUpgrader := range []bool{false, true} {
 		t.Run(fmt.Sprint(missingUpgrader), func(t *T.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewServer(artifacttest.SignedHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if missingUpgrader && strings.Contains(r.URL.Path, "dk_upgrader-") {
 					http.NotFound(w, r)
 					return
 				}
 				_, err := w.Write([]byte("download fixture"))
 				assert.NoError(t, err)
+			}), func(name string, _ []byte) artifact.Identity {
+				identity := artifact.Identity{Kind: "datakit", Version: DataKitVersion, OS: runtime.GOOS, Arch: runtime.GOARCH}
+				if strings.HasPrefix(name, "dk_upgrader") {
+					identity.Kind = "upgrader"
+				}
+				if name == "data.tar.gz" {
+					return artifact.Identity{}
+				}
+				return identity
 			}))
 			defer server.Close()
 			executable, err := os.Executable()
@@ -149,7 +162,7 @@ func TestWindowsDownloadOnlyProcess(t *T.T) {
 			cmd := exec.Command(executable, "-test.run=TestWindowsInstallerMainHelper", "--download-only",
 				"--installer_base_url="+server.URL, "--install-log="+filepath.Join(workdir, "install.log"))
 			cmd.Dir = workdir
-			cmd.Env = append(os.Environ(), "DK_INSTALLER_MAIN_TEST=1")
+			cmd.Env = append(os.Environ(), "DK_TEST_ARTIFACT_PUBLIC_KEYS="+artifacttest.PublicKey(t), "DK_INSTALLER_MAIN_TEST=1")
 			out, err := cmd.CombinedOutput()
 			if missingUpgrader {
 				require.Error(t, err, "missing required package must produce a failing process exit code")

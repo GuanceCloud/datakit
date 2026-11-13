@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -50,9 +51,57 @@ func (wc *WriteCounter) PrintProgress() {
 }
 
 // Extract unzip files from @r to directory @to.
-//
-//nolint:cyclop
 func Extract(r io.Reader, to string) error {
+	return extract(r, to, nil)
+}
+
+// ExtractResources prevents unsigned resources from replacing signed programs.
+// subtree confines shared data to data/; an empty subtree uses a dedicated
+// resource destination, such as the APM library directory.
+func ExtractResources(r io.Reader, to, subtree string) error {
+	return extract(r, to, func(name string) error {
+		if err := CheckResourcePath(name, subtree); err != nil {
+			return err
+		}
+		// Resource directories are installer-owned. Reject existing directory
+		// links rather than following them into program directories or outside.
+		base := filepath.Clean(to)
+		for dir := filepath.Join(base, filepath.Dir(name)); ; dir = filepath.Dir(dir) {
+			info, err := os.Lstat(dir)
+			if err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			// Lstat reports Windows junctions as irregular files, not symlinks.
+			if err == nil && !info.IsDir() {
+				return fmt.Errorf("unsupported resource directory: %s", dir)
+			}
+			if dir == base {
+				return nil
+			}
+		}
+	})
+}
+
+// CheckResourcePath is also used by offline preflight before services stop.
+func CheckResourcePath(name, subtree string) error {
+	name = path.Clean(strings.ReplaceAll(name, `\`, "/"))
+	if !filepath.IsLocal(name) || strings.Contains(name, ":") {
+		return fmt.Errorf("invalid resource path %q", name)
+	}
+	// macOS tar may add the ._data AppleDouble metadata file at archive root.
+	if subtree != "" && name != "." && name != subtree && name != "._"+subtree && !strings.HasPrefix(name, subtree+"/") {
+		return fmt.Errorf("resource path %q must be inside %s", name, subtree)
+	}
+	base := strings.ToLower(strings.TrimRight(filepath.Base(filepath.Clean(name)), ". "))
+	switch base {
+	case "datakit", "datakit.exe", "dk_upgrader", "dk_upgrader.exe":
+		return fmt.Errorf("unsigned resource cannot contain program %q", name)
+	}
+	return nil
+}
+
+//nolint:cyclop
+func extract(r io.Reader, to string, checkPath func(string) error) error {
 	gzr, err := gzip.NewReader(r)
 	if err != nil {
 		return fmt.Errorf("gzip.NewReader: %w", err)
@@ -74,6 +123,11 @@ func Extract(r io.Reader, to string) error {
 
 		if hdr == nil {
 			continue
+		}
+		if checkPath != nil {
+			if err := checkPath(hdr.Name); err != nil {
+				return err
+			}
 		}
 
 		target := filepath.Join(to, hdr.Name) //nolint:gosec
@@ -147,6 +201,18 @@ func (e *HTTPStatusError) Error() string {
 }
 
 func Download(cli *http.Client, from, to string, progress, downloadOnly bool) error {
+	return download(cli, from, to, progress, downloadOnly, Extract)
+}
+
+// DownloadResources downloads unsigned data and auxiliary libraries over the
+// configured transport, without allowing them to overwrite signed programs.
+func DownloadResources(cli *http.Client, from, to, subtree string, progress, downloadOnly bool) error {
+	return download(cli, from, to, progress, downloadOnly, func(r io.Reader, to string) error {
+		return ExtractResources(r, to, subtree)
+	})
+}
+
+func download(cli *http.Client, from, to string, progress, downloadOnly bool, extractArchive func(io.Reader, string) error) error {
 	req, err := http.NewRequest("GET", from, nil)
 	if err != nil {
 		return err
@@ -175,10 +241,10 @@ func Download(cli *http.Client, from, to string, progress, downloadOnly bool) er
 	}
 
 	if !progress {
-		return Extract(resp.Body, to)
+		return extractArchive(resp.Body, to)
 	}
 
-	return Extract(io.TeeReader(resp.Body, progbar), to)
+	return extractArchive(io.TeeReader(resp.Body, progbar), to)
 }
 
 func doDownload(r io.Reader, to string) error {

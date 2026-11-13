@@ -798,7 +798,6 @@ func (ipt *Input) collectMysqlUserStatus() error {
 		if res := getCleanUserStatusVariable(
 			ipt.q(ctx, fmt.Sprintf(userQuerySQL, user),
 				getMetricName(metricNameMySQLUserStatus, "user_status"))); res != nil {
-			ipt.mUserStatusVariable = make(map[string]map[string]interface{})
 			ipt.mUserStatusVariable[user] = res
 		}
 		cancel()
@@ -807,7 +806,6 @@ func (ipt *Input) collectMysqlUserStatus() error {
 		if res := getCleanUserStatusConnection(
 			ipt.q(ctx, fmt.Sprintf(userConnSQL, user),
 				getMetricName(metricNameMySQLUserStatus, "users_connection"))); res != nil {
-			ipt.mUserStatusConnection = make(map[string]map[string]interface{})
 			ipt.mUserStatusConnection[user] = res
 		}
 		cancel()

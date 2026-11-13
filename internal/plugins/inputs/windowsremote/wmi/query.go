@@ -3,117 +3,95 @@
 // This product includes software developed at Guance Cloud (https://www.guance.com/).
 // Copyright 2021-present Guance, Inc.
 
-//go:build windows
-// +build windows
-
 package wmi
 
 import (
 	"fmt"
-	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs/windowsremote/wmi/class"
 	"time"
+
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs/windowsremote/wmi/class"
 )
 
-func QueryProcessors(service *SWbemServices) (cpus []class.Win32_Processor, err error) {
-	q := CreateQuery(&cpus, "")
-	err = service.Query(q, &cpus)
-	if len(cpus) > 0 {
-		return
-	}
-	return cpus, fmt.Errorf("cpus is empty")
+type Queryer interface {
+	Query(string, interface{}, ...interface{}) error
 }
 
-func QueryOperatingSystem(service *SWbemServices) (systems []class.Win32_OperatingSystem, err error) {
-	q := CreateQuery(&systems, "")
-	err = service.Query(q, &systems)
-	if len(systems) > 0 {
-		return
-	}
-	return systems, fmt.Errorf("systems is empty")
-}
-
-func QueryNetworkAdapterConfiguration(service *SWbemServices) (networks []class.Win32_NetworkAdapterConfiguration, err error) {
-	q := CreateQuery(&networks, "WHERE IPEnabled = TRUE")
-	err = service.Query(q, &networks)
-	if len(networks) > 0 {
-		return
-	}
-	return networks, fmt.Errorf("networks is empty")
-}
-
-func QueryNetworkInterface(
-	service *SWbemServices, interfaceName string) (net class.Win32_PerfFormattedData_Tcpip_NetworkInterface, err error) {
-	var dest []class.Win32_PerfFormattedData_Tcpip_NetworkInterface
-	q := CreateQuery(&dest, fmt.Sprintf(" where Name = '%s'", interfaceName))
-	err = service.Query(q, &dest)
-	if len(dest) > 0 {
-		return dest[0], nil
-	}
-	return net, err
-}
-
-func QueryDisk(service *SWbemServices) (disks []class.Win32_LogicalDisk, err error) {
-	q := CreateQuery(&disks, "where DriveType=3") //3 磁盘
-	err = service.Query(q, &disks)
-	return
-}
-
-func QueryPerOSDisk(service *SWbemServices) (disks []class.Win32_PerfFormattedData_PerfDisk_PhysicalDisk, err error) {
-	q := CreateQuery(&disks, "WHERE Name = '_Total'")
-	err = service.Query(q, &disks)
-	if len(disks) > 0 {
-		return
-	}
-	return disks, fmt.Errorf("diskio _Total is empty")
-}
-
-func QueryPerfOSProcessor(service *SWbemServices) (process []class.Win32_PerfFormattedData_PerfOS_Processor, err error) {
-	q := CreateQuery(&process, "WHERE Name = '_Total'")
-	err = service.Query(q, &process)
-	if len(process) > 0 {
-		return
-	}
-	return process, fmt.Errorf("processor is empty")
-}
-
-func QueryProcess(service *SWbemServices) (ps []class.Process, err error) {
-	var pros []class.Win32_Process
-	q := CreateQuery(&pros, "")
-	err = service.Query(q, &pros)
-
-	var perProcess []class.Win32_PerfFormattedData_PerfProc_Process
-	q2 := CreateQuery(&perProcess, "")
-	err = service.Query(q2, &perProcess)
-
-	if len(perProcess) == 0 {
-		return ps, fmt.Errorf("PerfProc_Process is empty")
-	}
-	if len(pros) == 0 {
-		return ps, fmt.Errorf("process is empty")
-	}
-
-	for i := 0; i < len(pros); i++ {
-		for j := 0; j < len(perProcess); j++ {
-			if perProcess[j].IDProcess == pros[i].ProcessId {
-				ps = append(ps, class.Process{Win32_Process: pros[i],
-					Win32_PerfFormattedData_PerfProc_Process: perProcess[j]})
-			}
-		}
+func QueryProcessors(service Queryer) (cpus []class.Win32_Processor, err error) {
+	err = service.Query(CreateQuery(&cpus, ""), &cpus)
+	if err == nil && len(cpus) == 0 {
+		err = fmt.Errorf("processors are empty")
 	}
 	return
 }
 
-func QueryLogEvent(service *SWbemServices, t time.Time) (ntLogs []class.Win32_NTLogEvent, err error) {
-	var where = " WHERE "
-	where += fmt.Sprintf(
-		"TimeGenerated >= '%s'",
-		t.UTC().Format("20060102150405.000000-070"),
-	)
-	q := CreateQuery(&ntLogs, where)
-	err = service.Query(q, &ntLogs)
-	if err != nil {
-		return nil, err
+func QueryOperatingSystem(service Queryer) (systems []class.Win32_OperatingSystem, err error) {
+	err = service.Query(CreateQuery(&systems, ""), &systems)
+	if err == nil && len(systems) == 0 {
+		err = fmt.Errorf("operating system is empty")
 	}
+	return
+}
 
-	return ntLogs, nil
+func QueryNetworkAdapterConfiguration(service Queryer) (networks []class.Win32_NetworkAdapterConfiguration, err error) {
+	err = service.Query(CreateQuery(&networks, "WHERE IPEnabled = TRUE"), &networks)
+	return
+}
+
+func QueryNetworkInterfaces(service Queryer) (networks []class.Win32_PerfFormattedData_Tcpip_NetworkInterface, err error) {
+	// Performance instance names can differ from adapter descriptions.
+	err = service.Query(CreateQuery(&networks, ""), &networks)
+	return
+}
+
+func QueryDisk(service Queryer) (disks []class.Win32_LogicalDisk, err error) {
+	err = service.Query(CreateQuery(&disks, "WHERE DriveType = 3"), &disks)
+	return
+}
+
+func QueryPerOSDisk(service Queryer) (disks []class.Win32_PerfFormattedData_PerfDisk_PhysicalDisk, err error) {
+	err = service.Query(CreateQuery(&disks, "WHERE Name = '_Total'"), &disks)
+	return
+}
+
+func QueryRawDisk(service Queryer) (disks []class.Win32_PerfRawData_PerfDisk_PhysicalDisk, err error) {
+	err = service.Query(CreateQuery(&disks, "WHERE Name = '_Total'"), &disks)
+	return
+}
+
+func QueryPerfOSProcessor(service Queryer) (processors []class.Win32_PerfFormattedData_PerfOS_Processor, err error) {
+	err = service.Query(CreateQuery(&processors, "WHERE Name = '_Total'"), &processors)
+	if err == nil && len(processors) == 0 {
+		err = fmt.Errorf("processor counters are empty")
+	}
+	return
+}
+
+func QueryProcess(service Queryer) (processes []class.Process, err error) {
+	var entries []class.Win32_Process
+	if err = service.Query(CreateQuery(&entries, ""), &entries); err != nil {
+		return
+	}
+	var counters []class.Win32_PerfFormattedData_PerfProc_Process
+	if err = service.Query(CreateQuery(&counters, ""), &counters); err != nil {
+		return
+	}
+	byPID := make(map[uint32]class.Win32_PerfFormattedData_PerfProc_Process, len(counters))
+	for _, counter := range counters {
+		byPID[counter.IDProcess] = counter
+	}
+	for _, entry := range entries {
+		if entry.ProcessId == 0 {
+			continue
+		} // Idle is not a process object.
+		processes = append(processes, class.Process{Win32_Process: entry, Win32_PerfFormattedData_PerfProc_Process: byPID[entry.ProcessId]})
+	}
+	return
+}
+
+func QueryLogEvent(service Queryer, from, until time.Time, first, last uint64) (events []class.Win32_NTLogEvent, err error) {
+	const dmtfUTC = "20060102150405.000000+000"
+	where := fmt.Sprintf("WHERE TimeGenerated >= '%s' AND TimeGenerated < '%s'", from.UTC().Format(dmtfUTC), until.UTC().Format(dmtfUTC))
+	where += fmt.Sprintf(" AND RecordNumber >= %d AND RecordNumber <= %d", first, last-1)
+	err = service.Query(CreateQuery(&events, where), &events)
+	return
 }

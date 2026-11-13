@@ -28,6 +28,19 @@ The install script automatically selects the matching version line based on the 
 
 Exception: With updated Linux and Windows scripts that support fallback, set `DK_ALLOW_V1_FALLBACK=1` to automatically use `1.x` for installation or upgrade when the OS does not support `2.x`.
 
+## Installation artifact verification {#artifact-verification}
+
+Signature-aware installers verify HTTPS certificates and authenticate DataKit packages and their installation/upgrade chain with RSA/SHA-256 signatures, version, platform, size, and SHA-256 checks before extraction, replacement, or execution. Missing or invalid signatures and untrusted certificates stop the affected installation operation; verification is never silently disabled. For private HTTPS mirrors, add the enterprise CA to the operating system trust store.
+
+The Linux/macOS bootstrap script requires `openssl`; Windows uses the system .NET implementation. Obtain the initial bootstrap script through a trusted channel: subsequent verification cannot establish that script's own authenticity. An already trusted Upgrader verifies release metadata and upgrade scripts before executing them. Automatic upgrades reject version downgrades; an explicitly requested version may still select an older signed release.
+
+Private mirrors must preserve each artifact's `.manifest` and `.manifest.sig` files. Verification uses public keys fixed at build time, never replacement keys from the mirror, and has no runtime bypass. A new installer cannot install unsigned legacy artifacts: the publisher must sign them, or administrators must use a separately managed legacy installation procedure. Do not automatically retry that legacy procedure after verification fails.
+
+With `DK_ALLOW_V1_FALLBACK=1` explicitly set, an OS incompatible with `2.x` uses the separate `1.x` installation chain, which is outside the signature protection described above; signature verification failures never trigger this fallback.
+
+Shared `data.tar.gz`, APM launcher, and Java/PHP resources do not require signatures and retain their existing download flow. Signatures cover DataKit packages (including Lite/ELinker), installer, Upgrader, installation scripts, and version metadata. Shared resources still rely on trusted download channels and controlled offline delivery. Signatures do not protect against a compromised signing key or build system.
+
+
 ## Register/log in to <<<custom_key.brand_name>>> {#regist-login}
 
 <<<% if custom_key.brand_key == 'guance' %>>>

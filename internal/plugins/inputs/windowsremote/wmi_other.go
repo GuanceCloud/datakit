@@ -4,34 +4,18 @@
 // Copyright 2021-present Guance, Inc.
 
 //go:build !windows
-// +build !windows
 
 package windowsremote
 
 import (
-	"github.com/GuanceCloud/cliutils/point"
+	"context"
+	"fmt"
+
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs/windowsremote/wmi"
 )
 
-type Wmi struct {
-	cfg *WmiConfig //nolint
-}
+func newWMIServer(string, *WmiConfig) wmiServer { return nil }
 
-func newWmi(cfg *WmiConfig) *Wmi { //nolint
-	return nil
-}
-
-func (w *Wmi) CollectMetric(ip string, timestamp int64) []*point.Point {
-	return []*point.Point{}
-}
-
-func (w *Wmi) CollectObject(ip string) []*point.Point {
-	return []*point.Point{}
-}
-
-func (w *Wmi) CollectLogging(ip string) []*point.Point {
-	return []*point.Point{}
-}
-
-func (w *Wmi) Name() string {
-	return "wmi"
+func initWmiClient(context.Context, string, string, string) (*wmi.SWbemServices, error) {
+	return nil, fmt.Errorf("WMI requires Windows")
 }

@@ -7,9 +7,12 @@ package sqlserver
 
 import (
 	"net"
+	"net/url"
+	"regexp"
 	"testing"
 	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/GuanceCloud/cliutils/point"
 	"github.com/GuanceCloud/pipeline-go/lang"
 	"github.com/GuanceCloud/pipeline-go/lang/platypus"
@@ -21,6 +24,134 @@ import (
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/config"
 	dkio "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io"
 )
+
+func TestPerformanceCounterRates(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		value   float64
+		delta   float64
+		missing bool
+	}{
+		{name: "growth", value: 150, delta: 50},
+		{name: "unchanged", value: 100},
+		{name: "reset", value: 10},
+		{name: "reset to zero"},
+		{name: "missing", missing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer db.Close() //nolint:errcheck
+			ipt := defaultInput()
+			ipt.db = db
+			ipt.timeoutDuration = time.Second
+			previousTime := time.Now().Add(-10 * time.Second)
+			ipt.objectMetric = &objectMertric{
+				Transactions:  &metricValue{LastValue: 100, LastTime: previousTime, Value: 20},
+				BatchRequests: &metricValue{LastValue: 100, LastTime: previousTime, Value: 20},
+			}
+			rows := sqlmock.NewRows([]string{"counter_name", "counter_instance", "cntr_value", "counter_type"})
+			if !tc.missing {
+				rows.AddRow("Transactions/sec", "Total", tc.value, counterTypeBulkCount).
+					AddRow("Batch Requests/sec", "", tc.value, counterTypeBulkCount)
+			}
+			mock.ExpectQuery(regexp.QuoteMeta(sqlServerPerformanceCounters)).WillReturnRows(rows)
+
+			ipt.getPerformanceCounters()
+
+			for _, metric := range []*metricValue{ipt.objectMetric.Transactions, ipt.objectMetric.BatchRequests} {
+				if tc.missing {
+					require.Equal(t, float64(20), metric.Value)
+					require.Equal(t, float64(100), metric.LastValue)
+					require.Equal(t, previousTime, metric.LastTime)
+				} else {
+					require.Equal(t, tc.value, metric.LastValue)
+					require.True(t, metric.LastTime.After(previousTime))
+					require.Equal(t, tc.delta/metric.LastTime.Sub(previousTime).Seconds(), metric.Value)
+				}
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestTransactionCounterTotal(t *testing.T) {
+	type counter struct {
+		instance string
+		value    float64
+	}
+	for _, tc := range []struct {
+		name     string
+		counters []counter
+		want     float64
+	}{
+		{name: "total first", counters: []counter{{"Total", 120}, {"db1", 60}, {"db2", 40}}, want: 120},
+		{name: "total last", counters: []counter{{"db1", 60}, {"db2", 40}, {"Total", 120}}, want: 120},
+		{name: "total in middle", counters: []counter{{"db1", 60}, {"Total", 120}, {"db2", 40}}, want: 120},
+		{name: "no total", counters: []counter{{"db1", 60}, {"db2", 40}}, want: 100},
+		{name: "zero total", counters: []counter{{"db1", 60}, {"Total", 0}, {"db2", 40}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer db.Close() //nolint:errcheck
+			ipt := defaultInput()
+			ipt.db = db
+			ipt.timeoutDuration = time.Second
+			ipt.objectMetric = &objectMertric{}
+			rows := sqlmock.NewRows([]string{"counter_name", "counter_instance", "cntr_value", "counter_type"})
+			for _, c := range tc.counters {
+				rows.AddRow("Transactions/sec", c.instance, c.value, counterTypeBulkCount)
+			}
+			mock.ExpectQuery(regexp.QuoteMeta(sqlServerPerformanceCounters)).WillReturnRows(rows)
+
+			ipt.getPerformanceCounters()
+
+			require.NotNil(t, ipt.objectMetric.Transactions)
+			require.Equal(t, tc.want, ipt.objectMetric.Transactions.LastValue)
+			require.Len(t, ipt.collectCache, len(tc.counters))
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestInitDBParseErrorOmitsCredentials(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		host                 string
+		connectionParameters string
+		wantReason           string
+	}{
+		{
+			name:                 "invalid connection parameter",
+			host:                 "127.0.0.1:1433",
+			connectionParameters: "encrypt=invalid",
+			wantReason:           "invalid encrypt 'invalid'",
+		},
+		{
+			name:       "invalid URL port",
+			host:       "127.0.0.1:abc",
+			wantReason: `invalid port ":abc" after host`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ipt := defaultInput()
+			ipt.Host = tc.host
+			ipt.User = "collector-user"
+			ipt.Password = "test-secret@:/?#%"
+			ipt.ConnectionParameters = tc.connectionParameters
+
+			err := ipt.initDB()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.host)
+			assert.Contains(t, err.Error(), tc.wantReason)
+			assert.NotContains(t, err.Error(), ipt.User)
+			assert.NotContains(t, err.Error(), ipt.Password)
+			assert.NotContains(t, err.Error(), url.QueryEscape(ipt.Password))
+			assert.NotContains(t, err.Error(), "sqlserver://")
+		})
+	}
+}
 
 func TestPausedInputDefersDatabaseConnection(t *testing.T) {
 	for _, tc := range []struct {

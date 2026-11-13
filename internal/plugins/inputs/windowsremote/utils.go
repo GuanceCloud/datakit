@@ -6,87 +6,104 @@
 package windowsremote
 
 import (
+	"context"
+	"encoding/binary"
 	"fmt"
 	"net"
 	"strconv"
+	"sync"
 	"time"
 )
 
-func getIPsInRange(ips, cidrs []string, protocol string, targetPorts []int) []string {
-	res, err := getIPsFromCIDRs(cidrs)
-	if err != nil {
-		l.Warn(err)
-	}
+// Bound discovery before expanding user-supplied networks.
+const maxTargets = 65536
 
-	foundIPs := unique(append(res, ips...))
-
-	var reachableIPs []string
-	for _, ip := range foundIPs {
-		for _, port := range targetPorts {
-			l.Debugf("is port open %s", ip)
-			if isPortOpen(protocol, ip, port, time.Second*3) {
-				reachableIPs = append(reachableIPs, ip)
-				l.Infof("add %s", ip)
+func getIPsInRange(ctx context.Context, ips []string, protocol string, targetPorts []int, workers int) []string {
+	reachable := make([]bool, len(ips))
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	for range min(workers, len(ips)) {
+		wg.Go(func() {
+			for i := range jobs {
+				for _, port := range targetPorts {
+					if isPortOpen(ctx, protocol, ips[i], port, 3*time.Second) {
+						reachable[i] = true
+						break
+					}
+					if ctx.Err() != nil {
+						break
+					}
+				}
 			}
+		})
+	}
+scan:
+	for i := range ips {
+		select {
+		case <-ctx.Done():
+			break scan
+		case jobs <- i:
 		}
 	}
-	reachableIPCountVec.WithLabelValues().Set(float64(len(reachableIPs)))
-
-	return reachableIPs
+	close(jobs)
+	wg.Wait()
+	var result []string
+	for i, ok := range reachable {
+		if ok {
+			result = append(result, ips[i])
+		}
+	}
+	reachableIPCountVec.WithLabelValues().Set(float64(len(result)))
+	return result
 }
 
 func getIPsFromCIDRs(cidrs []string) ([]string, error) {
 	var ips []string
 	for _, cidr := range cidrs {
-		ip, ipNet, err := net.ParseCIDR(cidr)
+		ip, network, err := net.ParseCIDR(cidr)
 		if err != nil {
 			return nil, fmt.Errorf("invalid CIDR %s: %w", cidr, err)
 		}
 		if ip.To4() == nil {
-			return nil, fmt.Errorf("only supported IPv4: %s", cidr)
+			return nil, fmt.Errorf("only IPv4 CIDRs are supported: %s", cidr)
 		}
-
-		broadcast := make(net.IP, len(ipNet.IP))
-		for i := range ipNet.IP {
-			broadcast[i] = ipNet.IP[i] | ^ipNet.Mask[i]
+		ones, _ := network.Mask.Size()
+		count := uint64(1) << (32 - ones)
+		first := uint64(binary.BigEndian.Uint32(network.IP.To4()))
+		// /31 and /32 have no network/broadcast addresses to exclude.
+		if ones < 31 {
+			first++
+			count -= 2
 		}
-
-		for current := ip.Mask(ipNet.Mask); ipNet.Contains(current); incIP(current) {
-			// Skip the network address (e.g., 192.168.1.0)
-			// Skip the broadcast address (e.g., 192.168.1.255)
-			if !current.Equal(ipNet.IP) && !current.Equal(broadcast) {
-				ips = append(ips, current.String())
-			}
+		if count > maxTargets-uint64(len(ips)) {
+			return nil, fmt.Errorf("CIDRs exceed the limit of %d addresses", maxTargets)
+		}
+		for offset := uint64(0); offset < count; offset++ {
+			addr := make(net.IP, net.IPv4len)
+			binary.BigEndian.PutUint32(addr, uint32(first+offset))
+			ips = append(ips, addr.String())
 		}
 	}
 	return ips, nil
 }
 
-func incIP(ip net.IP) {
-	for i := len(ip) - 1; i >= 0; i-- {
-		ip[i]++
-		if ip[i] > 0 {
-			break
-		}
+func isPortOpen(ctx context.Context, protocol, ip string, port int, timeout time.Duration) bool {
+	conn, err := (&net.Dialer{Timeout: timeout}).DialContext(ctx, protocol, net.JoinHostPort(ip, strconv.Itoa(port)))
+	if err != nil {
+		return false
 	}
-}
-
-func isPortOpen(protocol, ip string, port int, timeout time.Duration) bool {
-	address := net.JoinHostPort(ip, strconv.Itoa(port))
-	_, err := net.DialTimeout(protocol, address, timeout)
-	return err == nil
+	_ = conn.Close()
+	return true
 }
 
 func unique(slice []string) []string {
 	result := make([]string, 0, len(slice))
-	seen := make(map[string]interface{}, len(slice))
-
-	for i := range slice {
-		if _, ok := seen[slice[i]]; ok {
-			continue
+	seen := make(map[string]struct{}, len(slice))
+	for _, item := range slice {
+		if _, ok := seen[item]; !ok {
+			seen[item] = struct{}{}
+			result = append(result, item)
 		}
-		seen[slice[i]] = struct{}{}
-		result = append(result, slice[i])
 	}
 	return result
 }

@@ -12,13 +12,15 @@ import (
 	"path/filepath"
 	T "testing"
 
+	"github.com/kardianos/service"
 	"github.com/stretchr/testify/require"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/artifact/artifacttest"
 )
 
 func TestOfflineArchiveValidationLimit(t *T.T) {
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
-	for _, name := range []string{"one", "two"} {
+	for _, name := range []string{"data/one", "data/two"} {
 		require.NoError(t, tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: 512}))
 		_, err := tw.Write(make([]byte, 512))
 		require.NoError(t, err)
@@ -44,9 +46,10 @@ func TestOfflineArchiveValidationLimit(t *T.T) {
 }
 
 func TestOfflineArchiveValidatesGzipFooter(t *T.T) {
+	artifacttest.Trust(t)
 	for _, corruption := range []string{"checksum", "truncated footer"} {
 		t.Run(corruption, func(t *T.T) {
-			path := writeOfflineArchive(t, filepath.Join(t.TempDir(), "data.tar.gz"), "resource", "data")
+			path := writeOfflineArchive(t, filepath.Join(t.TempDir(), "data.tar.gz"), "data/resource", "data")
 			data, err := os.ReadFile(path)
 			require.NoError(t, err)
 			if corruption == "checksum" {
@@ -58,4 +61,36 @@ func TestOfflineArchiveValidatesGzipFooter(t *T.T) {
 			require.Error(t, inspectOfflineFile(path, map[string]bool{}))
 		})
 	}
+}
+
+func TestOfflineTamperingDoesNotStopService(t *T.T) {
+	dir := setupOfflineInstall(t)
+	file := writeOfflineArchive(t, filepath.Join(dir, "datakit.tar.gz"), "datakit", "new")
+	args.FlagSrc = file
+	require.NoError(t, os.WriteFile(file, []byte("tampered package"), 0o600))
+	svc := &offlineInstallService{status: service.StatusRunning}
+	require.Error(t, prepareInstall(svc))
+	require.Zero(t, svc.stopCalls)
+}
+
+func TestUnsignedOfflineResources(t *T.T) {
+	dir := setupOfflineInstall(t)
+	for _, name := range []string{"data.tar.gz", "datakit-apm-inject-linux-arm64.tar.gz"} {
+		source := writeOfflineArchive(t, filepath.Join(dir, name), "data/resource.txt", "resource")
+		require.NoError(t, inspectOfflineFile(source, map[string]bool{}))
+		require.NoError(t, extractOfflineFile(source))
+	}
+	// Renaming a program archive to data.tar.gz must not bypass verification.
+	source := writeOfflineArchive(t, filepath.Join(dir, "data.tar.gz"), "datakit", "unsigned program")
+	args.FlagSrc = source
+	svc := &offlineInstallService{status: service.StatusRunning}
+	require.ErrorContains(t, prepareInstall(svc), "resource path")
+	require.Zero(t, svc.stopCalls)
+	require.ErrorContains(t, extractOfflineFile(source), "resource path")
+	// Only APM archives routed to their dedicated directory may be unsigned.
+	source = writeOfflineArchive(t, source, "externals/datakit-ebpf", "unsigned program")
+	renamed := filepath.Join(dir, "datakit-apm-inject-other.tar.gz")
+	require.NoError(t, os.Rename(source, renamed))
+	require.Error(t, inspectOfflineFile(renamed, map[string]bool{}))
+	require.Error(t, extractOfflineFile(renamed))
 }

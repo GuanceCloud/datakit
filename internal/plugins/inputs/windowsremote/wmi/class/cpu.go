@@ -3,9 +3,6 @@
 // This product includes software developed at Guance Cloud (https://www.guance.com/).
 // Copyright 2021-present Guance, Inc.
 
-//go:build windows
-// +build windows
-
 // Package class provides a WQL interface for WMI on Windows.
 package class
 

@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -148,12 +149,19 @@ type Input struct {
 	db              *sqlx.DB
 	goOraConnection *go_ora.Connection // Dedicated go-ora connection for handling LOBs
 
+	goOraConnectionMu     sync.Mutex
+	goOraConnectionClosed bool // Guarded by goOraConnectionMu; only set during shutdown.
+	dbMu                  sync.Mutex
+
 	pause atomic.Bool
 
 	ptsTime        time.Time
 	slowQueryTime  time.Duration
 	lastActiveTime string
-	cacheSQL       map[string]string
+
+	// Each SQL cache is owned by its collector goroutine.
+	tablespaceSQL string
+	processSQL    string
 
 	collectorsGroup *goroutine.Group
 
@@ -263,38 +271,55 @@ func isDBVersionGreaterOrEqualThan(dbVersion, v string) bool {
 	return parsedDBVersion.GreaterThanOrEqual(vParsed)
 }
 
-func (ipt *Input) setupDB() error {
-	var err error
-	ipt.timeoutDuration, err = time.ParseDuration(ipt.Timeout)
-	if err != nil {
-		ipt.timeoutDuration = 30 * time.Second
+// setupDB initializes the database when failedDB is nil; otherwise it replaces the failed pool.
+func (ipt *Input) setupDB(failedDB *sqlx.DB) error {
+	ipt.dbMu.Lock()
+	defer ipt.dbMu.Unlock()
+
+	// Another collector already replaced this pool, or exit detached it.
+	if failedDB != nil && ipt.db != failedDB {
+		return nil
 	}
 
-	connStr := ipt.getConnString()
-	db, err := sqlx.Open("oracle", connStr)
+	if failedDB == nil {
+		var err error
+		ipt.timeoutDuration, err = time.ParseDuration(ipt.Timeout)
+		if err != nil {
+			ipt.timeoutDuration = 30 * time.Second
+		}
+	}
+
+	db, err := sqlx.Open("oracle", ipt.getConnString())
 	if err != nil {
-		l.Errorf("sql.Open(): %s", err.Error())
 		return err
-	} else {
-		ipt.db = db
 	}
-
-	// TODO: These settings are hardcoded for now, but may be made configurable in the future.
 	db.SetConnMaxLifetime(10 * time.Minute) // avoid max cursor problem
 	db.SetMaxIdleConns(5)
 	db.SetMaxOpenConns(10)
 
 	ctx, cancel := context.WithTimeout(context.Background(), ipt.timeoutDuration)
 	defer cancel()
-
-	if err := ipt.db.PingContext(ctx); err != nil {
-		l.Errorf("init config connect error %v", err)
-		ipt.db.Close() //nolint:errcheck,gosec
+	if err := db.PingContext(ctx); err != nil {
+		if closeErr := db.Close(); closeErr != nil {
+			l.Warnf("failed to close new database connection: %s", closeErr)
+		}
 		return err
 	}
 
-	ipt.getOracleVersion()
+	// Publish only a usable pool, then release the old one.
+	oldDB := ipt.db
+	ipt.db = db
+	if oldDB != nil {
+		if err := oldDB.Close(); err != nil {
+			l.Warnf("failed to close previous database connection: %s", err)
+		}
+	}
+	if failedDB != nil {
+		return nil
+	}
 
+	// Initialize metadata before collectors start. These helpers access ipt.db with dbMu held.
+	ipt.getOracleVersion()
 	ipt.getDatabaseInstance(ctx)
 	if ipt.databaseInstance != "" {
 		ipt.mergedTags["database_instance"] = ipt.databaseInstance
@@ -309,6 +334,13 @@ func (ipt *Input) setupDB() error {
 	}
 
 	return nil
+}
+
+// getDB takes a snapshot; database/sql supports concurrent queries and Close.
+func (ipt *Input) getDB() *sqlx.DB {
+	ipt.dbMu.Lock()
+	defer ipt.dbMu.Unlock()
+	return ipt.db
 }
 
 type hostNameRow struct {
@@ -364,8 +396,17 @@ func (ipt *Input) connectGoOra() (*go_ora.Connection, error) {
 	return conn, nil
 }
 
-// closeGoOraConnection closes the dedicated go-ora connection.
+// closeGoOraConnection permanently closes the dedicated connection on shutdown.
 func (ipt *Input) closeGoOraConnection() {
+	ipt.goOraConnectionMu.Lock()
+	defer ipt.goOraConnectionMu.Unlock()
+
+	ipt.goOraConnectionClosed = true
+	ipt.closeGoOraConnectionLocked()
+}
+
+// closeGoOraConnectionLocked requires goOraConnectionMu to be held by the caller.
+func (ipt *Input) closeGoOraConnectionLocked() {
 	if ipt.goOraConnection == nil {
 		return
 	}
@@ -449,8 +490,9 @@ func (ipt *Input) Init() error {
 		ipt.mergedTags["server"] = ipt.Object.name
 	}
 
-	// cache sql
-	ipt.cacheSQL = make(map[string]string)
+	// Reset SQL caches before starting the collectors.
+	ipt.tablespaceSQL = ""
+	ipt.processSQL = ""
 	// slow query
 	if len(ipt.SlowQueryTime) > 0 {
 		du, err := time.ParseDuration(ipt.SlowQueryTime)
@@ -469,7 +511,7 @@ func (ipt *Input) Init() error {
 	for {
 		if ipt.pause.Load() {
 			l.Debug("not leader, database initialization skipped")
-		} else if err := ipt.setupDB(); err != nil {
+		} else if err := ipt.setupDB(nil); err != nil {
 			ipt.FeedCoByErr(err)
 			l.Warnf("init config error: %s", err.Error())
 			ipt.feeder.FeedLastError(err.Error(),
@@ -494,6 +536,10 @@ func (ipt *Input) Init() error {
 		}
 	}
 
+	// Panic recovery reuses this Input, so enable LOB connections for the new run.
+	ipt.goOraConnectionMu.Lock()
+	ipt.goOraConnectionClosed = false
+	ipt.goOraConnectionMu.Unlock()
 	return nil
 }
 
@@ -583,11 +629,15 @@ func (ipt *Input) ElectionEnabled() bool {
 func (ipt *Input) exit() {
 	// Close go-ora connection if exists
 	ipt.closeGoOraConnection()
-	// Close sqlx database connection if exists
+
+	// Serialize shutdown with reconnection; stale query errors cannot reopen the pool.
+	ipt.dbMu.Lock()
+	defer ipt.dbMu.Unlock()
 	if ipt.db != nil {
 		if err := ipt.db.Close(); err != nil {
-			l.Warnf("failed to close database connection: %s", err.Error())
+			l.Warnf("failed to close database connection: %s", err)
 		}
+		ipt.db = nil
 	}
 }
 
@@ -939,10 +989,14 @@ func selectWrapper[T any](ipt *Input, s T, sql string, names ...string) error {
 		name = names[0]
 	}
 
-	err := ipt.db.SelectContext(ctx, s, sql)
+	db := ipt.getDB()
+	if db == nil {
+		return fmt.Errorf("database connection is nil")
+	}
+	err := db.SelectContext(ctx, s, sql)
 	if err != nil && (strings.Contains(err.Error(), "ORA-01012") || strings.Contains(err.Error(), "database is closed")) {
-		if err := ipt.setupDB(); err != nil {
-			_ = ipt.db.Close()
+		if reconnectErr := ipt.setupDB(db); reconnectErr != nil {
+			l.Warnf("failed to reconnect database: %s", reconnectErr)
 		}
 	}
 
@@ -961,14 +1015,17 @@ func selectWrapper[T any](ipt *Input, s T, sql string, names ...string) error {
 func selectWrapperWithBinds[T any](ipt *Input, ctx context.Context, s T, sql string, binds ...interface{}) error {
 	now := time.Now()
 
-	err := ipt.db.SelectContext(ctx, s, sql, binds...)
+	db := ipt.getDB()
+	if db == nil {
+		return fmt.Errorf("database connection is nil")
+	}
+	err := db.SelectContext(ctx, s, sql, binds...)
 	if err != nil && (strings.Contains(err.Error(), "ORA-01012") || strings.Contains(err.Error(), "database is closed")) {
-		if err := ipt.setupDB(); err != nil {
-			_ = ipt.db.Close()
-		}
-		// Retry after reconnection
-		if ipt.db != nil {
-			err = ipt.db.SelectContext(ctx, s, sql, binds...)
+		if reconnectErr := ipt.setupDB(db); reconnectErr != nil {
+			l.Warnf("failed to reconnect database: %s", reconnectErr)
+		} else if db = ipt.getDB(); db != nil {
+			// Retry after reconnection, including a replacement made by another collector.
+			err = db.SelectContext(ctx, s, sql, binds...)
 		}
 	}
 

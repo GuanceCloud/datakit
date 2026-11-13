@@ -1096,7 +1096,7 @@ func (ipt *Input) runDbmActivityCollector() {
 			// query connections
 			connections := getActiveConnections(ipt)
 			// activity events
-			pts, activityRows := ipt.metricCollectMysqlDbmActivity(connections)
+			pts, activityRows := ipt.metricCollectMysqlDbmActivity(connections, ptsTime)
 			if len(pts) > 0 {
 				if err := ipt.feeder.Feed(point.Logging, pts,
 					dkio.WithCollectCost(time.Since(collectStart)),
@@ -1130,7 +1130,7 @@ func (ipt *Input) runDbmActivityCollector() {
 			}
 
 			// connection metrics
-			connPts := ipt.metricCollectMysqlDbmConnections(connections)
+			connPts := ipt.metricCollectMysqlDbmConnections(connections, ptsTime)
 			if len(connPts) > 0 {
 				if err := ipt.feeder.Feed(point.Metric, connPts,
 					dkio.WithCollectCost(time.Since(collectStart)),

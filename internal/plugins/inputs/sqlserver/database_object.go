@@ -312,7 +312,7 @@ func (ipt *Input) getAvgQueryTime() (float64, error) {
 
 	for _, row := range rows {
 		if v, ok := row["avg_cost_ms"]; ok {
-			return cast.ToFloat64(v), nil
+			return cast.ToFloat64(v) / 1000, nil
 		}
 	}
 

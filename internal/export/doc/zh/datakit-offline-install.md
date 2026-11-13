@@ -5,6 +5,15 @@
 
 某些时候，目标机器没有公网访问出口，按照如下方式可离线安装 DataKit。
 
+## 签名文件要求 {#artifact-signatures}
+
+使用支持签名校验的安装器时，离线传递或镜像同步必须同时携带 DataKit/Upgrader 安装包及其 `<制品文件名>.manifest`、`<制品文件名>.manifest.sig`。`installer --download-only` 会验证并保存这些安装包和签名附件，同时下载不要求签名的 `data.tar.gz`。APM launcher、Java/PHP 资源也不要求签名。
+
+`--srcs` 仍只列安装包，不列签名文件。若将 `datakit.tar.gz` 重命名为 `.datakit.tar.gz`，两个附属文件也应重命名为 `.datakit.tar.gz.manifest` 和 `.datakit.tar.gz.manifest.sig`；不要编辑其内容。安装器在停止服务前预检离线包，并在实际解包前再次核验，拒绝缺少签名、内容变化、版本或平台不匹配的 DataKit/Upgrader 包。未签名的资源包不能覆盖 DataKit/Upgrader 程序文件。
+
+首次运行的 installer 必须通过可信渠道取得并核验；仅把安装器、公钥和签名从同一个不可信镜像复制过来，不能建立可信起点。更多边界见[安装制品校验](datakit-install.md#artifact-verification)。
+
+
 ## 代理安装 {#install-via-proxy}
 
 如果内网有可以通外网的机器，可以在该节点部署一个 proxy，将内网机器的访问流量通过该机器代理出来。

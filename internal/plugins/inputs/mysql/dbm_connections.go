@@ -6,6 +6,8 @@
 package mysql
 
 import (
+	"time"
+
 	"github.com/GuanceCloud/cliutils/point"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs"
 )
@@ -51,9 +53,9 @@ func (m *dbmConnectionMeasurement) Info() *inputs.MeasurementInfo {
 
 // metricCollectMysqlDbmConnections builds connection metric points from already-fetched connection rows,
 // so the caller can query once and pass the same data to both activity and connection collection.
-func (ipt *Input) metricCollectMysqlDbmConnections(connections []connectionRow) []*point.Point {
+func (ipt *Input) metricCollectMysqlDbmConnections(connections []connectionRow, ptsTime time.Time) []*point.Point {
 	var pts []*point.Point
-	opts := ipt.getKVsOpts(point.Metric)
+	opts := append(point.DefaultMetricOptions(), point.WithTime(ptsTime))
 
 	for _, connection := range connections {
 		kvs := ipt.getKVs()

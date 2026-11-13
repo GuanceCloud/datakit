@@ -8,9 +8,12 @@ package oracle
 import (
 	"database/sql"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/require"
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/config"
@@ -152,5 +155,49 @@ func TestParseResourceLimitValue(t *testing.T) {
 				t.Fatalf("parseResourceLimitValue() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestOracleCollectorSQLCacheConcurrent(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	mock.MatchExpectationsInOrder(false)
+	t.Cleanup(func() {
+		// Concurrent queries can leave multiple pooled connections to close.
+		for i := 0; i < db.Stats().OpenConnections; i++ {
+			mock.ExpectClose()
+		}
+		require.NoError(t, db.Close())
+	})
+	ipt := &Input{
+		db:              sqlx.NewDb(db, "sqlmock"),
+		feeder:          dkio.NewMockedFeeder(),
+		timeoutDuration: time.Second,
+	}
+
+	// Exercise concurrent cache writes on the first collection and reads on the next.
+	for i := 0; i < 2; i++ {
+		mock.ExpectQuery(SQLTableSpace).WillDelayFor(time.Millisecond).
+			WillReturnRows(sqlmock.NewRows([]string{"TABLESPACE_NAME"}))
+		mock.ExpectQuery(SQLProcess).WillDelayFor(time.Millisecond).
+			WillReturnRows(sqlmock.NewRows([]string{"PROGRAM"}))
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			ipt.collectOracleTableSpace(time.Now())
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			ipt.collectOracleProcess(time.Now())
+		}()
+		close(start)
+		wg.Wait()
+		require.NoError(t, mock.ExpectationsWereMet())
+		require.Equal(t, SQLTableSpace, ipt.tablespaceSQL)
+		require.Equal(t, SQLProcess, ipt.processSQL)
 	}
 }

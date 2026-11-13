@@ -88,6 +88,7 @@ func TestDecodeKubernetesProfileConfig(t *testing.T) {
     namespaces = ["guancedb"]
     selector = "app=select"
     port = "pprof"
+    max_profile_fields = 2000000
     interval = "10m"
     profile_duration = "30s"
     monitor_interval = "10s"
@@ -109,6 +110,7 @@ func TestDecodeKubernetesProfileConfig(t *testing.T) {
 	assert.Equal(t, []string{"heap", "goroutine"}, rules[0].config.ScheduledTypes)
 	assert.Equal(t, []string{"cpu", "heap", "goroutine"}, rules[0].config.TriggerTypes)
 	assert.Equal(t, 2, rules[0].config.MaxConcurrency)
+	assert.Equal(t, 2000000, rules[0].config.MaxProfileFields)
 }
 
 func TestNormalizeKubernetesProfileRulesRejectsInvalidConfig(t *testing.T) {
@@ -122,6 +124,8 @@ func TestNormalizeKubernetesProfileRulesRejectsInvalidConfig(t *testing.T) {
 		{"invalid selector", &KubernetesProfiler{Port: "6060", Selector: "a in ("}},
 		{"invalid profile type", &KubernetesProfiler{Port: "6060", ScheduledTypes: []string{"trace"}}},
 		{"timeout shorter than CPU", &KubernetesProfiler{Port: "6060", ProfileDuration: 30 * time.Second, RequestTimeout: 10 * time.Second}},
+		{"negative parsing budget", &KubernetesProfiler{Port: "6060", MaxProfileFields: -1}},
+		{"excessive parsing budget", &KubernetesProfiler{Port: "6060", MaxProfileFields: maxKubernetesProfileDecodedSize + 1}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -129,6 +133,18 @@ func TestNormalizeKubernetesProfileRulesRejectsInvalidConfig(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
+}
+
+func TestKubernetesProfileRuleBudgetDefaults(t *testing.T) {
+	rules, err := normalizeKubernetesProfileRules([]*KubernetesProfiler{
+		{Port: "pprof"},
+		{Port: "pprof", MaxProfileFields: 2000000},
+		{Port: "pprof", MaxProfileFields: maxKubernetesProfileDecodedSize},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1000000, rules[0].config.MaxProfileFields)
+	require.Equal(t, 2000000, rules[1].config.MaxProfileFields)
+	require.Equal(t, maxKubernetesProfileDecodedSize, rules[2].config.MaxProfileFields)
 }
 
 func TestKubernetesProfileDesiredTargets(t *testing.T) {

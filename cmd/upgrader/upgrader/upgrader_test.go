@@ -8,12 +8,14 @@ package upgrader
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	T "testing"
 	"time"
 
@@ -21,11 +23,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"go.uber.org/atomic"
 
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/artifact"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/artifact/artifacttest"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/httpapi"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/version"
 )
 
 func TestUpgrader(t *T.T) {
+	artifacttest.Trust(t)
 	// Upgrade scripts below are fixtures, so service control must be isolated
 	// too. Never stop or start a host installation from this unit test.
 	useCommandService(t, &commandService{installed: true, running: true})
@@ -47,7 +52,7 @@ func TestUpgrader(t *T.T) {
 
 		router.GET("/datakit-v2/:file", func(c *gin.Context) {
 			switch c.Request.URL.Path {
-			case "/datakit-v2/install.sh", "/datakit-v2/install.ps1":
+			case "/datakit-v2/install-1024.1024.1024.sh", "/datakit-v2/install-1024.1024.1024.ps1":
 				c.Data(200, "", []byte("echo abc"))
 
 			case "/datakit-v2/version": // online version info
@@ -65,7 +70,7 @@ func TestUpgrader(t *T.T) {
 			}
 		})
 
-		fakeServer := httptest.NewServer(router)
+		fakeServer := httptest.NewServer(signedUpgradeHandler(t, router))
 		defer fakeServer.Close()
 		time.Sleep(time.Second)
 
@@ -120,7 +125,7 @@ func TestUpgrader(t *T.T) {
 			}
 		})
 
-		fakeServer := httptest.NewServer(router)
+		fakeServer := httptest.NewServer(signedUpgradeHandler(t, router))
 		defer fakeServer.Close()
 		time.Sleep(time.Second)
 
@@ -171,7 +176,7 @@ func TestUpgrader(t *T.T) {
 			}
 		})
 
-		fakeServer := httptest.NewServer(router)
+		fakeServer := httptest.NewServer(signedUpgradeHandler(t, router))
 		defer fakeServer.Close()
 		time.Sleep(time.Second)
 
@@ -238,8 +243,11 @@ func TestUpgrader(t *T.T) {
 			}
 		})
 
-		fakeServer := httptest.NewTLSServer(router)
+		fakeServer := httptest.NewTLSServer(signedUpgradeHandler(t, router))
 		defer fakeServer.Close()
+		// The agent API and the artifact source have independent TLS policies.
+		artifactServer := httptest.NewServer(signedUpgradeHandler(t, router))
+		defer artifactServer.Close()
 		time.Sleep(time.Second)
 
 		u := upgraderImpl{
@@ -247,7 +255,7 @@ func TestUpgrader(t *T.T) {
 			c: &MainConfig{
 				DatakitAPIListen: fakeServer.Listener.Addr().String(),
 				DatakitAPIHTTPS:  true,
-				InstallerBaseURL: fakeServer.URL,
+				InstallerBaseURL: artifactServer.URL,
 			},
 		}
 
@@ -286,7 +294,7 @@ func TestUpgrader(t *T.T) {
 		ossRouter := gin.New()
 		ossRouter.GET("/datakit-v2/:file", func(c *gin.Context) {
 			switch c.Request.URL.Path {
-			case "/datakit-v2/install.sh", "/datakit-v2/install.ps1":
+			case "/datakit-v2/install-2.1.0.sh", "/datakit-v2/install-2.1.0.ps1":
 				c.Data(200, "", []byte("echo abc"))
 			case "/datakit-v2/version": // online version info
 				vi := version.VerInfo{
@@ -303,7 +311,7 @@ func TestUpgrader(t *T.T) {
 			}
 		})
 
-		ossServer := httptest.NewServer(ossRouter)
+		ossServer := httptest.NewServer(signedUpgradeHandler(t, ossRouter))
 		defer ossServer.Close()
 
 		t.Logf("start oss server at %s", ossServer.URL)
@@ -395,4 +403,22 @@ func TestFormatUpgradeEnvsForLogRedactsSensitiveValues(t *T.T) {
 	assert.NotContains(t, logText, "secret-oss-key")
 	assert.NotContains(t, logText, "user:pass")
 	assert.NotContains(t, logText, "secret-password")
+}
+
+func signedUpgradeHandler(t *T.T, handler http.Handler) http.Handler {
+	t.Helper()
+	return artifacttest.SignedHandler(t, handler, func(name string, data []byte) artifact.Identity {
+		identity := artifact.Identity{OS: artifact.AnyPlatform, Arch: artifact.AnyPlatform}
+		if name == "version" {
+			var info version.VerInfo
+			if err := json.Unmarshal(data, &info); err != nil {
+				t.Error(err)
+			}
+			identity.Kind, identity.Version = "version", info.VersionString
+		} else {
+			identity.Kind = "script"
+			identity.Version = strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(name, "install-"), ".sh"), ".ps1")
+		}
+		return identity
+	})
 }

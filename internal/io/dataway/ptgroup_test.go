@@ -147,13 +147,13 @@ func TestGroupPoint(t *T.T) {
 		ptg := getGrouper()
 		defer putGrouper(ptg)
 		dw.groupPoints(ptg, point.Logging, pts)
-		res := ptg.groupedPts
+		res := groupedPointSlices(ptg)
 
 		for k := range res {
 			t.Logf("key: %s, pts: %d", k, len(res[k]))
 		}
 
-		assert.Len(t, res["nr=a\nb\nc,cjk=中"], 100)
+		assert.Len(t, res["cjk=中,nr=a\nb\nc"], 100)
 	})
 
 	t.Run("duplicate-keys", func(t *T.T) {
@@ -175,7 +175,7 @@ func TestGroupPoint(t *T.T) {
 		ptg := getGrouper()
 		defer putGrouper(ptg)
 		dw.groupPoints(ptg, point.Security, pts)
-		res := ptg.groupedPts
+		res := groupedPointSlices(ptg)
 
 		for k := range res {
 			t.Logf("key: %s, pts: %d", k, len(res[k]))
@@ -237,7 +237,7 @@ func TestGroupPoint(t *T.T) {
 		ptg := getGrouper()
 		defer putGrouper(ptg)
 		dw.groupPoints(ptg, point.Object, pts)
-		res := ptg.groupedPts
+		res := groupedPointSlices(ptg)
 
 		for k := range res {
 			t.Logf("key: %s, pts: %d", k, len(res[k]))
@@ -279,7 +279,7 @@ func TestGroupPoint(t *T.T) {
 		ptg := getGrouper()
 		defer putGrouper(ptg)
 		dw.groupPoints(ptg, point.Logging, pts)
-		res := ptg.groupedPts
+		res := groupedPointSlices(ptg)
 
 		for k, arr := range res {
 			assert.Len(t, arr, 1)
@@ -337,7 +337,7 @@ func TestGroupPoint(t *T.T) {
 		ptg := getGrouper()
 		defer putGrouper(ptg)
 		dw.groupPoints(ptg, point.Metric, pts)
-		res := ptg.groupedPts
+		res := groupedPointSlices(ptg)
 
 		for k, arr := range res {
 			t.Logf("header value: %q, pts: %d", k, len(arr))
@@ -399,7 +399,7 @@ func TestGroupPoint(t *T.T) {
 		defer putGrouper(ptg)
 
 		dw.groupPoints(ptg, point.Logging, pts)
-		res := ptg.groupedPts
+		res := groupedPointSlices(ptg)
 		assert.Len(t, res["namespace=ns1"], 1)
 		assert.Len(t, res[""], 4)
 
@@ -453,7 +453,7 @@ func TestGroupPoint(t *T.T) {
 		ptg := getGrouper()
 		defer putGrouper(ptg)
 		dw.groupPoints(ptg, point.Object, pts)
-		res := ptg.groupedPts
+		res := groupedPointSlices(ptg)
 
 		for k := range res {
 			t.Logf("key: %s", k)
@@ -512,7 +512,7 @@ func TestGroupPoint(t *T.T) {
 		defer putGrouper(ptg)
 
 		dw.groupPoints(ptg, point.Object, pts)
-		res := ptg.groupedPts
+		res := groupedPointSlices(ptg)
 		assert.Len(t, res[""], 5)
 
 		metricsReset()
@@ -522,4 +522,13 @@ func TestGroupPoint(t *T.T) {
 		assert.NoError(t, err)
 		t.Logf("metrics:\n%s", metrics.MetricFamily2Text(mfs))
 	})
+}
+
+// Keep compatibility assertions independent of the mutable group representation.
+func groupedPointSlices(g *ptGrouper) map[string][]*point.Point {
+	result := make(map[string][]*point.Point, len(g.groupedPts))
+	for key, group := range g.groupedPts {
+		result[key] = group.points
+	}
+	return result
 }

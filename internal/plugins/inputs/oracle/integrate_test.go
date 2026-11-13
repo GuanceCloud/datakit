@@ -21,6 +21,7 @@ import (
 	dt "github.com/ory/dockertest/v3"
 	"github.com/ory/dockertest/v3/docker"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs"
@@ -260,6 +261,7 @@ func buildCases(t *testing.T) ([]*caseSpec, error) {
 		ipt := cs.ipt
 		ipt.User = user
 		ipt.Password = password
+		ipt.mergedTags = make(map[string]string) // setupDB runs before Init in this readiness check.
 		ctx, cancel := context.WithTimeout(context.Background(), 1*time.Minute)
 		defer cancel()
 		ticker := time.NewTicker(time.Second)
@@ -277,10 +279,11 @@ func buildCases(t *testing.T) ([]*caseSpec, error) {
 			case <-ctx.Done():
 				return false
 			case <-ticker.C:
-				err := ipt.setupDB()
+				err := ipt.setupDB(nil)
 				if err != nil {
 					continue
 				} else {
+					testPoolReconnect(t, ipt)
 					return true
 				}
 			}
@@ -490,6 +493,45 @@ func assertMeasurements(pts []*point.Point, mtMap map[string]measurementInfo, cs
 	}
 
 	return nil
+}
+
+func testPoolReconnect(t *testing.T, ipt *Input) {
+	t.Helper()
+	oldDB := ipt.getDB()
+	require.NotNil(t, oldDB)
+	const workers = 4
+	start := make(chan struct{})
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			<-start
+			errs <- ipt.setupDB(oldDB)
+		}()
+	}
+	close(start)
+	for i := 0; i < workers; i++ {
+		require.NoError(t, <-errs)
+	}
+	newDB := ipt.getDB()
+	require.NotSame(t, oldDB, newDB)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	require.ErrorContains(t, oldDB.PingContext(ctx), "database is closed")
+	var value int
+	require.NoError(t, newDB.GetContext(ctx, &value, "SELECT 1 FROM dual"))
+	require.Equal(t, 1, value)
+	require.NoError(t, ipt.setupDB(oldDB), "a late failure must not replace the new pool")
+	require.Same(t, newDB, ipt.getDB())
+
+	// Panic recovery runs Init again on the same Input; LOB queries must resume.
+	var sqlID string
+	require.NoError(t, newDB.GetContext(ctx, &sqlID,
+		"SELECT sql_id FROM v$sql WHERE sql_text = 'SELECT 1 FROM dual' AND rownum = 1"))
+	ipt.exit()
+	require.NoError(t, ipt.Init())
+	var statement string
+	require.NoError(t, ipt.getFullSQLText(ctx, &statement, "sql_id", sqlID))
+	require.Contains(t, statement, "SELECT 1 FROM dual")
 }
 
 func TestIntegrate(t *testing.T) {

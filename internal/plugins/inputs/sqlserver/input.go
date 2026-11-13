@@ -9,6 +9,7 @@ package sqlserver
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"math"
 	"net/url"
@@ -91,6 +92,8 @@ func (ipt *Input) calculateObjectMetric(m *metricValue, currentValue float64, co
 		if counterType == counterTypeBulkCount { // calculate rate
 			if currentValue > m.LastValue {
 				m.Value = (currentValue - m.LastValue) / now.Sub(m.LastTime).Seconds()
+			} else {
+				m.Value = 0
 			}
 		} else {
 			m.Value = currentValue
@@ -121,6 +124,7 @@ func (ipt *Input) getPerformanceCounters() {
 
 	transactions := &metricValue{}
 	batchRequests := &metricValue{}
+	var hasTransactions, hasBatchRequests, hasTotalTransactions bool
 
 	// measurement, sqlserver_host, object_name, counter_name, instance_name, cntr_value
 	columns, err := rows.Columns()
@@ -215,10 +219,18 @@ func (ipt *Input) getPerformanceCounters() {
 		// save the counter_value for later use, calculate tps/qps.s
 		counterType := cast.ToInt(tags["counter_type"])
 		if counterName == "transactions" {
+			hasTransactions = true
 			transactions.CntrType = counterType
-			transactions.LastValue += cntrValue
+			// Total already includes the per-database counters.
+			if tags["counter_instance"] == "Total" {
+				transactions.LastValue = cntrValue
+				hasTotalTransactions = true
+			} else if !hasTotalTransactions {
+				transactions.LastValue += cntrValue
+			}
 		}
 		if counterName == "batch_requests" {
+			hasBatchRequests = true
 			batchRequests.LastValue += cntrValue
 			batchRequests.CntrType = counterType
 		}
@@ -237,11 +249,11 @@ func (ipt *Input) getPerformanceCounters() {
 
 	// calculate object metric
 	if ipt.objectMetric != nil {
-		if transactions.LastValue > 0 {
+		if hasTransactions {
 			ipt.objectMetric.Transactions = ipt.calculateObjectMetric(ipt.objectMetric.Transactions, transactions.LastValue, transactions.CntrType)
 		}
 
-		if batchRequests.LastValue > 0 {
+		if hasBatchRequests {
 			ipt.objectMetric.BatchRequests = ipt.calculateObjectMetric(ipt.objectMetric.BatchRequests, batchRequests.LastValue, batchRequests.CntrType)
 		}
 	}
@@ -311,7 +323,12 @@ func (ipt *Input) initDB() error {
 	dsn := u.String()
 	cfg, err := msdsn.Parse(dsn)
 	if err != nil {
-		return fmt.Errorf("msdsn.Parse(%s): %w", dsn, err)
+		// URL parse errors include the full DSN, which may contain credentials.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+		return fmt.Errorf("msdsn.Parse(host=%q): %w", ipt.Host, err)
 	}
 
 	if ipt.InstanceName != "" {

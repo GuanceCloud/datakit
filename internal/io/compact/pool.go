@@ -31,14 +31,33 @@ func WithCaller(c string) BodyOpt {
 
 func WithNewBuffer(n int) BodyOpt {
 	return func(b *Body) {
-		if n > 0 && b.SendBuf == nil && b.MarshalBuf == nil {
-			b.SendBuf = make([]byte, n)
-
-			// +10% on marshal buffer: we need more bytes for meta-info about the body
-			extra := int(float64(n) * .1)
-			b.MarshalBuf = make([]byte, n+extra)
-			b.selfBuffer = bufOnwerSelf
+		withSendBuffer(n)(b)
+		// Disk readers need the full cache-record buffer, including metadata.
+		// Encoder-owned bodies may only have their send buffer so far.
+		size := len(b.SendBuf) + len(b.SendBuf)/10
+		if b.selfBuffer == bufOnwerSelf {
+			if cap(b.MarshalBuf) < size {
+				b.MarshalBuf = make([]byte, size)
+			} else {
+				b.MarshalBuf = b.MarshalBuf[:size]
+			}
 		}
+	}
+}
+
+func withSendBuffer(n int) BodyOpt {
+	return func(b *Body) {
+		if n <= 0 || (b.selfBuffer == bufOnwerOthers && b.SendBuf != nil) {
+			return
+		}
+		if cap(b.SendBuf) < n {
+			b.SendBuf = make([]byte, n)
+		} else {
+			// A pooled buffer's capacity may come from a different packet limit.
+			// Its length must still enforce this writer's configured batch size.
+			b.SendBuf = b.SendBuf[:n]
+		}
+		b.selfBuffer = bufOnwerSelf
 	}
 }
 
@@ -78,7 +97,7 @@ func GetNewBufferBody(opts ...BodyOpt) *Body {
 		bodyCounterVec.WithLabelValues(b.caller, "pool", "get", "new").Inc()
 	}
 
-	if len(b.SendBuf) == 0 || len(b.MarshalBuf) == 0 {
+	if len(b.SendBuf) == 0 {
 		panic("no buffer set for new-buffer-body")
 	}
 

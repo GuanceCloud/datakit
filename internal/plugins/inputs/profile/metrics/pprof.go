@@ -96,6 +96,10 @@ func pprofCPUDuration(fileHeader *multipart.FileHeader) (durationNS int64, err e
 		return 0, fmt.Errorf("unable to resolve pprof file [%s] cpu metrics: %w", fileHeader.Filename, err)
 	}
 
+	return cpuDuration(cpuMetrics)
+}
+
+func cpuDuration(cpuMetrics map[string]*pprofQuantity) (int64, error) {
 	if cpuDuration, ok := cpuMetrics["cpu"]; ok {
 		unit, err := quantity.ParseUnit(quantity.Duration, cpuDuration.Unit)
 		if err != nil {
@@ -117,6 +121,10 @@ func liveHeapSummary(fileHeader *multipart.FileHeader) (liveHeapObjects, liveHea
 		return 0, 0, fmt.Errorf("unable to resolve pprof file [%s] allocs metrics: %w", fileHeader.Filename, err)
 	}
 
+	return liveHeapValues(allocMetrics)
+}
+
+func liveHeapValues(allocMetrics map[string]*pprofQuantity) (liveHeapObjects, liveHeapBytes int64, err error) {
 	if inuseObjects, ok := allocMetrics["inuse_objects"]; ok {
 		liveHeapObjects = inuseObjects.Value
 	}
@@ -141,6 +149,10 @@ func delayDurationNS(fileHeader *multipart.FileHeader) (durationNS int64, err er
 		return 0, fmt.Errorf("unable to resolve go pprof block metrics: %w", err)
 	}
 
+	return delayNanos(delayMetrics)
+}
+
+func delayNanos(delayMetrics map[string]*pprofQuantity) (durationNS int64, err error) {
 	if delay, ok := delayMetrics["delay"]; ok {
 		unit, err := quantity.ParseUnit(quantity.Duration, delay.Unit)
 		if err != nil {
@@ -189,8 +201,13 @@ func pprofSummary(r io.Reader) (map[string]*pprofQuantity, error) {
 		return nil, fmt.Errorf("unable to parse pprof: %w", err)
 	}
 
-	l.Debugf("prof: %s", prof)
+	return summarizeProfile(prof)
+}
 
+func summarizeProfile(prof *profile.Profile) (map[string]*pprofQuantity, error) {
+	if prof == nil {
+		return nil, fmt.Errorf("nil profile")
+	}
 	summaries := make(map[string]*pprofQuantity, len(prof.SampleType))
 
 	for _, valueType := range prof.SampleType {

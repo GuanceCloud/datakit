@@ -6,6 +6,8 @@
 // Package runtime wraps docker and CRI functions
 package runtime
 
+import "time"
+
 type ContainerRuntime interface {
 	ListContainers() ([]*Container, error)
 	ContainerStatus(id string) (*ContainerStatus, error)
@@ -27,6 +29,8 @@ type Container struct {
 	Envs    map[string]string
 	LogPath string
 
+	StartedAt time.Time // latest Docker start; zero means unavailable
+
 	CreatedAt      int64  // unit nanoseconds
 	RuntimeName    string // example: "crio"
 	RuntimeVersion string // example: "1.20.1"
@@ -47,6 +51,8 @@ type ContainerStatus struct {
 	Image   string
 	LogPath string
 	Envs    map[string]string
+
+	StartedAt time.Time // latest Docker start; zero means unavailable
 
 	CPULimitMillicores int64
 	MemoryLimitInBytes int64

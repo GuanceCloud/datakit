@@ -3,13 +3,12 @@
 // This product includes software developed at Guance Cloud (https://www.guance.com/).
 // Copyright 2021-present Guance, Inc.
 
-//go:build windows
-// +build windows
-
 package windowsremote
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -23,41 +22,92 @@ import (
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs/windowsremote/wmi/class"
 )
 
+type wmiConnection interface {
+	wmi.Queryer
+	Close() error
+}
+
 type winServer struct {
 	ip                     string
 	user, pw               string
 	host                   string
-	conn                   *wmi.SWbemServices
+	conn                   wmiConnection
 	CPU                    class.Win32_Processor
+	CPUs                   []class.Win32_Processor
+	ctx                    context.Context
+	closed                 bool
 	System                 class.Win32_OperatingSystem
 	Disk                   []class.Win32_LogicalDisk
 	Net                    []class.Win32_NetworkAdapterConfiguration
 	Process                []class.Process
-	EnableNetwork          []string
 	cpuPercent             float64
 	diskIOReadBytesPerSec  int64
 	diskIOWriteBytesPerSec int64
 	netRecvBytesPerSec     int64
 	netSendBytesPerSec     int64
 	tags                   map[string]string
-	lock                   sync.RWMutex
-	lastLogTime            time.Time
+	lock                   sync.Mutex
+	logs                   logCursor
 }
 
-func newServer(ip string, user, pw string) *winServer {
-	s := &winServer{ip: ip, user: user, pw: pw}
-	conn, err := initWmiClient(ip, user, pw)
-	if err != nil {
-		l.Errorf("initWmiClient ip:%s user=%s ,pw=%s error: %v", ip, user, pw, err)
+func (s *winServer) close() {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+	s.closed = true
+	s.disconnect()
+}
+
+func (s *winServer) idle() {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+	s.disconnect()
+}
+
+func (s *winServer) disconnect() {
+	if s.conn != nil {
+		_ = s.conn.Close()
+		s.conn = nil
+	}
+}
+
+func (s *winServer) connect() error {
+	if s.closed {
+		return context.Canceled
+	}
+	if err := s.ctx.Err(); err != nil {
+		return err
+	}
+	if s.conn != nil {
 		return nil
 	}
+	conn, err := initWmiClient(s.ctx, s.ip, s.user, s.pw)
+	if err != nil {
+		return err
+	}
 	s.conn = conn
-	return s
+	return nil
+}
+
+func (s *winServer) collectObject() []*point.Point {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+	if err := s.connect(); err != nil {
+		l.Warnf("WMI connect %s: %s", s.ip, err)
+		return nil
+	}
+	if err := s.loadMetadata(); err != nil {
+		l.Warnf("WMI metadata %s: %s", s.ip, err)
+		s.disconnect()
+		return nil
+	}
+	if err := s.collectInventory(); err != nil {
+		l.Warnf("WMI inventory %s: %s", s.ip, err)
+		s.disconnect()
+	}
+	return s.toObjectPoints()
 }
 
 func (s *winServer) toObjectPoints() []*point.Point {
-	s.lock.Lock()
-	defer s.lock.Unlock()
 	var pts []*point.Point
 	//组建hostinfo.
 	hostInfo := &HostInfo{
@@ -72,7 +122,7 @@ func (s *winServer) toObjectPoints() []*point.Point {
 		netRecvBytesPerSec:     s.netRecvBytesPerSec,
 		netSendBytesPerSec:     s.netSendBytesPerSec,
 	}
-	hostMate := HostMetaInfo{
+	hostMeta := HostMetaInfo{
 		HostName:        strings.ToLower(s.System.CSName),
 		BootTime:        uint64(s.System.LastBootUpTime.UnixMilli() / 1000),
 		OS:              "windows",
@@ -83,25 +133,26 @@ func (s *winServer) toObjectPoints() []*point.Point {
 		Arch:            s.System.OSArchitecture,
 	}
 
-	hostInfo.HostMeta = &hostMate
+	hostInfo.HostMeta = &hostMeta
 
 	used := s.System.TotalVisibleMemorySize - s.System.FreePhysicalMemory
-	perent := float64(used) / float64(s.System.TotalVisibleMemorySize)
+	usedPercent := 0.0
+	if s.System.TotalVisibleMemorySize > 0 {
+		usedPercent = 100 * float64(used) / float64(s.System.TotalVisibleMemorySize)
+	}
 	mem := &MemInfo{
 		MemoryTotal: s.System.TotalVisibleMemorySize * 1024,
 		SwapTotal:   s.System.TotalVirtualMemorySize * 1024,
-		usedPercent: perent,
+		usedPercent: usedPercent,
 	}
 	hostInfo.Mem = mem
-	cpu := &CPUInfo{
-		Vendor:    s.CPU.Manufacturer,
-		Module:    s.CPU.Name,
-		Cores:     int32(s.CPU.NumberOfLogicalProcessors),
-		Mhz:       float64(s.CPU.MaxClockSpeed),
-		CacheSize: int32(s.CPU.L2CacheSize + s.CPU.L3CacheSize),
-		Flags:     "",
+	for _, cpu := range s.CPUs {
+		hostInfo.CPU = append(hostInfo.CPU, &CPUInfo{
+			Vendor: cpu.Manufacturer, Module: cpu.Name,
+			Cores: int32(cpu.NumberOfLogicalProcessors), Mhz: float64(cpu.MaxClockSpeed),
+			CacheSize: int32(cpu.L2CacheSize + cpu.L3CacheSize),
+		})
 	}
-	hostInfo.CPU = append(hostInfo.CPU, cpu)
 	for i, adapter := range s.Net {
 		v4, v6, _ := classifyIPs(adapter.IPAddress)
 		ip4, ip6 := "", ""
@@ -125,7 +176,7 @@ func (s *winServer) toObjectPoints() []*point.Point {
 		}
 		hostInfo.Net = append(hostInfo.Net, net)
 	}
-	total, userd := uint64(0), uint64(0)
+	total, usedTotal := uint64(0), uint64(0)
 	for _, logicalDisk := range s.Disk {
 		disk := &DiskInfo{
 			Device:     logicalDisk.DeviceID,
@@ -135,11 +186,14 @@ func (s *winServer) toObjectPoints() []*point.Point {
 			Opts:       "",
 		}
 		total += logicalDisk.Size
-		userd += logicalDisk.Size - logicalDisk.FreeSpace
+		usedTotal += logicalDisk.Size - logicalDisk.FreeSpace
 		hostInfo.Disk = append(hostInfo.Disk, disk)
 	}
 
-	diskUsedPercent := float64(userd) / float64(total)
+	diskUsedPercent := 0.0
+	if total > 0 {
+		diskUsedPercent = 100 * float64(usedTotal) / float64(total)
+	}
 	message := &HostObjectMessage{
 		Host:       hostInfo,
 		Collectors: nil,
@@ -188,79 +242,67 @@ func (s *winServer) toObjectPoints() []*point.Point {
 	return pts
 }
 
-func (s *winServer) beginCollectObject() {
-	s.lock.Lock()
-	defer s.lock.Unlock()
-	defer func() {
-		if err := recover(); err != nil {
-			l.Errorf("err:%v", err)
-			// 捕捉到异常 尝试重连
-			s.conn, err = initWmiClient(s.ip, s.user, s.pw)
-			if err != nil {
-				l.Errorf("initWmiClient ip:%s error: %v", s.ip, err)
-			}
-		}
-	}()
-	// 同步进行 因为单个wmi连接不允许并行查询多个class。
+func (s *winServer) loadMetadata() error {
 	cpus, err := wmi.QueryProcessors(s.conn)
 	if err != nil {
-		l.Errorf("wmi query cpu error: %s", err)
-	} else {
-		s.CPU = cpus[0]
+		return err
 	}
-
 	systems, err := wmi.QueryOperatingSystem(s.conn)
 	if err != nil {
-		l.Errorf("wmi query system error: %s", err)
-	} else {
-		s.System = systems[0]
-		s.host = strings.ToLower(s.System.CSName)
+		return err
 	}
+	s.CPUs, s.CPU = cpus, cpus[0]
+	s.CPU.NumberOfLogicalProcessors = 0
+	for _, cpu := range cpus {
+		s.CPU.NumberOfLogicalProcessors += cpu.NumberOfLogicalProcessors
+	}
+	s.System = systems[0]
+	s.host = strings.ToLower(s.System.CSName)
+	return nil
+}
 
-	network, err := wmi.QueryNetworkAdapterConfiguration(s.conn)
-	if err != nil {
-		l.Errorf("wmi query network adapter configuration error: %s", err)
-	} else {
-		s.Net = network
-		// network 需要收集已经打开的网卡的Name，没有打开的 不采集其指标信息。
-		s.EnableNetwork = []string{}
-		for _, net := range network {
-			l.Debugf("add network Description: %s", net.Description)
-			s.EnableNetwork = append(s.EnableNetwork, net.Description)
-		}
-	}
-
-	disk, err := wmi.QueryDisk(s.conn)
-	if err != nil {
-		l.Errorf("wmi query disk error: %s", err)
-	} else {
-		s.Disk = disk
-	}
-
-	process, err := wmi.QueryProcess(s.conn)
-	if err != nil {
-		l.Errorf("wmi query process error: %s", err)
-	} else {
-		l.Debugf("get process len=$d", len(process))
-		s.Process = process
-	}
+func (s *winServer) collectInventory() error {
+	var networkErr, diskErr, processErr error
+	s.Net, networkErr = wmi.QueryNetworkAdapterConfiguration(s.conn)
+	s.Disk, diskErr = wmi.QueryDisk(s.conn)
+	s.Process, processErr = wmi.QueryProcess(s.conn)
+	return errors.Join(networkErr, diskErr, processErr)
 }
 
 func (s *winServer) collectMetric(now time.Time) []*point.Point {
 	s.lock.Lock()
 	defer s.lock.Unlock()
+	if err := s.connect(); err != nil {
+		l.Warnf("WMI connect %s: %s", s.ip, err)
+		return nil
+	}
+	if s.host == "" {
+		if err := s.loadMetadata(); err != nil {
+			l.Warnf("WMI inventory %s: %s", s.ip, err)
+			s.disconnect()
+			return nil
+		}
+	}
 	var pts []*point.Point
+	var queryErr error
+	defer func() {
+		if queryErr != nil {
+			s.disconnect()
+		}
+	}()
 	// cpu
 	perCPU, err := wmi.QueryPerfOSProcessor(s.conn)
 	if err != nil {
+		queryErr = err
 		l.Errorf("wmi query percpu error: %s", err)
 	} else {
-		s.cpuPercent = float64(perCPU[0].PercentProcessorTime) / 100
+		s.cpuPercent = float64(perCPU[0].PercentProcessorTime)
 		pts = append(pts, perCPU[0].ToPoint(s.host, &s.CPU))
 	}
 	// disk
 	disks, err := wmi.QueryDisk(s.conn)
 	if err != nil {
+		queryErr = err
 		l.Errorf("wmi query disk error: %s", err)
 	} else {
 		s.Disk = disks
@@ -269,37 +311,56 @@ func (s *winServer) collectMetric(now time.Time) []*point.Point {
 		}
 	}
 	// diskio
-	disdios, err := wmi.QueryPerOSDisk(s.conn)
+	diskIOs, err := wmi.QueryPerOSDisk(s.conn)
+	if err != nil {
+		queryErr = err
+		l.Warnf("WMI diskio %s: %s", s.ip, err)
+	}
+	rawDisks, rawErr := wmi.QueryRawDisk(s.conn)
+	if rawErr != nil {
+		queryErr = rawErr
+		l.Warnf("WMI raw diskio %s: %s", s.ip, rawErr)
+	}
 	diskReadPerSec, diskWritePerSec := int64(0), int64(0)
-	for _, diskio := range disdios {
-		diskReadPerSec += int64(diskio.DiskReadsPersec)
-		diskWritePerSec += int64(diskio.DiskWritesPersec)
-		pts = append(pts, diskio.ToPoint(s.host))
+	for _, diskio := range diskIOs {
+		diskReadPerSec += int64(diskio.DiskReadBytesPersec)
+		diskWritePerSec += int64(diskio.DiskWriteBytesPersec)
+		pt := diskio.ToPoint(s.host)
+		for _, raw := range rawDisks {
+			if raw.Name == diskio.Name {
+				pt.SetKVs(raw.KVs()...)
+				break
+			}
+		}
+		pts = append(pts, pt)
 	}
 	s.diskIOReadBytesPerSec = diskReadPerSec
 	s.diskIOWriteBytesPerSec = diskWritePerSec
 	// mem.
 	system, err := wmi.QueryOperatingSystem(s.conn)
 	if err != nil {
+		queryErr = err
 		l.Errorf("wmi query system error: %s", err)
 	} else {
+		s.System = system[0]
 		pts = append(pts, system[0].ToMemPoint(s.host))
 	}
 	// net.
-	netSendSec, netRecvSev := int64(0), int64(0)
-	for _, name := range s.EnableNetwork {
-		networkInterface, err := wmi.QueryNetworkInterface(s.conn, name)
-		if err != nil {
-			l.Errorf("wmi query network interface error: %s", err)
-		} else {
-			netSendSec += int64(networkInterface.BytesSentPersec)
-			netRecvSev += int64(networkInterface.BytesReceivedPersec)
-			pts = append(pts, networkInterface.ToPoint(s.host))
+	netSendSec, netRecvSec := int64(0), int64(0)
+	networks, err := wmi.QueryNetworkInterfaces(s.conn)
+	if err != nil {
+		queryErr = err
+		l.Warnf("WMI network %s: %s", s.ip, err)
+	} else {
+		for _, network := range networks {
+			netSendSec += int64(network.BytesSentPersec)
+			netRecvSec += int64(network.BytesReceivedPersec)
+			pts = append(pts, network.ToPoint(s.host))
 		}
 	}
 
 	s.netSendBytesPerSec = netSendSec
-	s.netRecvBytesPerSec = netRecvSev
+	s.netRecvBytesPerSec = netRecvSec
 	// -- 设置统一的时间
 	for _, pt := range pts {
 		pt.SetTime(now)
@@ -315,38 +376,23 @@ func (s *winServer) collectMetric(now time.Time) []*point.Point {
 	return pts
 }
 
-func (s *winServer) collectLog() []*point.Point {
+func (s *winServer) collectLog(feed func([]*point.Point) error) {
 	s.lock.Lock()
 	defer s.lock.Unlock()
-	var pts []*point.Point
-	if s.lastLogTime.IsZero() {
-		s.lastLogTime = time.Now().Add(-60 * time.Second)
+	if err := s.connect(); err != nil {
+		l.Warnf("WMI connect %s: %s", s.ip, err)
+		return
 	}
-	events, err := wmi.QueryLogEvent(s.conn, s.lastLogTime)
+	err := s.logs.collect(time.Now(), func(from, until time.Time, first, last uint64) ([]class.Win32_NTLogEvent, error) {
+		events, err := wmi.QueryLogEvent(s.conn, from, until, first, last)
+		if err != nil && !errors.Is(err, wmi.ErrResultLimit) {
+			s.disconnect()
+		}
+		return events, err
+	}, feed, s.tags)
 	if err != nil {
-		l.Errorf("wmi query log error: %s", err)
-		return pts
+		l.Warnf("WMI logging %s: %s", s.ip, err)
 	}
-	s.lastLogTime = time.Now()
-	for _, event := range events {
-		pts = append(pts, event.ToPoint(s.tags))
-	}
-	return pts
-}
-
-func initWmiClient(ip, user, pw string) (conn *wmi.SWbemServices, err error) {
-	s, err := wmi.InitializeSWbemServices(&wmi.Client{
-		NonePtrZero:         false,
-		PtrNil:              false,
-		AllowMissingFields:  true,
-		SWbemServicesClient: nil,
-	}, []interface{}{ip, "root\\cimv2", user, pw})
-	if err != nil {
-		wmiConnCount.WithLabelValues("err").Add(1)
-		return nil, err
-	}
-	wmiConnCount.WithLabelValues("ok").Add(1)
-	return s, nil
 }
 
 func classifyIPs(ips []string) (ipv4s []string, ipv6s []string, invalidIPs []string) {

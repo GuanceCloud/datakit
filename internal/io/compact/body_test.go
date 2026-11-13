@@ -495,8 +495,8 @@ func TestBodyCacheData(t *T.T) {
 			t.Logf("buf(): %p/%d", b.Buf(), len(b.Buf()))
 			t.Logf("payload: %p/%d", b.CacheData.Payload, len(b.CacheData.Payload))
 
-			assert.Equal(t, len(b.SendBuf), cap(b.SendBuf))       // b.sendBuf should always equal to it's cap
-			assert.Equal(t, len(b.MarshalBuf), cap(b.MarshalBuf)) // b.sendBuf should always equal to it's cap
+			assert.Equal(t, w.batchBytesSize, len(b.SendBuf))
+			assert.LessOrEqual(t, len(b.Buf()), w.batchBytesSize)
 
 			// b.buf() should point to b.sendBuf
 			assert.Equal(t, b.SendBuf[:len(b.Buf())], b.Buf())
@@ -527,8 +527,8 @@ func TestBodyCacheData(t *T.T) {
 			t.Logf("marshal-buf: %p?/%d", b.MarshalBuf, len(b.MarshalBuf))
 			t.Logf("pb: %p?/%d", pb, len(pb))
 
-			assert.Equal(t, len(b.SendBuf), cap(b.SendBuf))       // b.sendBuf should always equal to it's cap
-			assert.Equal(t, len(b.MarshalBuf), cap(b.MarshalBuf)) // b.sendBuf should always equal to it's cap
+			assert.Equal(t, w.batchBytesSize, len(b.SendBuf))
+			assert.GreaterOrEqual(t, len(b.MarshalBuf), len(pb))
 
 			// b.buf() should point to b.sendBuf
 			assert.Equal(t, b.MarshalBuf[:len(pb)], pb)

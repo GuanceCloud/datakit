@@ -61,6 +61,7 @@ type GoProfiler struct {
 	deltaCache       *profileDeltaCache
 	deltaClosed      bool
 	validateResponse bool
+	maxProfileFields int
 	input            *Input
 }
 
@@ -69,6 +70,7 @@ type profileData struct {
 	buf       *bytes.Buffer
 	startTime time.Time
 	endTime   time.Time
+	goMetrics [][2]any
 }
 
 type valueType struct {
@@ -396,7 +398,7 @@ func (g *GoProfiler) pullProfileItem(
 	var current *pprofile.Profile
 	var decoded []byte
 	if g.validateResponse {
-		current, decoded, err = parseBoundedProfile(buf.Bytes(), g.input.GetBodySizeLimit())
+		current, decoded, err = parseBoundedProfile(buf.Bytes(), g.input.GetBodySizeLimit(), g.maxProfileFields)
 		if err != nil {
 			return nil, err
 		}
@@ -433,13 +435,22 @@ func (g *GoProfiler) pullProfileItem(
 			return nil, nil
 		}
 
-		// calculate delta
-		deltaProfile, err := getDeltaProfile(prevProf, curProf, item.deltaValues)
+		// Kubernetes retains independent wire bytes, so both parsed inputs are
+		// disposable. Static pull retains curProf as its next baseline.
+		merge := pprofile.Merge
+		if g.deltaCache != nil {
+			merge = pprofile.MergeOwned
+		}
+		startTime = time.UnixMicro(prevProf.TimeNanos / 1000)
+		endTime = time.UnixMicro(curProf.TimeNanos / 1000)
+		timestamp := curProf.TimeNanos
+		durationNanos := curProf.TimeNanos - prevProf.TimeNanos
+		deltaProfile, err := getDeltaProfileWithMerge(prevProf, curProf, item.deltaValues, merge)
 		if err != nil {
 			return nil, fmt.Errorf("diff profile error: %w", err)
 		}
-		deltaProfile.TimeNanos = curProf.TimeNanos
-		deltaProfile.DurationNanos = curProf.TimeNanos - prevProf.TimeNanos
+		deltaProfile.TimeNanos = timestamp
+		deltaProfile.DurationNanos = durationNanos
 		deltaBuf := &bytes.Buffer{}
 		if err := deltaProfile.Write(deltaBuf); err != nil {
 			return nil, fmt.Errorf("write delta profile failed: %w", err)
@@ -448,8 +459,9 @@ func (g *GoProfiler) pullProfileItem(
 		return &profileData{
 			fileName:  item.fileName,
 			buf:       deltaBuf,
-			startTime: time.UnixMicro(prevProf.TimeNanos / 1000),
-			endTime:   time.UnixMicro(curProf.TimeNanos / 1000),
+			startTime: startTime,
+			endTime:   endTime,
+			goMetrics: g.profileMetrics(profileType, deltaProfile, endTime.Sub(startTime)),
 		}, nil
 	}
 
@@ -458,7 +470,21 @@ func (g *GoProfiler) pullProfileItem(
 		buf:       buf,
 		startTime: startTime,
 		endTime:   endTime,
+		goMetrics: g.profileMetrics(profileType, current, endTime.Sub(startTime)),
 	}, nil
+}
+
+func (g *GoProfiler) profileMetrics(kind string, parsed *pprofile.Profile, duration time.Duration) [][2]any {
+	if !g.input.GenerateMetrics || parsed == nil {
+		return nil
+	}
+	values, err := metrics.GoProfileMetrics(kind, parsed, duration)
+	if err != nil {
+		// Metrics are optional; keep the existing upload-side fallback on errors.
+		log.Warnf("summarize %s profile: %s", kind, err)
+		return nil
+	}
+	return values
 }
 
 func cloneURLValues(values url.Values) url.Values {
@@ -594,6 +620,12 @@ func TLSConfig(caFile, certFile, keyFile string) (*tls.Config, error) {
 // getDeltaProfile computes the delta profile
 // refer: https://github.com/DataDog/dd-trace-go/blob/153cabf0e3df707a9c779b43d3aec13fd79066b0/profiler/internal/pprofutils/delta.go#L32
 func getDeltaProfile(a, b *pprofile.Profile, sampleTypes []valueType) (*pprofile.Profile, error) {
+	return getDeltaProfileWithMerge(a, b, sampleTypes, pprofile.Merge)
+}
+
+func getDeltaProfileWithMerge(a, b *pprofile.Profile, sampleTypes []valueType,
+	merge func([]*pprofile.Profile) (*pprofile.Profile, error),
+) (*pprofile.Profile, error) {
 	ratios := make([]float64, len(a.SampleType))
 
 	found := 0
@@ -613,7 +645,7 @@ func getDeltaProfile(a, b *pprofile.Profile, sampleTypes []valueType) (*pprofile
 		return nil, fmt.Errorf("failed scaling profile a %w", err)
 	}
 
-	delta, err := pprofile.Merge([]*pprofile.Profile{a, b})
+	delta, err := merge([]*pprofile.Profile{a, b})
 	if err != nil {
 		return nil, err
 	}

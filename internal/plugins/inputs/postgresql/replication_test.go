@@ -66,9 +66,11 @@ type replicationTestRows struct {
 	columns []string
 	data    [][]any
 	index   int
+	err     error
 }
 
 func (r *replicationTestRows) Close()                     {}
+func (r *replicationTestRows) Err() error                 { return r.err }
 func (r *replicationTestRows) Columns() ([]string, error) { return r.columns, nil }
 func (r *replicationTestRows) Next() bool {
 	if r.index >= len(r.data) {

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,11 +25,16 @@ import (
 	"github.com/kardianos/service"
 	hostutil "github.com/shirou/gopsutil/host"
 	"go.uber.org/atomic"
+	"golang.org/x/mod/semver"
 
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/artifact"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/cmds"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/downloader"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/httpapi"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/httpcli"
 	dkservice "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/service"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/version"
 )
 
 type pingInfo struct {
@@ -66,6 +72,16 @@ func withForce(on bool) upgradeOpt {
 	return func(uo *upgradeOptions) {
 		uo.force = on
 	}
+}
+
+// CI testing versions use <version>-testing_<branch>. Branch names identify
+// builds, but do not order releases. Preserve the exact version for signatures.
+func releaseSemver(v string) string {
+	v = strings.TrimPrefix(v, "v")
+	if base, branch, ok := strings.Cut(v, "-testing_"); ok && branch != "" {
+		v = base + "-testing"
+	}
+	return "v" + v
 }
 
 func (u *upgraderImpl) upgrade(opts ...upgradeOpt) error {
@@ -119,11 +135,22 @@ func (u *upgraderImpl) upgrade(opts ...upgradeOpt) error {
 			l.Warnf("OS may not meet v2 requirements: %s. Upgrade will proceed, but the installer may reject this host.", msg)
 		}
 
-		onlineVer, err := cmds.GetOnlineVersions(baseURL, u.c.Proxy, 30*time.Second)
+		onlineVer, err := u.verifiedOnlineVersion(baseURL)
 		if err != nil {
 			return uhttp.Errorf(httpapi.ErrUpgradeFailed, "unable to get online version: %s", err)
 		}
 
+		if !uo.force {
+			current := releaseSemver(dkv.Content.Version)
+			target := releaseSemver(onlineVer.VersionString)
+			if !semver.IsValid(current) || !semver.IsValid(target) {
+				return fmt.Errorf("cannot compare current and signed release versions")
+			}
+			if semver.Compare(target, current) < 0 {
+				return fmt.Errorf("refusing automatic downgrade from %s to %s", dkv.Content.Version, onlineVer.VersionString)
+			}
+		}
+		uo.version = onlineVer.VersionString
 		scriptBase = baseURL
 
 		if uo.force {
@@ -227,50 +254,32 @@ func (u *upgraderImpl) saveUpgradeScript(downloadURL, version string) (string, e
 		downloadURL = fmt.Sprintf("%s/install%s.sh", downloadURL, verSuffix)
 	}
 
-	f, err := os.CreateTemp(u.c.InstallDir, fmt.Sprintf("tmp-dk-upgrader-*%s", scriptExt))
+	cli, err := u.artifactClient()
 	if err != nil {
-		return "", uhttp.Errorf(httpapi.ErrUpgradeFailed,
-			"unable to create Datakit temporary setup script file: %s",
-			err)
+		return "", err
 	}
-	defer f.Close() //nolint
-
+	verified, err := downloader.FetchVerified(cli, downloadURL, artifact.Identity{
+		Kind: "script", Version: version, OS: artifact.AnyPlatform, Arch: artifact.AnyPlatform})
+	if err != nil {
+		return "", fmt.Errorf("verify upgrade script: %w", err)
+	}
+	defer verified.Close() //nolint:errcheck
+	f, err := os.CreateTemp(u.c.InstallDir, "tmp-dk-upgrader-*"+scriptExt)
+	if err != nil {
+		return "", err
+	}
 	fileABSPath, err := filepath.Abs(f.Name())
 	if err != nil {
-		return "", uhttp.Errorf(httpapi.ErrUpgradeFailed,
-			"unable to get setup file absolute path: %s", err)
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+		return "", err
 	}
-
-	if err := f.Truncate(0); err != nil {
-		return "", uhttp.Errorf(httpapi.ErrUpgradeFailed,
-			"unable to truncate DK setup temp file %s: %s",
-			fileABSPath,
-			err.Error())
+	_, copyErr := io.Copy(f, verified)
+	closeErr := f.Close()
+	if err := errors.Join(copyErr, closeErr); err != nil {
+		_ = os.Remove(f.Name())
+		return "", err
 	}
-
-	l.Infof("download script from %s", downloadURL)
-	resp, err := http.Get(downloadURL) // nolint:gosec
-	if err != nil {
-		return "", uhttp.Errorf(httpapi.ErrUpgradeFailed,
-			"unable to download script file %s: %s",
-			downloadURL,
-			err)
-	}
-
-	if resp.StatusCode/100 != 2 {
-		return "", uhttp.Errorf(httpapi.ErrUpgradeFailed,
-			"unable to download script file %s: resonse status: %s",
-			downloadURL,
-			resp.Status)
-	}
-	defer resp.Body.Close() // nolint:errcheck
-
-	if n, err := io.Copy(f, resp.Body); err != nil {
-		return "", uhttp.Errorf(httpapi.ErrUpgradeFailed, "io.Copy(%s): %s", fileABSPath, err)
-	} else {
-		l.Infof("save %s(bytes: %d)", fileABSPath, n)
-	}
-
 	return fileABSPath, nil
 }
 
@@ -540,4 +549,44 @@ func (u *upgraderImpl) fetchCurrentDKVersion() (*pingInfo, error) {
 	}
 
 	return &pi, nil
+}
+
+func (u *upgraderImpl) artifactClient() (*http.Client, error) {
+	opt := &httpcli.Options{}
+	if u.c.Proxy != "" {
+		proxyURL, err := url.Parse(u.c.Proxy)
+		if err != nil {
+			return nil, err
+		}
+		opt.ProxyURL = proxyURL
+	}
+	client := httpcli.Cli(opt)
+	client.Timeout = 30 * time.Second
+	return client, nil
+}
+
+func (u *upgraderImpl) verifiedOnlineVersion(baseURL string) (*version.VerInfo, error) {
+	baseURL = strings.TrimRight(cmds.CanonicalInstallBaseURL(baseURL), "/")
+	cli, err := u.artifactClient()
+	if err != nil {
+		return nil, err
+	}
+	file, err := downloader.FetchVerified(cli, baseURL+"/version", artifact.Identity{
+		Kind: "version", OS: artifact.AnyPlatform, Arch: artifact.AnyPlatform})
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close() //nolint:errcheck
+	var info version.VerInfo
+	if err := json.NewDecoder(file).Decode(&info); err != nil {
+		return nil, err
+	}
+	if info.VersionString != file.Identity.Version {
+		return nil, fmt.Errorf("release version differs from signed metadata")
+	}
+	if err := info.Parse(); err != nil {
+		return nil, err
+	}
+	info.DownloadURL = baseURL
+	return &info, nil
 }

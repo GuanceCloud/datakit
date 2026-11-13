@@ -28,6 +28,19 @@
 
 例外：Linux 和 Windows 使用支持回退的新脚本时，可设置 `DK_ALLOW_V1_FALLBACK=1`，在系统不兼容 `2.x` 时自动转用 `1.x` 安装/升级。
 
+## 安装制品校验 {#artifact-verification}
+
+支持签名校验的安装器默认验证 HTTPS 证书，并在解包、覆盖或执行前验证 DataKit 安装包及其安装升级链制品的 RSA/SHA-256 数字签名、版本、平台、大小和 SHA-256 摘要。签名无效、缺失，或证书不可信时会停止相应安装操作，不会自动跳过验证。私有 HTTPS 镜像应将企业 CA 加入操作系统信任库。
+
+Linux/macOS 的安装脚本需要 `openssl`；Windows 使用系统 .NET。首次执行的安装脚本必须通过可信渠道取得：后续验签不能证明这个最初脚本自身可信。已有可信 Upgrader 会先验证版本信息和升级脚本，再执行升级；自动升级拒绝版本回退，明确指定版本的人工操作仍可安装已签名的旧版本。
+
+私有镜像需要完整保留每个制品的 `.manifest` 和 `.manifest.sig` 文件。签名校验使用构建时固定的发布公钥，不信任镜像提供的新公钥，也不提供运行时关闭校验的选项。没有签名的旧制品不能由新安装器安装，需要发布方补签或使用独立管理的旧版本安装流程。不要将这种旧流程当作校验失败后的自动重试。
+
+显式设置 `DK_ALLOW_V1_FALLBACK=1` 后，系统不兼容 `2.x` 时会转入独立的 `1.x` 安装链，该链路不受上述签名校验保护；签名校验失败不会触发回退。
+
+共享 `data.tar.gz`、APM launcher、Java/PHP 资源暂不要求数字签名，继续使用原有下载流程，无需补签。签名范围包含 DataKit 安装包（含 Lite/ELinker）及 installer、Upgrader、安装脚本和版本信息。共享资源仍依赖下载渠道和受控离线分发的可信性；签名不能防止发布私钥或构建系统本身失陷。
+
+
 ## 注册/登陆<<<custom_key.brand_name>>> {#regist-login}
 
 浏览器访问 [<<<custom_key.brand_name>>>注册入口](https://auth.<<<custom_key.brand_main_domain>>>/redirectpage/register){:target="_blank"}，填写对应信息之后，即可[登陆<<<custom_key.brand_name>>>](https://console.<<<custom_key.brand_main_domain>>>/pageloading/login){:target="_blank"}

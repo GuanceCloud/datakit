@@ -541,17 +541,20 @@ func (dw *Dataway) initEndpoints() error {
 func (dw *Dataway) doGroupPoints(ptg *ptGrouper, cat point.Category, points []*point.Point) {
 	for _, pt := range points {
 		// clear kvs for current pt
-		ptg.kvarr = ptg.kvarr[:0]
 		ptg.extKVs = ptg.extKVs[:0]
 
 		ptg.pt = pt
 		ptg.cat = cat
 
-		tv := ptg.sinkHeaderValue(dw.globalTags, dw.GlobalCustomerKeys)
-
-		l.Debugf("add point to group %q", tv)
-
-		ptg.groupedPts[tv] = append(ptg.groupedPts[tv], pt)
+		key := ptg.sinkHeaderBytes(dw.globalTags, dw.GlobalCustomerKeys)
+		group := ptg.groupedPts[string(key)]
+		if group == nil {
+			// Copy the key only on a new group: scratch storage is reused per point.
+			group = &groupedPoints{}
+			ptg.groupedPts[string(key)] = group
+			l.Debugf("new point group %q", key)
+		}
+		group.points = append(group.points, pt)
 	}
 }
 
@@ -585,11 +588,11 @@ func (dw *Dataway) GroupPointsBySinkHeader(cat point.Category, points []*point.P
 
 	headerKey := dw.sinkHeaderKey()
 	groups := make([]SinkPointGroup, 0, len(ptg.groupedPts))
-	for headerValue, pts := range ptg.groupedPts {
+	for headerValue, group := range ptg.groupedPts {
 		groups = append(groups, SinkPointGroup{
 			HeaderKey:   headerKey,
 			HeaderValue: headerValue,
-			Points:      []*point.Point(pts),
+			Points:      group.points,
 		})
 	}
 
@@ -652,9 +655,9 @@ func (dw *Dataway) Write(opts ...compact.WriteOption) error {
 		dw.groupPoints(ptg, w.Category, w.Points)
 
 		headerKey := dw.sinkHeaderKey()
-		for k, points := range ptg.groupedPts {
+		for k, group := range ptg.groupedPts {
 			compact.WithHTTPHeader(headerKey, k)(w)
-			compact.WithPoints(points)(w)
+			compact.WithPoints(group.points)(w)
 
 			if err := w.BuildPointsBody(); err != nil {
 				return err

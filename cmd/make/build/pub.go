@@ -237,6 +237,11 @@ func PubDatakit() error {
 		basics = append(basics, ossFile{installerExeWithVer, path.Join(DistDir, ReleaseType, installerExe)})
 	}
 
+	basics, err := signReleaseArtifacts(basics)
+	if err != nil {
+		return fmt.Errorf("sign release artifacts: %w", err)
+	}
+
 	ossfiles := addOSSFiles(ossCli.WorkDir, basics)
 
 	// test if all file ok before uploading

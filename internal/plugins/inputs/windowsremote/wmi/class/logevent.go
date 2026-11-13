@@ -3,9 +3,6 @@
 // This product includes software developed at Guance Cloud (https://www.guance.com/).
 // Copyright 2021-present Guance, Inc.
 
-//go:build windows
-// +build windows
-
 package class
 
 import (
@@ -25,7 +22,7 @@ type Win32_NTLogEvent struct {
 	ComputerName     string    // 生成事件的计算机名称.
 	EventCode        uint16    // 事件 ID（如 1000 表示应用程序错误）.
 	EventIdentifier  uint32    // 系统范围内唯一的事件标识符.
-	EventType        uint8     // 事件类型（1=错误，2=警告，4=信息）.
+	EventType        uint8     // 事件类型（1=错误，2=警告，3=信息，4=审计成功，5=审计失败）.
 	InsertionStrings []string  // 事件消息中的动态插入字符串.
 	Logfile          string    // 所属日志类型（Application/System/Security）.
 	Message          string    // 完整事件描述（包含动态参数）.

@@ -1,6 +1,6 @@
 variables:
   PROJECT: "datakit"
-  CI_VERSION: "2.18.0"
+  CI_VERSION: "2.19.0"
   CI_TESTING_VERSION: $CI_VERSION-testing_$CI_COMMIT_BRANCH
   DCA_CI_VERSION: "0.5.0"
   DCA_CI_TESTING_VERSION: $DCA_CI_VERSION-testing_$CI_COMMIT_BRANCH
@@ -185,6 +185,16 @@ ut-datakit-testing:
   tags:
     - cloudcare-ft
 
+# Configure separate production/testing signing keys as GitLab File variables.
+# See docs/artifact-signing.md; ordinary test jobs do not need release keys.
+.artifact-signing:
+  script:
+    - &check_artifact_signing |
+      if [ ! -s "${DK_RELEASE_PUBLIC_KEYS_FILE:-}" ] || [ ! -s "${DK_RELEASE_SIGNING_KEY_FILE:-}" ]; then
+        echo 'Configure DK_PROD_PUBLIC_KEYS_FILE/DK_PROD_PRIVATE_KEY_FILE or DK_TEST_PUBLIC_KEYS_FILE/DK_TEST_PRIVATE_KEY_FILE as GitLab File variables for this release job.' >&2
+        exit 1
+      fi
+
 release-testing-guance: # release testing packages to guance
   variables:
     PIPELINE_JIT_ENABLED: "1"
@@ -195,6 +205,9 @@ release-testing-guance: # release testing packages to guance
     - testing
     - /^testing-.*$/
   script:
+    - export DK_RELEASE_PUBLIC_KEYS_FILE="${DK_TEST_PUBLIC_KEYS_FILE:-}"
+    - export DK_RELEASE_SIGNING_KEY_FILE="${DK_TEST_PRIVATE_KEY_FILE:-}"
+    - *check_artifact_signing
     - export AWS_ACCESS_KEY_ID="$TESTING_AWS_ACCESS_KEY_ID"
     - export AWS_SECRET_ACCESS_KEY="$TESTING_AWS_SECRET_ACCESS_KEY"
     # building && publish testing
@@ -237,6 +250,9 @@ release-testing-tw: # release testing packages to truewatch
     - testing
     - /^testing-.*$/
   script:
+    - export DK_RELEASE_PUBLIC_KEYS_FILE="${DK_TEST_PUBLIC_KEYS_FILE:-}"
+    - export DK_RELEASE_SIGNING_KEY_FILE="${DK_TEST_PRIVATE_KEY_FILE:-}"
+    - *check_artifact_signing
     - export AWS_ACCESS_KEY_ID="$TESTING_AWS_ACCESS_KEY_ID"
     - export AWS_SECRET_ACCESS_KEY="$TESTING_AWS_SECRET_ACCESS_KEY"
     # building && publish testing
@@ -277,6 +293,9 @@ release-prod-guance: # CI for guance packages
   except: # disable CI on tag push
     - tags
   script:
+    - export DK_RELEASE_PUBLIC_KEYS_FILE="${DK_PROD_PUBLIC_KEYS_FILE:-}"
+    - export DK_RELEASE_SIGNING_KEY_FILE="${DK_PROD_PRIVATE_KEY_FILE:-}"
+    - *check_artifact_signing
     # For guance building
     - make clean
     - export OSS_HOST="$OSS_HOST_PROD"
@@ -320,6 +339,9 @@ release-prod-tw: # CI for truewatch packages
   except: # disable CI on tag push
     - tags
   script:
+    - export DK_RELEASE_PUBLIC_KEYS_FILE="${DK_PROD_PUBLIC_KEYS_FILE:-}"
+    - export DK_RELEASE_SIGNING_KEY_FILE="${DK_PROD_PRIVATE_KEY_FILE:-}"
+    - *check_artifact_signing
     - export OSS_HOST="$OSS_HOST_TW"
     - export OSS_BUCKET="$OSS_BUCKET_TW"
     - export OSS_ACCESS_KEY="$OSS_ACCESS_KEY_TW"

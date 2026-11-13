@@ -312,11 +312,18 @@ var curArchs []string
 
 func Compile() error {
 	start := time.Now()
+	trustedKeys, err := artifactPublicKeys()
+	if err != nil {
+		return err
+	}
 
 	if err := prepare(); err != nil {
 		return err
 	}
 
+	if err := os.WriteFile(filepath.Join(DistDir, ReleaseType, "artifact-public-keys"), []byte(trustedKeys), 0o600); err != nil {
+		return err
+	}
 	curArchs = ParseArchs(Archs)
 	l.Debugf("curArchs = %v", curArchs)
 
@@ -506,6 +513,12 @@ func compileArch(bin, goos, goarch, dir, mainEntranceFile, tags string) error {
 		"-X gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/cmds.StaticCDN=%s "+
 		"-X gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit.BrandDomain=%s ",
 		isLite, isELinker, InputsReleaseType, ReleaseVersion, brand(Brand).staticURL(), brand(Brand).domain())
+
+	trustedKeys, err := artifactPublicKeys()
+	if err != nil {
+		return err
+	}
+	ldflags += " -X " + artifactKeySymbol + "=" + trustedKeys
 
 	cmdArgs = append(cmdArgs, []string{
 		"-o", output,

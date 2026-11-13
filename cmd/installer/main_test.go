@@ -26,7 +26,8 @@ import (
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/cmd/installer/installer"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/cmd/upgrader/upgrader"
-	apminjUtils "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/apminject/dkrunc/utils"
+	apmInstaller "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/apminject/installer"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/artifact/artifacttest"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 )
 
@@ -66,6 +67,7 @@ func (s *offlineInstallService) Stop() error {
 
 func setupOfflineInstall(t *T.T) string {
 	t.Helper()
+	artifacttest.Trust(t)
 	dir := t.TempDir()
 	oldArgs, oldDatakitDir, oldUpgraderDir := args, datakit.InstallDir, upgrader.InstallDir
 	oldDir, oldWinDir, oldWin32Dir := oldInstallDir, oldInstallDirWin, oldInstallDirWin32
@@ -78,6 +80,7 @@ func setupOfflineInstall(t *T.T) string {
 		oldInstallDir, oldInstallDirWin, oldInstallDirWin32 = oldDir, oldWinDir, oldWin32Dir
 	})
 	args = installer.DefaultInstallArgs()
+	args.DataKitVersion = "2.18.0"
 	args.FlagOffline = true
 	args.FlagDKUpgrade = true
 	datakit.SetupWorkDir(filepath.Join(dir, "安装目录 with spaces", "datakit"))
@@ -98,6 +101,17 @@ func writeOfflineArchive(t *T.T, path, name, content string) string {
 	require.NoError(t, tw.Close())
 	require.NoError(t, gw.Close())
 	require.NoError(t, os.WriteFile(path, buf.Bytes(), 0o644))
+	identity, err := offlineArtifactIdentity(path)
+	require.NoError(t, err)
+	if identity.Kind == "" {
+		return path
+	}
+	identity.Name = filepath.Base(path)
+	// A few archive-parser tests use default args without an install fixture.
+	if identity.Version == "" {
+		identity.Version = "not-set"
+	}
+	artifacttest.SignFile(t, path, identity)
 	return path
 }
 
@@ -110,7 +124,7 @@ func TestPrepareOfflineInstallStopsBeforeExtract(t *T.T) {
 	args.FlagSrc = strings.Join([]string{
 		writeOfflineArchive(t, filepath.Join(dir, "datakit-windows-amd64.tar.gz"), "datakit.exe", "new"),
 		writeOfflineArchive(t, filepath.Join(dir, "dk_upgrader-windows-amd64.tar.gz"), "dk_upgrader.exe", "upgrader"),
-		writeOfflineArchive(t, filepath.Join(dir, "data.tar.gz"), "data.txt", "resources"),
+		writeOfflineArchive(t, filepath.Join(dir, "data.tar.gz"), "data/data.txt", "resources"),
 	}, ",")
 	svc := &offlineInstallService{status: service.StatusRunning, onStop: func() error {
 		data, err := os.ReadFile(binary)
@@ -127,7 +141,7 @@ func TestPrepareOfflineInstallStopsBeforeExtract(t *T.T) {
 	for path, want := range map[string]string{
 		binary: "new",
 		filepath.Join(upgrader.InstallDir, "dk_upgrader.exe"): "upgrader",
-		filepath.Join(datakit.InstallDir, "data.txt"):         "resources",
+		filepath.Join(datakit.InstallDir, "data/data.txt"):    "resources",
 	} {
 		data, err := os.ReadFile(path)
 		require.NoError(t, err)
@@ -198,14 +212,14 @@ func TestPrepareOfflineInstallPackageFailure(t *T.T) {
 			case "jar":
 				bad = filepath.Join(dir, "dd-java-agent.jar")
 			}
-			later := writeOfflineArchive(t, filepath.Join(dir, "data.tar.gz"), "data.txt", "resources")
+			later := writeOfflineArchive(t, filepath.Join(dir, "data.tar.gz"), "data/data.txt", "resources")
 			args.FlagSrc = bad + "," + later
 			if name == "empty" {
 				args.FlagSrc = ""
 			}
 			err := prepareInstall(&offlineInstallService{status: service.StatusStopped})
 			require.Error(t, err)
-			_, err = os.Stat(filepath.Join(datakit.InstallDir, "data.txt"))
+			_, err = os.Stat(filepath.Join(datakit.InstallDir, "data/data.txt"))
 			assert.True(t, os.IsNotExist(err), "package failure must prevent processing later packages")
 		})
 	}
@@ -275,25 +289,21 @@ func TestCheckIsVersion(t *T.T) {
 	}
 }
 
-func TestCopyFileAtomic(t *T.T) {
-	dir := t.TempDir()
+func TestExtractUnsignedJavaLibrary(t *T.T) {
+	dir := setupOfflineInstall(t)
 	src := filepath.Join(dir, "dd-java-agent.jar")
-	dst := filepath.Join(dir, "apm_inject", "lib", "java", "dd-java-agent.jar")
-
-	assert.NoError(t, os.MkdirAll(filepath.Dir(dst), 0o755))
-	assert.NoError(t, os.WriteFile(dst, []byte("old"), 0o755))
-	assert.NoError(t, os.WriteFile(src, []byte("new"), 0o644))
-
-	assert.NoError(t, copyFileAtomic(src, dst, 0o755))
-
+	dst := filepath.Join(datakit.InstallDir, "apm_inject", "lib", "java", "dd-java-agent.jar")
+	require.NoError(t, os.MkdirAll(filepath.Dir(dst), 0o755))
+	require.NoError(t, os.WriteFile(dst, []byte("old"), 0o644))
+	require.NoError(t, os.WriteFile(src, []byte("new"), 0o644))
+	require.NoError(t, extractOfflineFile(src))
 	data, err := os.ReadFile(dst)
-	assert.NoError(t, err)
-	assert.Equal(t, []byte("new"), data)
-
+	require.NoError(t, err)
+	require.Equal(t, "new", string(data))
 	info, err := os.Stat(dst)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	if runtime.GOOS != datakit.OSWindows {
-		assert.Equal(t, os.FileMode(0o755), info.Mode().Perm())
+		require.Equal(t, os.FileMode(0o644), info.Mode().Perm())
 	}
 }
 
@@ -344,7 +354,7 @@ func TestOfflineExtractDestDir(t *T.T) {
 	upgraderDir := upgrader.InstallDir
 	datakitDir := datakit.InstallDir
 	injectDir := filepath.Join(datakit.InstallDir,
-		apminjUtils.DirInject, apminjUtils.DirInjectSubInject)
+		apmInstaller.DirInject, apmInstaller.DirInjectSubInject)
 
 	cases := map[string]string{
 		// the customer's offline install command

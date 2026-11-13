@@ -4,6 +4,15 @@
 
 In some cases, the target machine does not have a public access exit, so you can install DataKit offline as follows.
 
+## Required signature files {#artifact-signatures}
+
+When using a signature-aware installer, offline transfers and mirrors must carry DataKit/Upgrader packages together with `<artifact-name>.manifest` and `<artifact-name>.manifest.sig`. `installer --download-only` verifies and saves these packages and both sidecars, and downloads `data.tar.gz` without requiring a signature. APM launcher and Java/PHP resources also do not require signatures.
+
+Continue listing only the packages in `--srcs`, not the sidecars. If `datakit.tar.gz` is renamed to `.datakit.tar.gz`, rename its sidecars to `.datakit.tar.gz.manifest` and `.datakit.tar.gz.manifest.sig` without editing their contents. The installer checks offline artifacts before stopping services and verifies them again immediately before extraction, rejecting DataKit/Upgrader packages with missing signatures, modified content, or mismatched versions or platforms. Unsigned resource archives cannot overwrite DataKit/Upgrader programs.
+
+Obtain and authenticate the initial installer through a trusted channel. Copying an installer, public key, and signatures from the same untrusted mirror does not establish initial trust. See [installation artifact verification](datakit-install.md#artifact-verification) for the security boundaries.
+
+
 ## Agent Installation {#install-via-proxy}
 
 If there is a machine in the intranet that can access the external, a proxy can be deployed at the node to proxy the access traffic of the intranet machine through the machine.

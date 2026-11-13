@@ -58,10 +58,10 @@ type eventRow struct {
 	digest              sql.NullString
 	digestText          sql.NullString
 	endEventID          sql.NullInt64
-	timerStart          sql.NullInt64
-	uptime              sql.NullString // @uptime (seconds since server start)
-	now                 sql.NullInt64  // unix_timestamp()
-	timerEnd            sql.NullInt64  // picoseconds
+	timerStart          sql.Null[uint64]
+	uptime              sql.NullString   // @uptime (seconds since server start)
+	now                 sql.NullInt64    // unix_timestamp()
+	timerEnd            sql.Null[uint64] // picoseconds
 	timerWaitNs         sql.NullString
 	lockTimeNs          sql.NullString
 	rowsAffected        sql.NullInt64
@@ -630,7 +630,7 @@ func calculateTimerEndMs(row eventRow) (int64, bool) {
 	// timer_end is picoseconds;
 	bigintMaxInSeconds := float64(math.MaxUint64) * 1e-12
 	secondsToAdd := math.Floor(float64(uptimeSec)/bigintMaxInSeconds) * bigintMaxInSeconds
-	timerEndTimeS := float64(row.now.Int64) - float64(uptimeSec) + secondsToAdd + float64(row.timerEnd.Int64)*1e-12
+	timerEndTimeS := float64(row.now.Int64) - float64(uptimeSec) + secondsToAdd + float64(row.timerEnd.V)*1e-12
 	return int64(timerEndTimeS * 1000), true
 }
 

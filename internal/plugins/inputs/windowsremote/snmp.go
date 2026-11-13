@@ -68,9 +68,9 @@ func (s *snmp) CollectObject(ip string) (pts []*point.Point) {
 	return
 }
 
-func (s *snmp) CollectLogging(ip string) (pts []*point.Point) {
-	return
-}
+func (s *snmp) CollectLogging(ip string, feed func([]*point.Point) error) {}
+
+func (s *snmp) Close() {}
 
 func (s *snmp) systemMetric(stats *snmpStats) *point.Point {
 	var kvs point.KVs
@@ -269,6 +269,7 @@ func newSnmpClient(cfg *SnmpConfig, ip string, port int) (*snmpClient, error) {
 		Port:      uint16(port),
 		Community: cfg.Community,
 		Timeout:   time.Second * 3,
+		Context:   cfg.ctx,
 		Version:   gosnmp.Version2c,
 	}
 

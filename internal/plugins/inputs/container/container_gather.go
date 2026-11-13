@@ -164,6 +164,10 @@ func (c *containerCollector) buildMetricPoints(ctx context.Context, item *runtim
 	kvs = append(kvs, buildInfoKVs(item)...)
 	kvs = append(kvs, buildECSFargateKVs(item)...)
 
+	if item.RuntimeName == runtime.DockerRuntime && !item.StartedAt.IsZero() {
+		kvs = kvs.Add("start_time_seconds", float64(item.StartedAt.Unix()))
+	}
+
 	top, pod := c.containerStats(ctx, item, podMetadataUsageMetric)
 	if top != nil {
 		kvs = append(kvs, buildTopKVs(top)...)

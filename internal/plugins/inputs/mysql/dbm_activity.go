@@ -430,9 +430,9 @@ func (m *dbmActivityMeasurement) Info() *inputs.MeasurementInfo {
 }
 
 // get mysql dbm activity.
-func (ipt *Input) metricCollectMysqlDbmActivity(connections []connectionRow) ([]*point.Point, activityRowSlice) {
+func (ipt *Input) metricCollectMysqlDbmActivity(connections []connectionRow, ptsTime time.Time) ([]*point.Point, activityRowSlice) {
 	var pts []*point.Point
-	opts := ipt.getKVsOpts(point.Logging)
+	opts := append(point.DefaultLoggingOptions(), point.WithTime(ptsTime))
 
 	connectionsMap := map[string]int64{}
 	for _, connection := range connections {
@@ -470,8 +470,8 @@ func (ipt *Input) metricCollectMysqlDbmActivity(connections []connectionRow) ([]
 		kvs = kvs.Set("is_waiting", waitingSessions[threadID])
 		kvs = kvs.Set("blockers_count", blockedCount)
 		// event_id belongs to the wait event and can change within one statement.
-		if activity.ThreadID.Valid && threadErr == nil && threadID > 0 && activity.EventTimerStart.Valid && activity.EventTimerStart.Int64 > 0 {
-			identity := fmt.Sprintf("%d:%d", threadID, activity.EventTimerStart.Int64)
+		if activity.ThreadID.Valid && threadErr == nil && threadID > 0 && activity.EventTimerStart.Valid && activity.EventTimerStart.V > 0 {
+			identity := fmt.Sprintf("%d:%d", threadID, activity.EventTimerStart.V)
 			kvs = kvs.Set("exec_id", generateQuerySignature("", identity))
 		}
 
@@ -496,24 +496,25 @@ func (ipt *Input) metricCollectMysqlDbmActivity(connections []connectionRow) ([]
 		kvs = kvs.Set("processlist_state", activity.ProcesslistState.String)
 		kvs = kvs.Set("sql_text", activity.SQLText.String)
 		kvs = kvs.Set("digest_text", activity.DigestText.String)
-		kvs = kvs.Set("event_timer_start", activity.EventTimerStart.Int64/1000)
-		kvs = kvs.Set("event_timer_end", activity.EventTimerEnd.Int64/1000)
-		if activity.EventTimerEnd.Int64 >= activity.EventTimerStart.Int64 {
-			kvs = kvs.Set("event_duration", (activity.EventTimerEnd.Int64-activity.EventTimerStart.Int64)/1000)
+		// Divide unsigned picosecond timers before converting to signed nanosecond fields.
+		kvs = kvs.Set("event_timer_start", int64(activity.EventTimerStart.V/1000))
+		kvs = kvs.Set("event_timer_end", int64(activity.EventTimerEnd.V/1000))
+		if activity.EventTimerEnd.V >= activity.EventTimerStart.V {
+			kvs = kvs.Set("event_duration", int64((activity.EventTimerEnd.V-activity.EventTimerStart.V)/1000))
 		} else {
 			kvs = kvs.Set("event_duration", 0)
 		}
-		kvs = kvs.Set("lock_time", activity.LockTime.Int64/1000)
+		kvs = kvs.Set("lock_time", int64(activity.LockTime.V/1000))
 		kvs = kvs.Set("current_schema", activity.CurrentSchema.String)
 		kvs = kvs.Set("wait_event", activity.WaitEvent.String)
 		kvs = kvs.Set("wait_group", activity.WaitGroup)
 		kvs = kvs.Set("event_id", activity.EventID.String)
 		kvs = kvs.Set("end_event_id", activity.EndEventID.String)
 		kvs = kvs.Set("operation", activity.Operation.String)
-		kvs = kvs.Set("wait_timer_start", activity.WaitTimerStart.Int64/1000)
-		kvs = kvs.Set("wait_timer_end", activity.WaitTimerEnd.Int64/1000)
-		if activity.WaitTimerEnd.Int64 >= activity.WaitTimerStart.Int64 {
-			kvs = kvs.Set("wait_duration", (activity.WaitTimerEnd.Int64-activity.WaitTimerStart.Int64)/1000)
+		kvs = kvs.Set("wait_timer_start", int64(activity.WaitTimerStart.V/1000))
+		kvs = kvs.Set("wait_timer_end", int64(activity.WaitTimerEnd.V/1000))
+		if activity.WaitTimerEnd.V >= activity.WaitTimerStart.V {
+			kvs = kvs.Set("wait_duration", int64((activity.WaitTimerEnd.V-activity.WaitTimerStart.V)/1000))
 		} else {
 			kvs = kvs.Set("wait_duration", 0)
 		}
@@ -576,55 +577,49 @@ func getActiveConnections(i *Input) (connectionRows []connectionRow) {
 }
 
 type activityRow struct {
-	QuerySignature        string         `json:"query_signature"`
-	NormalizedQueryHash   string         `json:"normalized_query_hash,omitempty"`
-	ThreadID              sql.NullString `json:"thread_id"`
-	ProcesslistID         sql.NullString `json:"processlist_id"`
-	ProcesslistUser       sql.NullString `json:"processlist_user"`
-	ProcesslistHost       sql.NullString `json:"processlist_host"`
-	ProcesslistDB         sql.NullString `json:"processlist_db"`
-	ProcesslistCommand    sql.NullString `json:"processlist_command"`
-	ProcesslistState      sql.NullString `json:"processlist_state"`
-	SQLText               sql.NullString `json:"sql_text"`
-	DigestText            sql.NullString `json:"digest_text"`
-	EventTimerStart       sql.NullInt64  `json:"event_timer_start"`
-	EventTimerEnd         sql.NullInt64  `json:"event_timer_end"`
-	LockTime              sql.NullInt64  `json:"lock_time"`
-	CurrentSchema         sql.NullString `json:"current_schema"`
-	EventID               sql.NullString `json:"event_id"`
-	EndEventID            sql.NullString `json:"end_event_id"`
-	WaitEvent             sql.NullString `json:"wait_event"`
-	Operation             sql.NullString `json:"operation"`
-	WaitTimerStart        sql.NullInt64  `json:"wait_timer_start"`
-	WaitTimerEnd          sql.NullInt64  `json:"wait_timer_end"`
-	ObjectSchema          sql.NullString `json:"object_schema"`
-	ObjectName            sql.NullString `json:"object_name"`
-	IndexName             sql.NullString `json:"index_name"`
-	ObjectType            sql.NullString `json:"object_type"`
-	Source                sql.NullString `json:"source"`
-	BlockingThreadID      sql.NullString `json:"blocking_thread_id"`
-	BlockingProcesslistID sql.NullString `json:"blocking_processlist_id"`
-	WaitGroup             string         `json:"wait_group"`
+	QuerySignature        string           `json:"query_signature"`
+	NormalizedQueryHash   string           `json:"normalized_query_hash,omitempty"`
+	ThreadID              sql.NullString   `json:"thread_id"`
+	ProcesslistID         sql.NullString   `json:"processlist_id"`
+	ProcesslistUser       sql.NullString   `json:"processlist_user"`
+	ProcesslistHost       sql.NullString   `json:"processlist_host"`
+	ProcesslistDB         sql.NullString   `json:"processlist_db"`
+	ProcesslistCommand    sql.NullString   `json:"processlist_command"`
+	ProcesslistState      sql.NullString   `json:"processlist_state"`
+	SQLText               sql.NullString   `json:"sql_text"`
+	DigestText            sql.NullString   `json:"digest_text"`
+	EventTimerStart       sql.Null[uint64] `json:"event_timer_start"`
+	EventTimerEnd         sql.Null[uint64] `json:"event_timer_end"`
+	LockTime              sql.Null[uint64] `json:"lock_time"`
+	CurrentSchema         sql.NullString   `json:"current_schema"`
+	EventID               sql.NullString   `json:"event_id"`
+	EndEventID            sql.NullString   `json:"end_event_id"`
+	WaitEvent             sql.NullString   `json:"wait_event"`
+	Operation             sql.NullString   `json:"operation"`
+	WaitTimerStart        sql.Null[uint64] `json:"wait_timer_start"`
+	WaitTimerEnd          sql.Null[uint64] `json:"wait_timer_end"`
+	ObjectSchema          sql.NullString   `json:"object_schema"`
+	ObjectName            sql.NullString   `json:"object_name"`
+	IndexName             sql.NullString   `json:"index_name"`
+	ObjectType            sql.NullString   `json:"object_type"`
+	Source                sql.NullString   `json:"source"`
+	BlockingThreadID      sql.NullString   `json:"blocking_thread_id"`
+	BlockingProcesslistID sql.NullString   `json:"blocking_processlist_id"`
+	WaitGroup             string           `json:"wait_group"`
 }
 
 type activityRowSlice []activityRow
 
 func (r activityRowSlice) Len() int { return len(r) }
 func (r activityRowSlice) Less(i, j int) bool {
-	nowVal := time.Now().UnixNano() * 1000 // picoseconds
-
-	currentVal := nowVal
-	nextVal := nowVal
-
-	if r[i].EventTimerStart.Valid {
-		currentVal = r[i].EventTimerStart.Int64
+	// Missing timers sort last without converting wall time to picoseconds.
+	if !r[i].EventTimerStart.Valid {
+		return false
 	}
-
-	if r[j].EventTimerStart.Valid {
-		nextVal = r[j].EventTimerStart.Int64
+	if !r[j].EventTimerStart.Valid {
+		return true
 	}
-
-	return currentVal < nextVal
+	return r[i].EventTimerStart.V < r[j].EventTimerStart.V
 }
 func (r activityRowSlice) Swap(i, j int) { r[i], r[j] = r[j], r[i] }
 
@@ -694,22 +689,22 @@ func getNormalLizeActivityRows(rows activityRowSlice) activityRowSlice {
 
 	// Deduplicate rows per thread, keeping only the most recent statement per thread,
 	// following the Datadog activity normalization logic.
-	seen := make(map[string]int64)       // thread_id -> first seen event_timer_start
-	secondPass := make(map[string]int64) // thread_id -> later event_timer_start for more recent row
+	seen := make(map[string]uint64)       // thread_id -> first seen event_timer_start
+	secondPass := make(map[string]uint64) // thread_id -> later event_timer_start for more recent row
 
 	size := 0
 	normalizedRows := activityRowSlice{}
 	for _, row := range rows {
 		if row.ThreadID.Valid {
 			threadID := row.ThreadID.String
-			eventStart := int64(0)
+			eventStart := uint64(0)
 			if row.EventTimerStart.Valid {
-				eventStart = row.EventTimerStart.Int64
+				eventStart = row.EventTimerStart.V
 			}
 
 			if prevStart, ok := seen[threadID]; ok {
 				// If this row ended before the first seen event started, skip it as an older statement.
-				if row.EventTimerEnd.Valid && row.EventTimerEnd.Int64 < prevStart {
+				if row.EventTimerEnd.Valid && row.EventTimerEnd.V < prevStart {
 					continue
 				}
 				// Otherwise, mark for second pass to remove older duplicates.
@@ -742,11 +737,11 @@ func getNormalLizeActivityRows(rows activityRowSlice) activityRowSlice {
 
 // eliminateDuplicateActivityRows removes older activity rows for threads that have multiple
 // statements, keeping only rows whose event_timer_end is after the newer event_timer_start.
-func eliminateDuplicateActivityRows(rows activityRowSlice, secondPass map[string]int64) activityRowSlice {
+func eliminateDuplicateActivityRows(rows activityRowSlice, secondPass map[string]uint64) activityRowSlice {
 	filtered := activityRowSlice{}
 	for _, row := range rows {
 		if row.ThreadID.Valid && row.EventTimerEnd.Valid {
-			if start, ok := secondPass[row.ThreadID.String]; ok && row.EventTimerEnd.Int64 < start {
+			if start, ok := secondPass[row.ThreadID.String]; ok && row.EventTimerEnd.V < start {
 				// Older row, drop it.
 				continue
 			}

@@ -1,6 +1,68 @@
 # Changelog
 
-<!-- cspell:ignore upgrader undercounted unsampled -->
+<!-- cspell:ignore upgrader undercounted unsampled uninstallation -->
+
+## 2.19.0(2026/11/13) {#cl-2.19.0}
+
+This release is an iterative release, with the following main updates:
+
+### New Features {#cl-2.19.0-new}
+
+- Docker containers now report their most recent start time through the `start_time_seconds` metric (#3351)
+- PostgreSQL adds per-second rate fields for cumulative database metrics while retaining the original counters (#3359)
+
+### Bug Fixes {#cl-2.19.0-fix}
+
+- Fixed concurrent SQL cache access during initial Oracle collection and connection lifecycle issues in LOB queries and connection pool replacement (#3358, #3363)
+- Fixed SQL Server connection parsing errors potentially exposing database passwords (#3360)
+- Corrected SQL Server QPS/TPS, average query duration, and execution progress calculations (#3361)
+- Fixed MySQL DBM activity timestamps and numeric overflow for long-running statements (#3364)
+- Fixed MySQL metrics for multiple users overwriting one another (#3368)
+- Fixed Sinker splitting data with identical tags into separate batches when tag order differs (#3362)
+- Improved Windows Remote stability during connection failures, target changes, and collection errors, and corrected host, process, and disk metrics (#3375)
+
+### Improvements {#cl-2.19.0-opt}
+
+- Strengthened signature verification for installation and upgrade artifacts (#3366)
+- Reduced memory usage and idle overhead in the Sinker/WAL data delivery path (#3353, #3367)
+- Reduced memory overhead for Go Profile delta calculation and metric generation, corrected shared-symbol budget accounting, and added parsing budget configuration per Kubernetes rule (#3365)
+- Pinned Python dependency versions in both branded images and added consistency checks to prevent dependency conflicts from breaking builds (#3374)
+
+### Compatibility Adjustments {#cl-2.19.0-brk}
+
+- New installers require signed artifacts. Preserve signature sidecars in private mirrors and offline packages; Linux/macOS requires OpenSSL, and private CAs must be added to the system trust store (#3366)
+- SQL Server `percent_complete` now uses a floating-point value. Update processing that requires an integer (#3361)
+- Windows Remote corrects the units and values of some metrics and replaces `open_files` with the handle count `handles`. Update dashboards and alerts that depend on the previous fields or values (#3375)
+
+---
+
+## 1.94.4(2026/11/12) {#cl-1.94.4}
+
+### Bug Fixes {#cl-1.94.4-fix}
+
+- Grok now consistently uses regular expressions, fixing performance regressions with some patterns and long logs (#3370)
+- Fixed incorrect Linux/systemd service state detection affecting upgrades and reinstalls (#3309, #3310)
+- Fixed concurrent access to HTTP client timing statistics (#3369)
+
+### Improvements {#cl-1.94.4-opt}
+
+- Optimized Sinker/WAL data delivery to reduce memory usage and idle overhead (#3367)
+
+---
+
+## 1.94.3(2026/11/09) {#cl-1.94.3}
+
+### Bug Fixes {#cl-1.94.3-fix}
+
+- Fixed Windows installation, upgrade, and uninstallation issues, including failures incorrectly reported as successful (#3254)
+- Fixed Sinker splitting data into separate batches because of different tag ordering (#3362)
+- Corrected the documentation link shown after TrueWatch installation (#3255)
+
+### Improvements {#cl-1.94.3-opt}
+
+- Updated the CA trust store in Ubuntu images and resolved Python dependency conflicts. Redeploy updated images to apply the changes (#3303, !4286)
+
+---
 
 ## 2.18.0(2026/11/04) {#cl-2.18.0}
 

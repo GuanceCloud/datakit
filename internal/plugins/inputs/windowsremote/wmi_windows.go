@@ -4,86 +4,28 @@
 // Copyright 2021-present Guance, Inc.
 
 //go:build windows
-// +build windows
 
 package windowsremote
 
 import (
-	"github.com/GuanceCloud/cliutils/point"
-	"sync"
+	"context"
 	"time"
+
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs/windowsremote/wmi"
 )
 
-type Wmi struct {
-	cfg *WmiConfig
-
-	serversLock sync.RWMutex
-	servers     map[string]*winServer
+func newWMIServer(ip string, cfg *WmiConfig) wmiServer {
+	return &winServer{ip: ip, user: cfg.Auth.Username, pw: cfg.Auth.Password, ctx: cfg.ctx, tags: cfg.extraTags, logs: logCursor{since: time.Now().Add(-time.Minute).Truncate(time.Second)}}
 }
 
-func (w *Wmi) Name() string {
-	return "wmi"
-}
-
-func newWmi(cfg *WmiConfig) *Wmi {
-	w := &Wmi{cfg: cfg, servers: make(map[string]*winServer)}
-	// do something...
-	// wmi.Log = l
-	return w
-}
-
-// Close  关闭连接。
-func (w *Wmi) Close() {
-	for _, ser := range w.servers {
-		_ = ser.conn.Close()
+func initWmiClient(ctx context.Context, ip, user, pw string) (*wmi.SWbemServices, error) {
+	// wbemConnectFlagUseMaxWait (128) also bounds connection establishment in WMI itself.
+	service, err := wmi.InitializeSWbemServicesContext(ctx, &wmi.Client{AllowMissingFields: true},
+		[]interface{}{ip, "root\\cimv2", user, pw, "", "", 128})
+	if err != nil {
+		wmiConnCount.WithLabelValues("err").Inc()
+		return nil, err
 	}
-}
-
-func (w *Wmi) CollectMetric(ip string, timestamp int64) []*point.Point {
-	l.Debugf("collect metric ip:%s timestamp:%d", ip, timestamp)
-	if w.servers[ip] == nil {
-		s := newServer(ip, w.cfg.Auth.Username, w.cfg.Auth.Password)
-		if s == nil {
-			l.Errorf("NewServer ip:%s error", ip)
-			return []*point.Point{}
-		}
-		s.tags = w.cfg.extraTags
-		w.serversLock.Lock()
-		w.servers[ip] = s
-		w.serversLock.Unlock()
-	}
-	// 对齐时间 timestamp 纳秒单位。
-	start := time.Unix(0, timestamp)
-	return w.servers[ip].collectMetric(start)
-}
-
-func (w *Wmi) CollectObject(ip string) []*point.Point {
-	l.Debugf("wmi CollectObject ip:%s", ip)
-	if w.servers[ip] == nil {
-		s := newServer(ip, w.cfg.Auth.Username, w.cfg.Auth.Password)
-		if s == nil {
-			l.Errorf("NewServer ip:%s error", ip)
-			return []*point.Point{}
-		}
-		s.tags = w.cfg.extraTags
-		w.serversLock.Lock()
-		w.servers[ip] = s
-		w.serversLock.Unlock()
-	}
-	if w.servers[ip] != nil {
-		w.servers[ip].beginCollectObject()
-		return w.servers[ip].toObjectPoints()
-	}
-	return []*point.Point{}
-}
-
-func (w *Wmi) CollectLogging(ip string) []*point.Point {
-	if !w.cfg.LogEnable {
-		return []*point.Point{}
-	}
-	l.Debugf("wmi CollectLogging ip:%s", ip)
-	if w.servers[ip] != nil {
-		return w.servers[ip].collectLog()
-	}
-	return []*point.Point{}
+	wmiConnCount.WithLabelValues("ok").Inc()
+	return service, nil
 }

@@ -76,7 +76,7 @@ func (ipt *Input) collectOracleTableSpace(ptsTime time.Time) {
 		return
 	}
 
-	if sql, ok := ipt.cacheSQL[metricName]; ok {
+	if sql := ipt.tablespaceSQL; sql != "" {
 		if err := selectWrapper(ipt, &rows, sql, getMetricName(metricName, "oracle_tablespace")); err != nil {
 			l.Errorf("failed to collect table space: %s", err)
 			return
@@ -92,14 +92,14 @@ func (ipt *Input) collectOracleTableSpace(ptsTime time.Time) {
 					l.Errorf("failed to collect old table space info: %s", err)
 					return
 				} else {
-					ipt.cacheSQL[metricName] = SQLTableSpaceOld
+					ipt.tablespaceSQL = SQLTableSpaceOld
 				}
 			} else {
 				l.Errorf("failed to collect table space info: %s", err)
 				return
 			}
 		} else {
-			ipt.cacheSQL[metricName] = SQLTableSpace
+			ipt.tablespaceSQL = SQLTableSpace
 		}
 	}
 

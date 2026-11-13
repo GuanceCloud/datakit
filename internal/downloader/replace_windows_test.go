@@ -6,7 +6,9 @@
 package downloader
 
 import (
+	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	T "testing"
@@ -14,6 +16,21 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestUnsignedResourceRejectsWindowsJunction(t *T.T) {
+	dir, outside := t.TempDir(), t.TempDir()
+	junction := filepath.Join(dir, "data")
+	output, err := exec.Command("cmd", "/c", "mklink", "/J", junction, outside).CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	t.Cleanup(func() { _ = os.Remove(junction) })
+	target := filepath.Join(outside, "resource")
+	require.NoError(t, os.WriteFile(target, []byte("preserve"), 0o644))
+	payload := makeTarGz(t, "data/resource", 0o644, []byte("replacement")).Bytes()
+	require.ErrorContains(t, ExtractResources(bytes.NewReader(payload), dir, "data"), "resource directory")
+	content, err := os.ReadFile(target)
+	require.NoError(t, err)
+	require.Equal(t, "preserve", string(content))
+}
 
 func TestWindowsReplaceLongPath(t *T.T) {
 	file := filepath.Join(t.TempDir(), strings.Repeat("a", 100), strings.Repeat("b", 100), "datakit.exe")

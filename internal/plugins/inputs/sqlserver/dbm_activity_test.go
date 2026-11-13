@@ -19,6 +19,37 @@ import (
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/util"
 )
 
+func TestDbmActivityPercentComplete(t *testing.T) {
+	normalizer := util.NewSQLStatementNormalizer(util.SQLDatabaseSQLServer)
+	for _, tc := range []struct {
+		name    string
+		value   interface{}
+		want    float64
+		missing bool
+	}{
+		{name: "fractional progress", value: float64(42.5), want: 42.5},
+		{name: "zero", value: float64(0)},
+		{name: "integer", value: int64(42), want: 42},
+		{name: "null"},
+		{name: "missing", missing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			columns := map[string]*interface{}{
+				"statement_text": strPtr("BACKUP DATABASE testdb TO DISK = 'test.bak'"),
+			}
+			if !tc.missing {
+				columns["percent_complete"] = &tc.value
+			}
+			row, err := buildDbmActivityRow(columns, normalizer)
+			require.NoError(t, err)
+			require.NotNil(t, row)
+			points := defaultInput().buildActivityPoints([]*dbmActivityRow{row}, time.Now())
+			require.Len(t, points, 1)
+			require.Equal(t, tc.want, points[0].Get("percent_complete"))
+		})
+	}
+}
+
 func TestCollectDbmActivityBlocking(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)

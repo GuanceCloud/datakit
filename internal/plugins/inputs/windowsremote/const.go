@@ -14,7 +14,7 @@ import (
 var (
 	inputName       = "windows_remote"
 	objectInterval  = time.Minute * 5
-	loggingInterval = time.Minute * 5
+	loggingInterval = time.Minute
 	metricInterval  = time.Second * 60
 
 	l = logger.DefaultSLogger(inputName)
@@ -31,7 +31,7 @@ var (
 const sampleCfg = `
 [[inputs.windows_remote]]
   ## Network discovery configuration
-  ip_list       = [ ]  # e.g. ["127.0.0.1"]
+  ip_list       = [ ]  # e.g. ["192.0.2.10"]
   cidrs         = [ ]  # e.g. ["10.100.1.0/24"]
   scan_interval = "10m"
 
@@ -49,7 +49,10 @@ const sampleCfg = `
     log_enable = true
     ## Authentication configuration
     [inputs.windows_remote.wmi.auth]
-      username  = "user"
+      ## Local account on the target: 'TARGET-HOST\user'; domain account: 'DOMAIN\user'.
+      ## Use TOML single quotes to preserve backslashes; double quotes require escaping.
+      ## These remote credentials are independent of the DataKit service account.
+      username  = 'TARGET-HOST\user'
       password  = "password"
 
   ## SNMP Collection Module (Independent configuration)

@@ -5,6 +5,47 @@
 Set-ExecutionPolicy Bypass -scope Process -Force
 $ErrorActionPreference = 'Stop'
 
+
+# The bootstrap script must be trusted before this function is executed.
+function Verify-InstallerArtifact($ArtifactUrl, $ArtifactFile, $ArtifactArch, $DownloadOptions) {
+	$manifestFile = "$ArtifactFile.manifest"
+	$signatureFile = "$ArtifactFile.manifest.sig"
+	$publicKeys = @(
+{{range .ArtifactPublicKeys}}		@{ Modulus = '{{.Modulus}}'; Exponent = '{{.Exponent}}' }
+{{end}}	)
+	if ($publicKeys.Count -eq 0) { throw 'No trusted artifact signing keys in this install script' }
+	$metadataOptions = @{}
+	if ($DownloadOptions.ContainsKey('ProxyUsage')) { $metadataOptions.ProxyUsage = $DownloadOptions.ProxyUsage }
+	if ($DownloadOptions.ContainsKey('ProxyList')) { $metadataOptions.ProxyList = $DownloadOptions.ProxyList }
+	Start-BitsTransfer -Source "$ArtifactUrl.manifest" -Destination $manifestFile -ErrorAction Stop @metadataOptions
+	Start-BitsTransfer -Source "$ArtifactUrl.manifest.sig" -Destination $signatureFile -ErrorAction Stop @metadataOptions
+	if ((Get-Item $manifestFile).Length -gt 4096 -or (Get-Item $signatureFile).Length -gt 1024) { throw 'Artifact signature metadata exceeds limit' }
+	$manifest = [System.IO.File]::ReadAllBytes($manifestFile)
+	$signature = [System.IO.File]::ReadAllBytes($signatureFile)
+	$valid = $false
+	foreach ($key in $publicKeys) {
+		$rsa = New-Object System.Security.Cryptography.RSACryptoServiceProvider
+		$rsa.PersistKeyInCsp = $false
+		try {
+			$parameters = New-Object System.Security.Cryptography.RSAParameters
+			$parameters.Modulus = [Convert]::FromBase64String($key.Modulus)
+			$parameters.Exponent = [Convert]::FromBase64String($key.Exponent)
+			$rsa.ImportParameters($parameters)
+			if ($rsa.VerifyData($manifest, 'SHA256', $signature)) { $valid = $true; break }
+		} finally { $rsa.Dispose() }
+	}
+	if (-not $valid) { throw 'Invalid installer signature' }
+	$fields = [System.IO.File]::ReadAllLines($manifestFile)
+	$expectedName = "installer-windows-$ArtifactArch-{{.Version}}.exe"
+	if ($fields.Length -ne 8 -or $fields[0] -cne 'datakit-artifact-v1' -or $fields[1] -cne 'installer' -or
+		$fields[2] -cne '{{.Version}}' -or $fields[3] -cne 'windows' -or $fields[4] -cne $ArtifactArch -or $fields[5] -cne $expectedName) {
+		throw 'Installer signature does not match the requested version or platform'
+	}
+	if ($fields[6] -notmatch '^\d+$' -or [long]$fields[6] -ne (Get-Item $ArtifactFile).Length) { throw 'Installer size mismatch' }
+	if ((Get-FileHash -Algorithm SHA256 -LiteralPath $ArtifactFile).Hash -ine $fields[7]) { throw 'Installer SHA-256 mismatch' }
+}
+# End of artifact verification.
+
 # See https://stackoverflow.com/a/4647985/342348
 function Write-COutput($ForegroundColor) {
 	# save the current color
@@ -561,6 +602,7 @@ if ($proxy -ne "") {
 }
 
 Start-BitsTransfer @downloadOptions
+Verify-InstallerArtifact $installer_url $installer $arch $downloadOptions
 
 if ($upgrade -ne $null) { # upgrade
 	Write-COutput green "* Upgrading DataKit...\n"

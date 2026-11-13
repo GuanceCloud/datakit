@@ -22,29 +22,17 @@ import (
 )
 
 type flusher struct {
-	cat point.Category
-	wal *WALQueue
-	dw  *Dataway // refer to dataway instance
-	idx int
+	cat  point.Category
+	wal  *WALQueue
+	dw   *Dataway // refer to dataway instance
+	idx  int
+	exit <-chan interface{}
 }
 
 // StartFlushWorkers init wal-queue on each category.
 func (dw *Dataway) StartFlushWorkers() error {
 	if err := dw.setupWAL(); err != nil {
 		return err
-	}
-
-	worker := func(cat point.Category, n int) {
-		l.Infof("start %dth workers on %q", n, cat)
-		dwFlusher := goroutine.G("dw-flusher/" + cat.Alias())
-		for i := 0; i < n; i++ {
-			dwFlusher.Go(func(_ context.Context) error {
-				f := dw.newFlusher(cat)
-				f.idx = i
-				f.start()
-				return nil
-			})
-		}
 	}
 
 	// start wal-queue flush workers on each category
@@ -65,17 +53,41 @@ func (dw *Dataway) StartFlushWorkers() error {
 		}
 
 		l.Infof("start %d flush workers on %s...", n, cat.Alias())
-		worker(cat, n)
+		dw.startFlushWorkers(cat, n, datakit.Exit.Wait())
 	}
 
 	return nil
 }
 
+func (dw *Dataway) startFlushWorkers(cat point.Category, n int, exit <-chan interface{}) *goroutine.Group {
+	dwFlusher := goroutine.G("dw-flusher/" + cat.Alias())
+	closer := goroutine.G("dw-flusher-close/" + cat.Alias())
+	for i := 0; i < n; i++ {
+		dwFlusher.Go(func(_ context.Context) error {
+			f := dw.newFlusher(cat)
+			f.idx = i
+			f.exit = exit
+			f.start()
+			return nil
+		})
+	}
+	closer.Go(func(_ context.Context) error {
+		// A worker callback can run again after a recovered panic. Only Wait
+		// includes these retries and guarantees that no consumer still owns WAL.
+		if err := dwFlusher.Wait(); err != nil {
+			l.Warnf("flush workers on %s stopped: %s", cat.Alias(), err)
+		}
+		return dw.walq[cat].disk.Close()
+	})
+	return closer
+}
+
 func (dw *Dataway) newFlusher(cat point.Category) *flusher {
 	return &flusher{
-		cat: cat,
-		wal: dw.walq[cat],
-		dw:  dw,
+		cat:  cat,
+		wal:  dw.walq[cat],
+		dw:   dw,
+		exit: datakit.Exit.Wait(),
 	}
 }
 
@@ -92,25 +104,23 @@ func (dw *Dataway) enqueueBody(w *compact.Writer, b *compact.Body) error {
 	return q.Put(b)
 }
 
-func (f *flusher) close() {
-	if err := f.wal.disk.Close(); err != nil {
-		l.Warnf("flush close WAL failed: %s, ignored", err.Error())
-	}
-}
-
 func (f *flusher) start() {
 	cleanFailCacheTick := time.NewTicker(f.dw.WAL.FailCacheCleanInterval)
 	defer cleanFailCacheTick.Stop()
+	// A write may not be readable until diskcache rotates its current file.
+	// Keep periodic reads for this case, while memory arrivals wake immediately.
+	diskRetryTick := time.NewTicker(time.Second)
+	defer diskRetryTick.Stop()
 
 	l.Infof("flushWorker on %s starting...", f.cat.Alias())
 
 	caller := f.cat.String() + "_flusher"
 
 	for {
+		var b *compact.Body
 		select {
-		case <-datakit.Exit.Wait():
+		case <-f.exit:
 			l.Infof("dataway flush worker(%dth) on %s exit", f.idx, f.cat.Alias())
-			f.close()
 			return
 
 		case <-cleanFailCacheTick.C:
@@ -118,22 +128,26 @@ func (f *flusher) start() {
 			if err := f.cleanFailCache(); err != nil {
 				l.Debugf("cleanFailCache: %s, will retry", err)
 			}
+			continue
 
-		default: // get from WAL queue(form chan or diskcache)
-			b, err := f.wal.Get(compact.WithNewBuffer(f.dw.MaxRawBodySize), compact.WithCaller(caller))
+		case b = <-f.wal.mem:
+		case <-f.wal.diskReady:
+		case <-diskRetryTick.C:
+		}
+
+		if b == nil {
+			var err error
+			b, err = f.wal.getDisk(compact.WithNewBuffer(f.dw.MaxRawBodySize), compact.WithCaller(caller))
 			if err != nil {
 				l.Warnf("Get() from wal-queue: %s, ignored", err)
 			}
+		}
 
-			if b == nil { // sleep when there is nothing to flush.
-				// l.Debugf("sleep on cat %s", f.cat)
-				time.Sleep(time.Second)
-			} else {
-				l.Debugf("walq get on %s, got body %s(from %s) payload", f.cat, b, b.From)
+		if b != nil {
+			l.Debugf("walq get on %s, got body %s(from %s) payload", f.cat, b, b.From)
 
-				if err := f.do(b); err != nil {
-					l.Warnf("do: %s, b: %s, ignored", err, b)
-				}
+			if err := f.do(b); err != nil {
+				l.Warnf("do: %s, b: %s, ignored", err, b)
 			}
 		}
 	}

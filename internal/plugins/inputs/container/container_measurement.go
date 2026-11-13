@@ -46,6 +46,7 @@ func (*containerMetric) Info() *inputs.MeasurementInfo {
 			"task_arn":                  inputs.NewTagInfo("The task arn of the AWS Fargate."),
 		},
 		Fields: map[string]interface{}{
+			"start_time_seconds":            &inputs.FieldInfo{DataType: inputs.Float, Type: inputs.Gauge, Unit: inputs.TimestampSec, Desc: "Unix timestamp in whole seconds of the latest container start, from Docker State.StartedAt (Docker only). Omitted when unavailable."},
 			"cpu_usage":                     &inputs.FieldInfo{DataType: inputs.Float, Type: inputs.Gauge, Unit: inputs.Percent, Desc: "The actual CPU usage on the system host (percentage)."},
 			"cpu_usage_millicores":          &inputs.FieldInfo{DataType: inputs.Int, Type: inputs.Gauge, Unit: inputs.Millicores, Desc: "The CPU usage of the container, measured in milli-cores."},
 			"cpu_usage_base100":             &inputs.FieldInfo{DataType: inputs.Float, Type: inputs.Gauge, Unit: inputs.Percent, Desc: "CPU usage as a percentage of host/node CPU capacity: cpu_usage / cpu_numbers. Omitted when Cloud API usage or capacity is unavailable."},

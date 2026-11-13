@@ -30,15 +30,11 @@ Example code to print names of running processes:
 package wmi
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
-	"log"
-	"os"
 	"reflect"
 	"runtime"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -46,10 +42,7 @@ import (
 	"github.com/go-ole/go-ole/oleutil"
 )
 
-var l = log.New(os.Stdout, "", log.LstdFlags)
-
 var (
-	ErrInvalidEntityType = errors.New("wmi: invalid entity type")
 	// ErrNilCreateObject is the error returned if CreateObject returns nil even
 	// if the error was nil.
 	ErrNilCreateObject = errors.New("wmi: create object returned nil")
@@ -337,6 +330,8 @@ func (e *ErrFieldMismatch) Error() string {
 var timeType = reflect.TypeOf(time.Time{})
 
 // loadEntity loads a SWbemObject into a struct pointer.
+//
+//nolint:exhaustive // Only Go kinds supported by each WMI variant are converted.
 func (c *Client) loadEntity(dst interface{}, src *ole.IDispatch) (errFieldMismatch error) {
 	v := reflect.ValueOf(dst).Elem()
 	for i := 0; i < v.NumField(); i++ {
@@ -547,6 +542,8 @@ const (
 //
 // It returns what category the slice's elements are, and the reflect.Type
 // that represents S.
+//
+//nolint:exhaustive // WMI destinations support only structs and pointers to structs.
 func checkMultiArg(v reflect.Value) (m multiArgType, elemType reflect.Type) {
 	if v.Kind() != reflect.Slice {
 		return multiArgTypeInvalid, nil
@@ -571,38 +568,6 @@ func oleInt64(item *ole.IDispatch, prop string) (int64, error) {
 	}
 	defer v.Clear()
 
-	i := int64(v.Val)
+	i := v.Val
 	return i, nil
-}
-
-// CreateQuery returns a WQL query string that queries all columns of src. where
-// is an optional string that is appended to the query, to be used with WHERE
-// clauses. In such a case, the "WHERE" string should appear at the beginning.
-// The wmi class is obtained by the name of the type. You can pass a optional
-// class throught the variadic class parameter which is useful for anonymous
-// structs.
-func CreateQuery(src interface{}, where string, class ...string) string {
-	var b bytes.Buffer
-	b.WriteString("SELECT ")
-	s := reflect.Indirect(reflect.ValueOf(src))
-	t := s.Type()
-	if s.Kind() == reflect.Slice {
-		t = t.Elem()
-	}
-	if t.Kind() != reflect.Struct {
-		return ""
-	}
-	var fields []string
-	for i := 0; i < t.NumField(); i++ {
-		fields = append(fields, t.Field(i).Name)
-	}
-	b.WriteString(strings.Join(fields, ", "))
-	b.WriteString(" FROM ")
-	if len(class) > 0 {
-		b.WriteString(class[0])
-	} else {
-		b.WriteString(t.Name())
-	}
-	b.WriteString(" " + where)
-	return b.String()
 }

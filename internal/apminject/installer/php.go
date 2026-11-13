@@ -9,7 +9,6 @@
 package installer
 
 import (
-	"crypto/tls"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -61,19 +60,14 @@ func Download(log *logger.Logger, opt ...Opt) error {
 	}
 
 	if c.cli == nil {
-		// 注意：这里跳过 SSL 验证是为了兼容自签名证书的 internal 环境
-		// 在生产环境中建议使用有效的 SSL 证书
-		c.cli = httpcli.Cli(&httpcli.Options{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec
-		})
+		c.cli = httpcli.Cli(nil)
 	}
 
 	cp.Printf("\n")
 	dl.CurDownloading = "apm-inject"
 	injTo := filepath.Join(c.installDir, DirInject, DirInjectSubInject)
 	cp.Infof("Downloading %s => %s\n", c.launcherURL, injTo)
-	if err := dl.Download(c.cli, c.launcherURL, injTo,
-		true, false); err != nil {
+	if err := dl.DownloadResources(c.cli, c.launcherURL, injTo, "", true, false); err != nil {
 		return err
 	}
 
@@ -197,9 +191,7 @@ func installPhpLib(installDir string, ddLibURL string, cli *http.Client, log *lo
 
 	// 如果 client 为 nil，创建默认 client
 	if cli == nil {
-		cli = httpcli.Cli(&httpcli.Options{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // nolint:gosec
-		})
+		cli = httpcli.Cli(nil)
 	}
 
 	for _, php := range phpBinaries {
@@ -416,10 +408,9 @@ func downloadAndInstallPhpDdtrace(installDir string, ddLibURL string, cli *http.
 	}
 
 	// 直接下载并解压到目标安装目录
-	// dl.Download 的第4个参数表示是否显示进度，第5个参数 downloadOnly 为 false 时自动解压
 	cp.Infof("Downloading and extracting %s => %s\n", downloadURL, targetDir)
 
-	if err := dl.Download(cli, downloadURL, targetDir, false, false); err != nil {
+	if err := dl.DownloadResources(cli, downloadURL, targetDir, "", false, false); err != nil {
 		return fmt.Errorf("download and extract failed: %w", err)
 	}
 

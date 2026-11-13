@@ -123,6 +123,7 @@ type activityQueryRows struct {
 
 func (r *activityQueryRows) Columns() ([]string, error) { return r.columns, nil }
 func (r *activityQueryRows) Close()                     {}
+func (r *activityQueryRows) Err() error                 { return nil }
 func (r *activityQueryRows) Next() bool {
 	r.index++
 	return r.index <= len(r.values)

@@ -25,7 +25,7 @@ import (
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/cmd/installer/installer"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/cmd/upgrader/upgrader"
-	apminjUtils "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/apminject/dkrunc/utils"
+	apmInstaller "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/apminject/installer"
 	cp "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/colorprint"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/config"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
@@ -210,13 +210,7 @@ func trimFileName(fname, prefix string) string {
 // (windows: "upgrader service install/start failed: The system cannot find the
 // file specified.").
 func offlineExtractDestDir(fname string) string {
-	// strip the directory part with both separators: the same package name may
-	// be handed over with windows-style paths (and the code is also unit tested
-	// on other platforms)
-	if i := strings.LastIndexAny(fname, `/\`); i >= 0 {
-		fname = fname[i+1:]
-	}
-	base := strings.TrimLeft(strings.TrimSpace(fname), ".")
+	base := offlineBaseName(fname)
 
 	switch {
 	case strings.HasPrefix(base, "dk_upgrader"):
@@ -225,7 +219,7 @@ func offlineExtractDestDir(fname string) string {
 
 	case strings.HasPrefix(base, "datakit-apm-inject-linux-"):
 		return filepath.Join(datakit.InstallDir,
-			apminjUtils.DirInject, apminjUtils.DirInjectSubInject)
+			apmInstaller.DirInject, apmInstaller.DirInjectSubInject)
 
 	default: // datakit.tar.gz and data.tar.gz go to the datakit dir
 		return datakit.InstallDir
@@ -256,27 +250,26 @@ func offlineExtract() error {
 }
 
 func extractOfflineFile(f string) error {
+	identity, err := offlineArtifactIdentity(f)
+	if err != nil {
+		return err
+	}
+	fd, err := openOfflineFile(f, identity)
+	if err != nil {
+		return fmt.Errorf("open offline artifact: %w", err)
+	}
+	defer fd.Close() //nolint:errcheck
 	if strings.HasSuffix(f, "dd-java-agent.jar") {
 		dstFile := filepath.Join(datakit.InstallDir,
-			apminjUtils.DirInject, apminjUtils.DirInjectSubLib, "java", "dd-java-agent.jar")
-		if err := copyFileAtomic(f, dstFile, os.ModePerm); err != nil {
-			return fmt.Errorf("Copy(%q, %q): %w", f, dstFile, err)
-		}
-		return nil
+			apmInstaller.DirInject, apmInstaller.DirInjectSubLib, "java", "dd-java-agent.jar")
+		return dl.WriteFileAtomic(fd, dstFile, 0o644)
 	}
-
-	fd, err := os.Open(filepath.Clean(f))
-	if err != nil {
-		return fmt.Errorf("Open(%q): %w", f, err)
-	}
-	defer func() {
-		if err := fd.Close(); err != nil {
-			l.Warnf("Close: %s, ignored", err)
-		}
-	}()
 
 	destDir := offlineExtractDestDir(f)
 	l.Infof("extract %q to %q...", f, destDir)
+	if identity.Kind == "" {
+		return dl.ExtractResources(fd, destDir, offlineResourceSubtree(f))
+	}
 	if err := dl.Extract(fd, destDir); err != nil {
 		return fmt.Errorf("download Extract(%q, %q): %w", f, destDir, err)
 	}
@@ -539,19 +532,6 @@ func checkIsNewVersion(host, version string) error {
 	}
 
 	return fmt.Errorf("check version failed")
-}
-
-func copyFileAtomic(src, dst string, mode os.FileMode) error {
-	srcFile, err := os.Open(src) //nolint:gosec
-	if err != nil {
-		return fmt.Errorf("open: %w", err)
-	}
-	defer func() {
-		if err := srcFile.Close(); err != nil {
-			l.Warnf("close source file: %s", err)
-		}
-	}()
-	return dl.WriteFileAtomic(srcFile, dst, mode)
 }
 
 func promptReferences() {

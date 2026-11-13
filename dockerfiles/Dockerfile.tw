@@ -46,9 +46,15 @@ RUN if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then \
     libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 \
     libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 \
     fonts-liberation fonts-noto-cjk fonts-noto-color-emoji \
-  && pip3 install --no-cache-dir --break-system-packages requests kubernetes esdk-obs-python boto3 -i http://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com \
-  && python3 -c 'import requests, kubernetes, obs, boto3' \
   && rm -rf /var/lib/apt/lists/*
+
+# Keep APT packages cached when Python dependencies change or fail to install.
+# Kubernetes 37.0.2 requires python-dateutil>=3, which conflicts with botocore.
+RUN pip3 install --no-cache-dir --break-system-packages \
+    requests==2.34.2 kubernetes==37.0.1 esdk-obs-python==3.26.6 boto3==1.43.126 \
+    -i http://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com \
+  && pip3 check \
+  && python3 -c 'import requests, kubernetes, obs, boto3'
 
 # Existing database clients load libaio.so.1; Noble packages use the t64 soname.
 RUN case "$TARGETARCH" in \

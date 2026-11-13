@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/GuanceCloud/cliutils/point"
+	"github.com/spf13/cast"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/util"
@@ -62,7 +63,7 @@ func (m *dbmActivityMeasurement) Info() *inputs.MeasurementInfo {
 				Desc:     "The session ID",
 			},
 			"percent_complete": &inputs.FieldInfo{
-				DataType: inputs.Int,
+				DataType: inputs.Float,
 				Type:     inputs.Gauge,
 				Unit:     inputs.NCount,
 				Desc:     "The percentage of work completed for the current operation.",
@@ -308,7 +309,7 @@ type dbmActivityRow struct {
 	deadlockPriority          int64
 
 	// Progress information
-	percentComplete         int64
+	percentComplete         float64
 	estimatedCompletionTime int64
 
 	// Resource usage
@@ -495,7 +496,7 @@ func buildDbmActivityRow(columnMap map[string]*interface{}, normalizer *util.SQL
 	row.command = getStringField(columnMap, "command")
 
 	// NULL values default to 0
-	row.percentComplete = getInt64Field(columnMap, "percent_complete")
+	row.percentComplete = cast.ToFloat64(columnMap["percent_complete"])
 	row.estimatedCompletionTime = getInt64Field(columnMap, "estimated_completion_time")
 
 	// Normalize wait_type so CPU and runnable requests remain visible in wait-event dimensions.

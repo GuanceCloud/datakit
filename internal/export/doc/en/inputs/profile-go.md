@@ -248,6 +248,7 @@ In Kubernetes, DataKit can discover Go pprof endpoints by namespace, Pod labels,
   trigger_window = "1m"
   cooldown = "10m"
   max_concurrency = 2
+  max_profile_fields = 1000000
   cpu_usage_base_limit = 80
   mem_usage_base_limit = 80
   cpu_emergency_base_limit = 95
@@ -271,10 +272,45 @@ DataKit adds `cluster_name_k8s`, `namespace`, `pod_name`, `pod_uid`, `node_name`
 ### Resource Limits and Target State {#kubernetes-limits}
 
 - `kubernetes_max_concurrency` belongs to `inputs.profile` and defaults to 2. It limits in-flight collections across all Kubernetes rules in that input; each rule's `max_concurrency` adds a second limit. Static `go` pulls and other Profile input instances are outside this budget.
-- `kubernetes_delta_cache_mb` belongs to `inputs.profile` and defaults to 32 MiB. It bounds the shared delta baseline cache, storing unparsed Protobuf bytes and accounting for a fixed overhead per entry. When full, it evicts the least recently used baselines. The next collection rebuilds an evicted baseline without emitting a delta; the following collection can produce a delta. Removing a target releases its baseline immediately.
-- Discovery accepts Protobuf pprof only. HTTP responses are limited by `body_size_limit_mb`; decompressed data is limited to the smaller of that value and 8 MiB. A 100,000 field/element parsing budget is enforced before parsing, and expanded samples are also bounded by the decompressed size limit. Rejected data is not uploaded. The cache budget is not a process RSS limit: allow additional memory for concurrent parsing, upload queues, and informer caches, and measure real profile sizes and CPU overhead before increasing concurrency.
+- `kubernetes_delta_cache_mb` belongs to `inputs.profile` and defaults to 32 MiB. It bounds the shared delta baseline cache, owning unparsed Protobuf buffers and accounting for their capacity plus a fixed overhead per entry. When full, it evicts the least recently used baselines. The next collection rebuilds an evicted baseline without emitting a delta; the following collection can produce a delta. Removing a target releases its baseline immediately.
+- Discovery accepts Protobuf pprof only. HTTP responses are limited by `body_size_limit_mb`; decompressed data is limited to the smaller of that value and 8 MiB. Decoded bytes do not measure the memory of parsed Go objects.
+- `max_profile_fields` belongs to each `inputs.profile.kubernetes` rule and defaults to 1,000,000. Omission or 0 selects the default, never unlimited parsing. Positive values from 1 to 8,388,608 are accepted; negative or larger values fail configuration validation. The budget counts nested fields and packed numeric payload bytes, not samples. Raising it affects only that rule and preserves other resource guards.
+- Before decoding, a fixed 64 MiB budget estimates objects, reference arrays, values, strings, and label containers per profile. A separate post-parse check uses a 64 MiB estimate for delta working size. Shared functions, locations, mappings, and symbol data are charged once; sample references and labels copied into delta keys are charged per use. Rejected data is not uploaded.
+- Neither the 64 MiB resource estimate nor the 32 MiB baseline cache budget is a process RSS cap. A delta collection processes two snapshots and creates merge, serialization, and queue buffers. Concurrent collections add to this cost, along with upload queues and informer caches. Measure real memory peaks and CPU cost before raising the field budget or concurrency.
+- With `generate_metrics` enabled, DataKit generates summary metrics with at most two concurrent extraction tasks per input, independently of network upload workers.
 - Temporary NotReady transitions with the same Pod UID, container, and endpoint suspend collection while retaining mutual exclusion, cooldown, and backoff. Deletion or changes to UID, IP, or the matching rule cancel the old task and release its baseline. A new task for the same endpoint waits for the old task to finish.
 - The `reason` label of `datakit_profile_kubernetes_skipped_total` distinguishes `delta_cache_evicted`, `delta_cache_limit`, `invalid_tag`, and `ambiguous_port`, among other skip reasons.
+
+### Configuring and Validating Large Heaps {#kubernetes-large-heap}
+
+If a valid heap exceeds the default field budget, try `max_profile_fields = 2000000` in its matching rule and validate it as described below. This is not a universal recommendation; decoded-size and memory-estimate limits still apply.
+
+For an initial canary, use the following configuration. Replace the namespace, selector, and port with actual values. Adjust the existing configuration rather than adding duplicate rules for the same endpoint.
+
+```toml
+[[inputs.profile]]
+  kubernetes_max_concurrency = 1
+  kubernetes_delta_cache_mb = 32
+
+[[inputs.profile.kubernetes]]
+  namespaces = ["middleware"]
+  selector = "app=guancedb"
+  port = "pprof"
+  interval = "10m"
+  scheduled_types = ["heap"]
+  max_concurrency = 1
+  max_profile_fields = 2000000
+```
+
+Validation steps:
+
+1. Start with one node or a few targets and verify discovery and the effective budget. The first heap collection only establishes a delta baseline; the second produces upload data. An evicted baseline or a restart requires rebuilding it.
+2. Observe `status` in `datakit_profile_kubernetes_collections_total`, cache eviction reasons in `datakit_profile_kubernetes_skipped_total`, and uploaded profiles. Measure the DataKit container RSS, memory limit, CPU, and collection duration before expanding the rollout or restoring concurrency.
+3. Successful parse DEBUG logs include full `consumed`, `decoded_bytes`, and `estimated_bytes`. When preflight rejects early, logged consumption and allocation estimates describe only the portion scanned before stopping, not the full cost. Capture two real heaps one collection interval apart to validate deltas and observe complexity changes.
+
+`profile exceeds parsing budget` means the field budget was exceeded; `decompressed profile exceeds` means decoded size was exceeded; `profile exceeds parsed memory budget` means the pre-parse object estimate was exceeded; `profile exceeds expanded sample budget` means post-parse delta working size was exceeded. Raising `max_profile_fields` alone does not resolve the latter three cases; use the logs and measured memory to assess them.
+
+Heap `alloc_objects` and `alloc_space` report allocations between collections; `inuse` retains the current values.
 
 ### Deployment and Security Requirements {#kubernetes-security}
 
