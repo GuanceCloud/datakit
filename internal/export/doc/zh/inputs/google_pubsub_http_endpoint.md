@@ -19,7 +19,26 @@ monitor:
 
 Cloud Logging Sink → Pub/Sub → Cloud Run 转发器 → 私网 DataKit → <<<custom_key.brand_name>>>。
 
-[转发器源码和 README](https://github.com/TrueWatchTech/google-cloud-log-forwarder){:target="_blank"} 已公开，采用 Apache License 2.0 许可。DataWay 地址和 token 只保存在 DataKit 中，转发器不需要这些凭据。
+[转发器源码和 README](https://github.com/TrueWatchTech/google-cloud-log-forwarder){:target="_blank"} 已公开，采用 Apache License 2.0 许可。在上述 DataKit 路径中，DataWay 地址和 token 只保存在 DataKit 中，转发器不需要这些凭据。
+
+## 选择接入方式 {#connection-mode}
+
+- **通过 DataKit**：从转发器仓库根目录构建部署，按本文后续步骤接入私网 DataKit。
+- **直连 DataWay**：不部署 DataKit 时，使用独立的 `dataway/` 版本，从该目录构建部署。配置可达的 HTTPS DataWay 入口，通过 Secret Manager 注入 `DATAWAY_TOKEN`（Client Token）。程序自动添加 `to_headless=true`，不接受工作空间 `tkn_` Token。部署步骤见 [DataWay 版本 README](https://github.com/TrueWatchTech/google-cloud-log-forwarder/blob/b03d9a425f567245f6017076995a4c88f5f613b9/dataway/README.md){:target="_blank"}。
+
+选择直连 DataWay 时，先获取对应版本的源码，再从 `dataway/` 目录构建。
+
+```shell
+git clone https://github.com/TrueWatchTech/google-cloud-log-forwarder.git
+cd google-cloud-log-forwarder
+git fetch --depth=1 origin b03d9a425f567245f6017076995a4c88f5f613b9
+git checkout --detach b03d9a425f567245f6017076995a4c88f5f613b9
+cd dataway
+```
+
+直连版本以行协议发送日志，保留下文的 `http_*` 字段和 `resource_*` 标签。该路径不执行 DataKit 本地 Pipeline；如需处理日志，使用中心 Pipeline。DataKit 的全局标签也不会自动附加，可通过直连版本的 `EXTRA_TAGS` 添加固定标签。
+
+两种版本需要分别构建部署，更新根目录版本不会切换为直连模式。以下准备工作、部署步骤和故障排查适用于 **DataKit 路径**。
 
 ## 准备工作 {#prerequisites}
 
@@ -95,6 +114,9 @@ gcloud projects add-iam-policy-binding "$PROJECT_ID" \
 
 git clone https://github.com/TrueWatchTech/google-cloud-log-forwarder.git
 cd google-cloud-log-forwarder
+# 检出包含 ALB 请求字段和资源标签映射的 DataKit 转发器版本。
+git fetch --depth=1 origin 689cc69cd45da8bbc8ff4b80d977028b9b624aa0
+git checkout --detach 689cc69cd45da8bbc8ff4b80d977028b9b624aa0
 
 cat > env.yaml <<EOF
 DATAKIT_URL: "http://${DATAKIT_IPV4}:9529/v1/write/logging"
@@ -225,7 +247,7 @@ gcloud logging sinks update application-logs \
 
 ## 字段映射 {#mapping}
 
-每条 Cloud Logging 日志转换为一条 DataKit 日志。默认来源为 `gcp_pubsub`，由 `MEASUREMENT` 设置。
+每条 Cloud Logging 日志转换为一条日志记录。默认来源为 `gcp_pubsub`，由 `MEASUREMENT` 设置。以下新增 HTTP 字段和资源标签要求部署包含对应映射的 forwarder 版本，参见 [DataKit 版本实现](https://github.com/TrueWatchTech/google-cloud-log-forwarder/blob/689cc69cd45da8bbc8ff4b80d977028b9b624aa0/main.py){:target="_blank"} 和上述 DataWay 版本 README；仅升级 DataKit 或修改 Pipeline 无法补回旧转发器已丢弃的字段。DataKit 现有写入接口即可接收这些字段，无需新增功能。
 
 | Cloud Logging 内容 | DataKit 内容 |
 | --- | --- |
@@ -238,7 +260,45 @@ gcloud logging sinks update application-logs \
 | `resource.type` | 标签 `resource_type`，缺失时为 `unknown` |
 | `severity` | 标签 `severity` 和字段 `status` |
 
-`status` 中，`DEFAULT` 和 `INFO` 转为 `info`，`EMERGENCY` 转为 `emerg`，其他级别转为小写。JSON 内容不会自动展开成独立字段，resource labels 也不会映射。
+`status` 中，`DEFAULT` 和 `INFO` 转为 `info`，`EMERGENCY` 转为 `emerg`，其他级别转为小写。JSON 内容不会自动展开成独立字段。`httpRequest` 和 `resource.labels` 位于 payload 之外，按下表单独映射。
+
+### HTTP 请求字段 {#http-request-fields}
+
+| `httpRequest` 属性 | 日志字段 | 类型 / 单位 |
+| --- | --- | --- |
+| `requestMethod` | `http_method` | 字符串 |
+| `requestUrl` | `http_url` | 字符串，完整 URL |
+| `status` | `http_status` | 数值，HTTP 响应码 |
+| `requestSize` | `http_request_size` | 数值，字节 |
+| `responseSize` | `http_response_size` | 数值，字节 |
+| `userAgent` | `http_user_agent` | 字符串 |
+| `remoteIp` | `http_remote_ip` | 字符串 |
+| `serverIp` | `http_server_ip` | 字符串 |
+| `referer` | `http_referer` | 字符串 |
+| `protocol` | `http_protocol` | 字符串 |
+| `latency` | `http_latency` | 字符串，原始 Duration |
+| `latency`（派生） | `http_latency_ms` | 数值，毫秒 |
+| `cacheLookup` | `http_cache_lookup` | 布尔值 |
+| `cacheHit` | `http_cache_hit` | 布尔值 |
+| `cacheValidatedWithOriginServer` | `http_cache_validated` | 布尔值 |
+| `cacheFillBytes` | `http_cache_fill_bytes` | 数值，字节 |
+
+`http_status` 表示 HTTP 响应码，`status` 仍表示由 severity 映射的日志级别。原始 size 字符串转换为数值；例如 `latency="0.156944s"` 同时生成 `http_latency_ms=156.944`。缺失的 HTTP 属性不生成字段，存在的 `0` 和 `false` 会保留。直连 DataWay 时，状态码和 size 等整数字段以整数写入。
+
+### 资源标签 {#resource-tags}
+
+`resource.labels` 中合法的字符串值映射为 `resource_<key>` 标签，不覆盖已有的 `resource_type` 等内置标签。ALB 常见映射如下：
+
+| `resource.labels` 属性 | 日志标签 |
+| --- | --- |
+| `backend_service_name` | `resource_backend_service_name` |
+| `forwarding_rule_name` | `resource_forwarding_rule_name` |
+| `project_id` | `resource_project_id` |
+| `target_proxy_name` | `resource_target_proxy_name` |
+| `url_map_name` | `resource_url_map_name` |
+| `zone` | `resource_zone` |
+
+标签 key 需匹配 `[a-z][a-z0-9_]{0,62}`，value 需为不超过 1024 字符的字符串；不符合条件的单个标签跳过。直连 DataWay 时，值为空的标签也会省略。
 
 ## 常见问题 {#troubleshooting}
 

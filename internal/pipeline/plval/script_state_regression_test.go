@@ -64,6 +64,120 @@ func TestRemoteUpdatePreservesLocalScriptState(t *testing.T) {
 	}
 }
 
+func TestRemoteHotUpdatePreservesUnchangedScriptCache(t *testing.T) {
+	m := newTestScriptManager()
+	defer func() { cleanupManagerState(m.state) }()
+	scripts := map[string]string{
+		"root.p":    `use("middle.p"); use("counter.p")`,
+		"middle.p":  `use("child.p")`,
+		"child.p":   `add_key(revision,1)`,
+		"counter.p": `n=cache_get("count"); cache_set("count","retained"); add_key(count,n)`,
+	}
+	prepare := func() *PreparedManagerUpdate {
+		t.Helper()
+		prepared, err := m.PrepareRemoteUpdate(RemoteManagerUpdate{
+			ReplaceScripts: true,
+			Scripts:        map[point.Category]map[string]string{point.Logging: scripts},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return prepared
+	}
+	publish := func() {
+		t.Helper()
+		prepared := prepare()
+		defer prepared.Abort()
+		if err := prepared.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(name string, wantCount any, wantRevision int64) {
+		t.Helper()
+		script, ok := m.QueryScript(point.Logging, name, struct{}{})
+		if !ok {
+			t.Fatalf("missing script %s", name)
+		}
+		pt := ptinput.NewPlPt(point.Logging, "test", nil, nil, time.Now())
+		if err := script.Run(pt, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if value, _, _ := pt.Get("count"); value != wantCount {
+			t.Fatalf("%s cache = %v, want %v", name, value, wantCount)
+		}
+		if wantRevision > 0 {
+			if value, _, _ := pt.Get("revision"); value != wantRevision {
+				t.Fatalf("%s revision = %v, want %d", name, value, wantRevision)
+			}
+		}
+	}
+
+	publish()
+	check("counter.p", nil, 0)
+	check("root.p", nil, 1)
+
+	scripts["broken.p"] = "if"
+	publish()
+	if _, ok := m.QueryScript(point.Logging, "broken.p", struct{}{}); ok {
+		t.Fatal("broken script was published")
+	}
+	check("counter.p", "retained", 0)
+	check("root.p", "retained", 1)
+
+	scripts["child.p"] = `add_key(revision,2)`
+	prepare().Abort()
+	check("counter.p", "retained", 0)
+	check("root.p", "retained", 1)
+
+	publish()
+	check("counter.p", "retained", 0)
+	check("root.p", nil, 2)
+
+	delete(scripts, "broken.p")
+	publish()
+	check("counter.p", "retained", 0)
+	check("root.p", "retained", 2)
+}
+
+func TestRemoteHotUpdateKeepsScriptWithRepeatedUse(t *testing.T) {
+	m := newTestScriptManager()
+	defer func() { cleanupManagerState(m.state) }()
+	scripts := map[string]string{
+		"root.p":  `add_key(count,0); use("child.p"); use("child.p"); use("child.p"); drop()`,
+		"child.p": `add_key(count,count+1)`,
+	}
+	for _, stage := range []string{"initial load", "hot update with unrelated compile error"} {
+		t.Run(stage, func(t *testing.T) {
+			prepared, err := m.PrepareRemoteUpdate(RemoteManagerUpdate{
+				ReplaceScripts: true,
+				Scripts:        map[point.Category]map[string]string{point.Logging: scripts},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer prepared.Abort()
+			if err := prepared.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			script, ok := m.QueryScript(point.Logging, "root.p", struct{}{})
+			if !ok {
+				t.Fatal("entry script with repeated use was not published")
+			}
+			pt := ptinput.NewPlPt(point.Logging, "test", nil, nil, time.Now())
+			if err := script.Run(pt, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			if count, _, _ := pt.Get("count"); count != int64(3) || !pt.Dropped() {
+				t.Fatalf("entry script did not run all three calls and drop the point: count=%v dropped=%t", count, pt.Dropped())
+			}
+			if _, ok := m.QueryScript(point.Logging, "broken.p", struct{}{}); ok {
+				t.Fatal("broken script was published")
+			}
+		})
+		scripts["broken.p"] = "if"
+	}
+}
+
 func TestWorkspaceInitialLoadKeepsValidScripts(t *testing.T) {
 	dir := t.TempDir()
 	for name, source := range map[string]string{"valid.p": `add_key(ok,true)`, "invalid.p": "if"} {

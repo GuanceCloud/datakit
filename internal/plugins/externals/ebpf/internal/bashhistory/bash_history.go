@@ -279,6 +279,9 @@ func (tracer *BashTracer) Run(ctx context.Context, gTags map[string]string,
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if interval <= 0 {
 		interval = time.Minute
 	}

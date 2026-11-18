@@ -402,7 +402,7 @@ DCA 开启和安装以后，您可在浏览器输入 DCA web 服务地址进行�
 
 使用 SNMP Profile 管理功能，请将 DCA 更新至 `0.3.0` 或更高版本，并配套更新受管主机上的 DataKit 和 `dk_upgrader`。若页面提示当前版本不支持文件管理或重新加载，请更新相应组件后重试。
 
-当前仅支持原生 SNMP Profile，不包含 Zabbix 或 Prometheus 格式的 Profile。Profile 编写方式参考 [SNMP 采集器](inputs/snmp.md#profile-add)。
+当前仅支持原生 SNMP Profile，不包含 Zabbix 或 Prometheus 格式的 Profile。Profile 编写方式参考 [SNMP 采集器](../integrations/snmp.md#profile-add)。
 
 ### Pipelines 管理 {#view-pipeline}
 

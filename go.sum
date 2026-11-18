@@ -176,6 +176,8 @@ github.com/GuanceCloud/cliutils v1.1.22-0.20261029103354-65215f81c3c4 h1:8mx+UNK
 github.com/GuanceCloud/cliutils v1.1.22-0.20261029103354-65215f81c3c4/go.mod h1:OHifl22iPjEaFKHGvLamY04URsUq3Kd9tg2vdlI5FFA=
 github.com/GuanceCloud/cliutils v1.1.22-0.20261104084525-3bcf8dd8ed98 h1:aVKDhu3Cuv/EDOASV0rqrD0+7UD6Lwm4C8UO7Dtrx28=
 github.com/GuanceCloud/cliutils v1.1.22-0.20261104084525-3bcf8dd8ed98/go.mod h1:Kr2vthW1loTTr29Hw1Ua+gVsRfdklkziaGkboEKrk54=
+github.com/GuanceCloud/cliutils v1.1.22-0.20261117062740-45bd4e52191f h1:PQ2d+3CjYXonDIObqsAGYpkzJwWTAVerT2q3Ime3hgQ=
+github.com/GuanceCloud/cliutils v1.1.22-0.20261117062740-45bd4e52191f/go.mod h1:Kr2vthW1loTTr29Hw1Ua+gVsRfdklkziaGkboEKrk54=
 github.com/GuanceCloud/confd v0.1.101 h1:yjHgfl6YzAlTbFOFMTE4ERpFJzIyovOW7ZFc2/ZssL0=
 github.com/GuanceCloud/confd v0.1.101/go.mod h1:o0opIwOX+yNwV9nh56x5ymFMJ+YBD8JuPxBJ7a1mEmo=
 github.com/GuanceCloud/dockertest/v3 v3.9.4 h1:ScSNhfA2HSNLfrYoNd1KSRxkrymlKiBE60g4f6eUoOk=
@@ -212,6 +214,8 @@ github.com/GuanceCloud/pipeline-go v1.4.6-0.20260909142234-d89e085ac667 h1:YPl22
 github.com/GuanceCloud/pipeline-go v1.4.6-0.20260909142234-d89e085ac667/go.mod h1:cfOFEu7E8GWkFJ4LCURSaFB3u/49iv3sSC8XdOLNZWc=
 github.com/GuanceCloud/platypus v0.3.5-0.20260529080946-6085d331d151 h1:tdqFZIXm0nHHjzJ8G0zyPS4PJBC5FhvFn9i0szmOufM=
 github.com/GuanceCloud/platypus v0.3.5-0.20260529080946-6085d331d151/go.mod h1:H9Sol/SI+A9ppJUohdn9m/UA0aiNvh+G0/GnY6IVDnI=
+github.com/GuanceCloud/platypus v0.3.5-0.20261118091513-14db7bec2e2b h1:BhNXAwqbFkgKlhwLB6X0/YaonM4z/PPh8PQFR7/7Sb0=
+github.com/GuanceCloud/platypus v0.3.5-0.20261118091513-14db7bec2e2b/go.mod h1:H9Sol/SI+A9ppJUohdn9m/UA0aiNvh+G0/GnY6IVDnI=
 github.com/GuanceCloud/promcommon v0.0.0-20230828165048-8a8ac696e616 h1:l2/OF8jg2mcvAv5OzJWyooCEEcL2b0yATSl/iXUrvQ8=
 github.com/GuanceCloud/promcommon v0.0.0-20230828165048-8a8ac696e616/go.mod h1:zuawsU7vK4z3rZC2qaOYnhJO2rHD0CIUAgbyJxpjIf0=
 github.com/GuanceCloud/pyroscope v0.36.3 h1:3ni9asu1zsxzT/Y8WdoqcTN3LiAuFbCqAUk4foz2EvM=

@@ -48,6 +48,53 @@ func Test_merge(t *T.T) {
 	})
 }
 
+func Test_mergeTopN(t *T.T) {
+	for _, tc := range []struct {
+		name   string
+		topN   int
+		values []int64
+		want   []int64
+	}{
+		{"insert-first", 3, []int64{100, 90, 80, 110}, []int64{110, 100, 90}},
+		{"insert-middle", 3, []int64{100, 90, 80, 95}, []int64{100, 95, 90}},
+		{"insert-last", 3, []int64{100, 90, 80, 85}, []int64{100, 90, 85}},
+		{"ignore-smaller", 3, []int64{100, 90, 80, 70}, []int64{100, 90, 80}},
+		{"equal-value", 3, []int64{100, 90, 80, 90}, []int64{100, 90, 80}},
+		{"successive-inserts", 3, []int64{100, 90, 80, 95, 110, 105}, []int64{110, 105, 100}},
+		{"top-one", 1, []int64{100, 110, 90}, []int64{110}},
+		{"top-zero", 0, []int64{100}, []int64{}},
+	} {
+		for _, kind := range []string{"hot", "length", "memory"} {
+			t.Run(tc.name+"/"+kind, func(t *T.T) {
+				scanner := &hotbigkeyScanner{hotbigkeyConf: &hotbigkeyConf{TopN: tc.topN}}
+				var keys []*keyInfo
+				for _, value := range tc.values {
+					key := &keyInfo{freq: value, vlen: value, vmem: value}
+					switch kind {
+					case "hot":
+						scanner.mergeHotKeys(key)
+						keys = scanner.hot
+					case "length":
+						keys = scanner.mergeBigKeys(keys, key)
+					case "memory":
+						scanner.mergeBigMemKeys(key)
+						keys = scanner.bigMem
+					}
+				}
+				got := make([]int64, 0, len(keys))
+				for _, key := range keys {
+					got = append(got, key.vlen) // All three ranking values are identical in these fixtures.
+				}
+				assert.Equal(t, tc.want, got)
+				if tc.name == "equal-value" {
+					require.Len(t, keys, 3)
+					assert.Equal(t, 1, keys[1].cnt)
+				}
+			})
+		}
+	}
+}
+
 func Test_hbscanners(t *T.T) {
 	t.Run("scan-on-master-slave", func(t *T.T) {
 		t.Skip("skip on real redis instance")

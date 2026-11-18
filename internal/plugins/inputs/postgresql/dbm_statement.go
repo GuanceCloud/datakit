@@ -302,6 +302,9 @@ func (ipt *Input) collectDbmMetricRows() ([]dbmMetricRow, error) {
 
 		dbmRows = append(dbmRows, row)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read dbm metric rows failed: %w", err)
+	}
 
 	dbmRows = mergeDuplicateDbmMetricRows(dbmRows)
 
@@ -320,9 +323,7 @@ func generateQuerySignature(db, rolname, query string) string {
 }
 
 func (ipt *Input) buildDbmMetricPoints(rows []dbmMetricRow, ptsTime time.Time) ([]*point.Point, []dbmMetricRow) {
-	if ipt.dbmMetricValueCache == nil {
-		ipt.dbmMetricValueCache = map[string]*dbmMetricValueCache{}
-	}
+	nextCache := make(map[string]*dbmMetricValueCache, len(rows))
 
 	opts := append(point.DefaultMetricOptions(), point.WithTime(ptsTime))
 	pts := make([]*point.Point, 0, len(rows)+1)
@@ -333,7 +334,7 @@ func (ipt *Input) buildDbmMetricPoints(rows []dbmMetricRow, ptsTime time.Time) (
 		totalCalls += int64(row.metrics["calls"])
 
 		old, ok := ipt.dbmMetricValueCache[row.querySignature]
-		ipt.dbmMetricValueCache[row.querySignature] = &dbmMetricValueCache{
+		nextCache[row.querySignature] = &dbmMetricValueCache{
 			metrics: copyMetricMap(row.metrics),
 		}
 		if !ok {
@@ -400,6 +401,9 @@ func (ipt *Input) buildDbmMetricPoints(rows []dbmMetricRow, ptsTime time.Time) (
 		pts = append(pts, point.NewPoint(dbmMetricMeasurementInfo.Name, kvs, opts...))
 		reportRows = append(reportRows, row)
 	}
+	// Retain every current baseline, including unchanged and reset counters,
+	// while dropping statements absent from this successful snapshot.
+	ipt.dbmMetricValueCache = nextCache
 
 	if totalCalls > 0 {
 		kvs := ipt.getKVs()

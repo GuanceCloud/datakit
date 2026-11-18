@@ -343,7 +343,7 @@ func doExportMetaInfo(ipts map[string]inputs.Creator) ([]byte, error) {
 						defaultMetaInfo.DTMetaInfo[measurement.Name] = im
 					}
 
-				case point.ExecutionLog, point.LLM, point.AgentLLM:
+				case point.ExecutionLog, point.LLM, point.AgentLLM, point.CloudBilling:
 					continue
 
 				case point.DynamicDWCategory, point.MetricDeprecated, point.UnknownCategory:

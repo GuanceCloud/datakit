@@ -19,7 +19,26 @@ Use a Cloud Logging Sink to select application logs, then forward them to <<<cus
 
 Cloud Logging Sink → Pub/Sub → Cloud Run forwarder → private DataKit → <<<custom_key.brand_name>>>.
 
-The [forwarder source and README](https://github.com/TrueWatchTech/google-cloud-log-forwarder){:target="_blank"} are public and licensed under Apache License 2.0. Keep the DataWay URL and token in DataKit; the forwarder does not need them.
+The [forwarder source and README](https://github.com/TrueWatchTech/google-cloud-log-forwarder){:target="_blank"} are public and licensed under Apache License 2.0. For the DataKit path above, keep the DataWay URL and token in DataKit; the forwarder does not need them.
+
+## Choose a connection mode {#connection-mode}
+
+- **Through DataKit**: build and deploy from the forwarder repository root, then follow the steps below to connect to a private DataKit.
+- **Direct to DataWay**: when you do not deploy DataKit, use the separate `dataway/` edition and build and deploy from that directory. Configure a reachable HTTPS DataWay endpoint and inject `DATAWAY_TOKEN` (a Client Token) through Secret Manager. The service adds `to_headless=true` automatically and rejects workspace `tkn_` tokens. See the [DataWay edition README](https://github.com/TrueWatchTech/google-cloud-log-forwarder/blob/b03d9a425f567245f6017076995a4c88f5f613b9/dataway/README.md){:target="_blank"} for deployment steps.
+
+For direct delivery to DataWay, check out the revision below and build from its `dataway/` directory.
+
+```shell
+git clone https://github.com/TrueWatchTech/google-cloud-log-forwarder.git
+cd google-cloud-log-forwarder
+git fetch --depth=1 origin b03d9a425f567245f6017076995a4c88f5f613b9
+git checkout --detach b03d9a425f567245f6017076995a4c88f5f613b9
+cd dataway
+```
+
+The direct edition sends line protocol and preserves the `http_*` fields and `resource_*` tags listed below. DataKit local Pipelines do not run on this path; use central Pipelines if log processing is needed. DataKit global tags are not added automatically either; use the direct edition's `EXTRA_TAGS` for static tags.
+
+The editions must be built and deployed separately. Updating the root edition does not switch to direct mode. The prerequisites, deployment steps and troubleshooting below apply to the **DataKit path**.
 
 ## Before you start {#prerequisites}
 
@@ -95,6 +114,9 @@ gcloud projects add-iam-policy-binding "$PROJECT_ID" \
 
 git clone https://github.com/TrueWatchTech/google-cloud-log-forwarder.git
 cd google-cloud-log-forwarder
+# Use the DataKit forwarder revision that maps ALB request fields and resource tags.
+git fetch --depth=1 origin 689cc69cd45da8bbc8ff4b80d977028b9b624aa0
+git checkout --detach 689cc69cd45da8bbc8ff4b80d977028b9b624aa0
 
 cat > env.yaml <<EOF
 DATAKIT_URL: "http://${DATAKIT_IPV4}:9529/v1/write/logging"
@@ -225,7 +247,7 @@ After the update takes effect, generate a new application log. Find it in Cloud 
 
 ## Field mapping {#mapping}
 
-Each Cloud Logging entry becomes one DataKit log record. The default source is `gcp_pubsub`, set by `MEASUREMENT`.
+Each Cloud Logging entry becomes one log record. The default source is `gcp_pubsub`, set by `MEASUREMENT`. The additional HTTP fields and resource tags below require a forwarder version containing these mappings; see the [DataKit edition implementation](https://github.com/TrueWatchTech/google-cloud-log-forwarder/blob/689cc69cd45da8bbc8ff4b80d977028b9b624aa0/main.py){:target="_blank"} and the DataWay edition README above. Upgrading DataKit or changing a Pipeline cannot recover fields already discarded by an older forwarder. The existing DataKit write API accepts these fields without new functionality.
 
 | Cloud Logging value | DataKit value |
 | --- | --- |
@@ -238,7 +260,45 @@ Each Cloud Logging entry becomes one DataKit log record. The default source is `
 | `resource.type` | Tag `resource_type`; `unknown` when absent |
 | `severity` | Tag `severity` and field `status` |
 
-For `status`, `DEFAULT` and `INFO` map to `info`, and `EMERGENCY` maps to `emerg`. Other severity names map to lowercase. JSON payload keys are not expanded into separate fields, and resource labels are not mapped.
+For `status`, `DEFAULT` and `INFO` map to `info`, and `EMERGENCY` maps to `emerg`. Other severity names map to lowercase. JSON payload keys are not expanded into separate fields. `httpRequest` and `resource.labels` are outside the payload and are mapped separately as follows.
+
+### HTTP request fields {#http-request-fields}
+
+| `httpRequest` property | Log field | Type / unit |
+| --- | --- | --- |
+| `requestMethod` | `http_method` | String |
+| `requestUrl` | `http_url` | String, full URL |
+| `status` | `http_status` | Number, HTTP response code |
+| `requestSize` | `http_request_size` | Number, bytes |
+| `responseSize` | `http_response_size` | Number, bytes |
+| `userAgent` | `http_user_agent` | String |
+| `remoteIp` | `http_remote_ip` | String |
+| `serverIp` | `http_server_ip` | String |
+| `referer` | `http_referer` | String |
+| `protocol` | `http_protocol` | String |
+| `latency` | `http_latency` | String, original Duration |
+| `latency` (derived) | `http_latency_ms` | Number, milliseconds |
+| `cacheLookup` | `http_cache_lookup` | Boolean |
+| `cacheHit` | `http_cache_hit` | Boolean |
+| `cacheValidatedWithOriginServer` | `http_cache_validated` | Boolean |
+| `cacheFillBytes` | `http_cache_fill_bytes` | Number, bytes |
+
+`http_status` is the HTTP response code; `status` remains the log level mapped from severity. Original size strings are converted to numbers. For example, `latency="0.156944s"` also produces `http_latency_ms=156.944`. Missing HTTP properties produce no fields, while present `0` and `false` values are preserved. When writing directly to DataWay, integer fields such as response codes and sizes are written as integers.
+
+### Resource tags {#resource-tags}
+
+Valid string values in `resource.labels` become `resource_<key>` tags without overwriting built-in tags such as `resource_type`. Common ALB mappings are:
+
+| `resource.labels` property | Log tag |
+| --- | --- |
+| `backend_service_name` | `resource_backend_service_name` |
+| `forwarding_rule_name` | `resource_forwarding_rule_name` |
+| `project_id` | `resource_project_id` |
+| `target_proxy_name` | `resource_target_proxy_name` |
+| `url_map_name` | `resource_url_map_name` |
+| `zone` | `resource_zone` |
+
+Label keys must match `[a-z][a-z0-9_]{0,62}` and values must be strings of at most 1024 characters. Individual labels that do not meet these conditions are skipped. When writing directly to DataWay, tags with empty values are also omitted.
 
 ## Troubleshooting {#troubleshooting}
 

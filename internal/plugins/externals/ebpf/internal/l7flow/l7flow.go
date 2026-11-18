@@ -688,7 +688,7 @@ func NewHTTPFlowRuntime(patches []bpfutil.ConstantPatch, bmaps map[string]*ebpf.
 		}
 		runtime.Probes = append(runtime.Probes, &bpfutil.HookSpec{ID: bpfutil.HookID{Program: "tracepoint__sched_process_exit", UID: "sched_process_exit_apiflow"}})
 		for _, name := range []string{"kprobe__tcp_v4_connect", "kretprobe__tcp_v4_connect", "kprobe__tcp_v6_connect", "kretprobe__tcp_v6_connect", "kretprobe__inet_csk_accept", "kprobe__tcp_finish_connect", "kprobe__sk_destruct", "kprobe__tcp_sendmsg_locked", "kretprobe__tcp_sendmsg_locked", "kprobe__tcp_recvmsg", "kretprobe__tcp_recvmsg", "kprobe__tcp_cleanup_rbuf", "kprobe__tcp_sendpage", "kretprobe__tcp_sendpage", "kprobe__tcp_sendpage_locked", "kretprobe__tcp_sendpage_locked", "kprobe__tcp_read_sock", "kretprobe__tcp_read_sock", "kprobe__tcp_splice_read", "kretprobe__tcp_splice_read", "kprobe__do_tcp_sendpages", "kretprobe__do_tcp_sendpages"} {
-			hook := &bpfutil.HookSpec{ID: bpfutil.HookID{Program: name}, TraceFSPrefix: "datakit_api_order"}
+			hook := &bpfutil.HookSpec{ID: bpfutil.HookID{Program: name}, TraceFSPrefix: bpfutil.TraceFSOwnerPrefix("api")}
 			if strings.HasPrefix(name, "kretprobe__") {
 				caps := bpfutil.DetectKprobeCapability()
 				if caps.TraceFSKprobeEvents != "" || caps.DebugFSKprobeEvents != "" {

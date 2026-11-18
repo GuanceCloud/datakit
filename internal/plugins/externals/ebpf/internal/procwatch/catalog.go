@@ -22,6 +22,8 @@ import (
 )
 
 type Catalog struct {
+	stop            context.CancelFunc
+	done            chan struct{}
 	execMu          sync.RWMutex
 	execAt          map[int]uint64
 	metadataEpoch   uint64
@@ -157,7 +159,13 @@ func WithTraceAllProc(enabled bool) CatalogOption {
 }
 
 func NewCatalog(ctx context.Context, opts ...CatalogOption) *Catalog {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithCancel(ctx)
 	catalog := &Catalog{
+		stop:       cancel,
+		done:       make(chan struct{}),
 		active:     newManagedCache(processCatalogCacheMaxCost, processCatalogCacheCounters),
 		deleted:    newManagedCache(processCatalogCacheMaxCost, processCatalogCacheCounters),
 		pending:    make(map[int]struct{}),
@@ -173,6 +181,7 @@ func NewCatalog(ctx context.Context, opts ...CatalogOption) *Catalog {
 	catalog.envKeys = buildEnvKeySet(catalog.serviceEnv, catalog.envWhitelist, catalog.envBlacklist)
 	catalog.asyncCh = make(chan int, 64)
 	go func() {
+		defer close(catalog.done)
 		catalog.resolveLoop(ctx)
 		if cache, ok := catalog.active.(interface{ Close() }); ok {
 			cache.Close()
@@ -182,6 +191,16 @@ func NewCatalog(ctx context.Context, opts ...CatalogOption) *Catalog {
 		}
 	}()
 	return catalog
+}
+
+// Close joins metadata resolution and cache shutdown. The owning collector
+// retains the catalog until consumers have drained their final batches.
+func (c *Catalog) Close() {
+	if c == nil || c.stop == nil {
+		return
+	}
+	c.stop()
+	<-c.done
 }
 
 func asyncResolveLimit() int {
@@ -229,6 +248,9 @@ func (c *Catalog) resolveLoop(ctx context.Context) {
 	batchLimit := asyncResolveBatchLimit()
 
 	for {
+		if ctx.Err() != nil {
+			return
+		}
 		select {
 		case pid := <-c.asyncCh:
 			pids = append(pids, pid)
@@ -238,6 +260,9 @@ func (c *Catalog) resolveLoop(ctx context.Context) {
 				limit = len(pids)
 			}
 			for _, pid := range pids[:limit] {
+				if ctx.Err() != nil {
+					return
+				}
 				if _, _, err := c.Resolve(pid); err != nil {
 					if shouldLogResolveError(err) {
 						log.Errorf("resolve pid %d: %s", pid, err.Error())

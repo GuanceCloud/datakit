@@ -175,6 +175,7 @@ func newHotBigKeyScanner(conf *hotbigkeyConf) *hotbigkeyScanner {
 
 func (scanner *hotbigkeyScanner) reset() {
 	scanner.hot = scanner.hot[:0]
+	scanner.bigMem = scanner.bigMem[:0]
 	scanner.bigString = scanner.bigString[:0]
 	scanner.bigList = scanner.bigList[:0]
 	scanner.bigHash = scanner.bigHash[:0]
@@ -462,6 +463,8 @@ func (scanner *hotbigkeyScanner) mergeBigKeys(bs []*keyInfo, b *keyInfo) []*keyI
 
 		if b.vlen > x.vlen {
 			l.Debugf("push big len key %s/%d bytes", b.key, b.vlen)
+			// Preserve higher-ranked entries and evict only the last one.
+			copy(bs[i+1:], bs[i:len(bs)-1])
 			bs[i] = b
 			break
 		}
@@ -490,6 +493,8 @@ func (scanner *hotbigkeyScanner) mergeBigMemKeys(b *keyInfo) {
 
 		if b.vmem > x.vmem {
 			l.Debugf("push big mem key %s/%d bytes", b.key, b.vlen)
+			// Preserve higher-ranked entries and evict only the last one.
+			copy(scanner.bigMem[i+1:], scanner.bigMem[i:len(scanner.bigMem)-1])
 			scanner.bigMem[i] = b
 			break
 		}
@@ -517,6 +522,8 @@ func (scanner *hotbigkeyScanner) mergeHotKeys(h *keyInfo) {
 		}
 
 		if h.freq > x.freq {
+			// Preserve higher-ranked entries and evict only the last one.
+			copy(scanner.hot[i+1:], scanner.hot[i:len(scanner.hot)-1])
 			scanner.hot[i] = h
 			return
 		}

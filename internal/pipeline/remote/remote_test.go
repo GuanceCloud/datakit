@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/GuanceCloud/cliutils/point"
+	"github.com/GuanceCloud/pipeline-go/ptinput"
 	"github.com/stretchr/testify/assert"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/pipeline/plval"
 )
@@ -372,63 +373,108 @@ func TestDoPull(t *testing.T) {
 	}
 }
 
-func TestDoPullRejectsInvalidGenerationWithoutPublishingOrPersisting(t *testing.T) {
-	manager := plval.NewScriptManager(nil, nil)
-	initial, err := manager.PrepareRemoteUpdate(plval.RemoteManagerUpdate{
-		Scripts: map[point.Category]map[string]string{
-			point.Logging: {"old.p": "drop_key(old)\n"},
-		},
-		ReplaceScripts:  true,
-		Defaults:        map[point.Category]string{point.Logging: "old.p"},
-		ReplaceDefaults: true,
-		Relation: map[point.Category]map[string]string{
-			point.Logging: {"source": "old.p"},
-		},
-		RelationUpdateAt: 5,
-		ReplaceRelation:  true,
-	})
-	if err != nil {
-		t.Fatalf("prepare initial generation: %v", err)
-	}
-	initial.Commit()
-	plval.SetManager(manager)
-
-	mock := newPipelineRemoteMock()
-	mock.pullPipelineUpdateTime = 42
-	mock.pullRelationUpdate = true
-	mock.pullRelationUpdateAt = 9
-	mock.pullFiles = map[point.Category]map[string]string{
-		point.Logging: {"broken.p": "if"},
-	}
-	mock.pullDefaults = map[point.Category]string{point.Logging: "broken.p"}
-	mock.pullRelation = map[point.Category]map[string]string{
-		point.Logging: {"source": "broken.p"},
-	}
-	oldContentPath := pathContent
-	pathContent = filepath.Join(t.TempDir(), pipelineRemoteContentFile)
-	defer func() { pathContent = oldContentPath }()
-
-	err = doPull(filepath.Join(t.TempDir(), pipelineRemoteConfigFile),
-		filepath.Join(t.TempDir(), pipelineRemoteRelationDumpFile), "site", mock)
-	if err == nil {
-		t.Fatal("invalid remote generation was accepted")
-	}
-	if mock.writeTarCalls != 0 || mock.writeFileData != nil {
-		t.Fatalf("invalid generation changed disk: tar_calls=%d write=%#v", mock.writeTarCalls, mock.writeFileData)
-	}
-	if got := manager.RelationUpdateAt(); got != 5 {
-		t.Fatalf("relation update time advanced to %d", got)
-	}
-	lease, ok := manager.Acquire()
-	if !ok {
-		t.Fatal("acquire retained generation")
-	}
-	defer lease.Release()
-	if name, ok := lease.Relation().Query(point.Logging, "source"); !ok || name != "old.p" {
-		t.Fatalf("relation changed to %q", name)
-	}
-	if script, ok := lease.Manager().QueryScript(point.Logging, "missing"); !ok || script.Name() != "old.p" {
-		t.Fatalf("default changed after rejected update: %#v", script)
+func TestDoPullPublishesValidScriptsWithCompileFailures(t *testing.T) {
+	for _, reload := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reload=%t", reload), func(t *testing.T) {
+			manager := plval.NewScriptManager(nil, nil)
+			plval.SetManager(manager)
+			t.Cleanup(func() { plval.SetManager(nil) })
+			if reload {
+				initial, err := manager.PrepareRemoteUpdate(plval.RemoteManagerUpdate{
+					ReplaceScripts: true,
+					Scripts: map[point.Category]map[string]string{
+						point.Logging: {"old.p": `drop()`, "broken.p": `drop()`},
+					},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := initial.Commit(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mock := newPipelineRemoteMock()
+			mock.files = map[string][]byte{}
+			mock.pullPipelineUpdateTime = 42
+			mock.pullRelationUpdate = true
+			mock.pullRelationUpdateAt = 9
+			mock.pullFiles = map[point.Category]map[string]string{
+				point.Logging: {"valid.p": `add_key(value,42)`, "broken.p": "if"},
+				point.Metric:  {"metric.p": `drop()`},
+				point.Tracing: {"trace.p": `drop()`, "unsupported.p": `load_key(service)`},
+			}
+			mock.pullDefaults = map[point.Category]string{point.Logging: "valid.p"}
+			mock.pullRelation = map[point.Category]map[string]string{
+				point.Logging: {"source": "valid.p", "broken": "broken.p"},
+				point.Metric:  {"metric": "metric.p"},
+				point.Tracing: {"service": "trace.p"},
+			}
+			temp := t.TempDir()
+			oldContentPath, oldFirst := pathContent, isFirst
+			pathContent, isFirst = filepath.Join(temp, pipelineRemoteContentFile), false
+			t.Cleanup(func() { pathContent, isFirst = oldContentPath, oldFirst })
+			configPath := filepath.Join(temp, pipelineRemoteConfigFile)
+			relationPath := filepath.Join(temp, pipelineRemoteRelationDumpFile)
+			if err := doPull(configPath, relationPath, "site", mock); err != nil {
+				t.Fatalf("bad scripts blocked remote update: %v", err)
+			}
+			var config pipelineRemoteConfig
+			if err := json.Unmarshal(mock.files[configPath], &config); err != nil {
+				t.Fatal(err)
+			}
+			if config.UpdateTime != 42 || mock.writeTarCalls != 1 || len(mock.files[relationPath]) == 0 {
+				t.Fatalf("remote update was not persisted: config=%+v tar_calls=%d", config, mock.writeTarCalls)
+			}
+			if got := manager.RelationUpdateAt(); got != 9 {
+				t.Fatalf("relation update time = %d, want 9", got)
+			}
+			lease, ok := manager.Acquire()
+			if !ok {
+				t.Fatal("acquire published generation")
+			}
+			defer lease.Release()
+			for category, source := range map[point.Category]string{
+				point.Logging: "source", point.Metric: "metric", point.Tracing: "service",
+			} {
+				name, ok := lease.Relation().Query(category, source)
+				if !ok || name != mock.pullRelation[category][source] {
+					t.Fatalf("missing mapping for %s/%s", category, source)
+				}
+				script, ok := lease.Manager().QueryScript(category, name, struct{}{})
+				if !ok {
+					t.Fatalf("valid script %s/%s was rejected", category, name)
+				}
+				pt := ptinput.NewPlPt(category, source, nil, nil, time.Now())
+				if err := script.Run(pt, nil, nil); err != nil {
+					t.Fatalf("run valid script %s: %v", name, err)
+				}
+				if category == point.Logging {
+					if value, _, _ := pt.Get("value"); value != int64(42) {
+						t.Fatalf("valid script did not process point: %v", value)
+					}
+				} else if !pt.Dropped() {
+					t.Fatalf("valid script %s did not drop point", name)
+				}
+			}
+			for category, name := range map[point.Category]string{point.Logging: "broken.p", point.Tracing: "unsupported.p"} {
+				if _, ok := lease.Manager().QueryScript(category, name, struct{}{}); ok {
+					t.Fatalf("failed script %s was published", name)
+				}
+			}
+			if _, ok := lease.Manager().QueryScript(point.Logging, "old.p", struct{}{}); ok {
+				t.Fatal("deleted remote script survived update")
+			}
+			if script, ok := lease.Manager().QueryScript(point.Logging, "missing"); !ok || script.Name() != "valid.p" {
+				t.Fatalf("valid default was not published: %#v", script)
+			}
+			lease.Release()
+			if err := doPull(configPath, relationPath, "site", mock); err != nil {
+				t.Fatalf("repeat pull failed: %v", err)
+			}
+			if mock.writeTarCalls != 1 {
+				t.Fatal("unchanged bundle with bad scripts was persisted again")
+			}
+		})
 	}
 }
 

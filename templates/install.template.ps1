@@ -8,7 +8,8 @@ $ErrorActionPreference = 'Stop'
 
 # The bootstrap script must be trusted before this function is executed.
 function Verify-InstallerArtifact($ArtifactUrl, $ArtifactFile, $ArtifactArch, $DownloadOptions) {
-	$manifestFile = "$ArtifactFile.manifest"
+	# Windows treats <executable>.manifest as an application manifest; keep signature metadata separate.
+	$manifestFile = "$ArtifactFile.artifact-manifest"
 	$signatureFile = "$ArtifactFile.manifest.sig"
 	$publicKeys = @(
 {{range .ArtifactPublicKeys}}		@{ Modulus = '{{.Modulus}}'; Exponent = '{{.Exponent}}' }

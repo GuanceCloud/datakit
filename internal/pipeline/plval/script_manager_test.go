@@ -6,9 +6,11 @@
 package plval
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +18,8 @@ import (
 	"github.com/GuanceCloud/pipeline-go/constants"
 	plstats "github.com/GuanceCloud/pipeline-go/stats"
 	pljit "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/pipeline/jit"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 )
 
 func newTestScriptManager() *ScriptManager {
@@ -310,6 +314,91 @@ func TestUnchangedSourceKeepsRouteAcrossUnrelatedUpdates(t *testing.T) {
 		if got != initial || checks != 1 {
 			t.Fatalf("initial=%v route=%v checks=%d: unchanged source was rerouted", initial, got, checks)
 		}
+	}
+}
+
+func TestRemoteUpdateIsolatesCompileFailures(t *testing.T) {
+	for _, allInvalid := range []bool{false, true} {
+		t.Run(fmt.Sprintf("all_invalid=%t", allInvalid), func(t *testing.T) {
+			manager := newTestScriptManager()
+			defer func() { cleanupManagerState(manager.state) }()
+			var logOutput bytes.Buffer
+			core := zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), zapcore.AddSync(&logOutput), zap.ErrorLevel)
+			originalLogger := l.Sugar()
+			l.SetSugar(zap.New(core).Sugar())
+			defer l.SetSugar(originalLogger)
+
+			recorded := plstats.NewRecStats("test", "remote_compile", nil, 16)
+			plstats.SetStats(recorded)
+			defer plstats.SetStats(nil)
+			checked := map[string]bool{}
+			manager.SetJITCheck(func(source string) bool { checked[source] = true; return true })
+			sources := map[string]string{
+				"broken.p":    "if",
+				"dependent.p": `use("broken.p")`,
+			}
+			if !allInvalid {
+				sources["valid.p"] = `use("child.p")`
+				sources["child.p"] = `add_key(value,42)`
+			}
+			update := RemoteManagerUpdate{
+				ReplaceScripts: true,
+				Scripts:        map[point.Category]map[string]string{point.Logging: sources},
+			}
+			prepared, err := manager.PrepareRemoteUpdate(update)
+			if err != nil {
+				t.Fatalf("bad sibling rejected remote update: %v", err)
+			}
+			defer prepared.Abort()
+			if err := prepared.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			wantCount := 2
+			if allInvalid {
+				wantCount = 0
+			}
+			if got := manager.ScriptCount(point.Logging); got != wantCount {
+				t.Fatalf("script count = %d, want %d", got, wantCount)
+			}
+			for _, name := range []string{"broken.p", "dependent.p"} {
+				if _, ok := manager.QueryScript(point.Logging, name, struct{}{}); ok {
+					t.Fatalf("failed script %s was published", name)
+				}
+				if _, ok := manager.state.sources[constants.NSRemote][point.Logging][name]; ok || checked[sources[name]] {
+					t.Fatalf("failed script %s entered the published source or JIT routes", name)
+				}
+				if !strings.Contains(logOutput.String(), "remote/logging/"+name+":") {
+					t.Fatalf("missing ERROR diagnostic for %s: %s", name, &logOutput)
+				}
+			}
+			if !strings.Contains(logOutput.String(), "broken.p:1:") || !strings.Contains(logOutput.String(), `"level":"error"`) {
+				t.Fatalf("ERROR log lost compile error details: %s", &logOutput)
+			}
+			events := map[string]bool{}
+			for _, event := range recorded.ReadEvents(make([]*plstats.ChangeEvent, 0, 16)) {
+				if event.Op == plstats.EventOpCompileError && strings.TrimSpace(event.CompileError) != "" {
+					events[event.Name] = true
+				}
+			}
+			if !events["broken.p"] || !events["dependent.p"] {
+				t.Fatalf("compile error events were lost: %v", events)
+			}
+			if !allInvalid {
+				lease, ok := manager.Acquire()
+				if !ok {
+					t.Fatal("missing manager lease")
+				}
+				defer lease.Release()
+				script, ok := lease.Manager().QueryScript(point.Logging, "valid.p", struct{}{})
+				if !ok {
+					t.Fatal("valid script was rejected")
+				}
+				snapshot, err := lease.JITModuleSnapshot(point.Logging, script)
+				if err != nil || snapshot == nil || !lease.JITEligible(sources["valid.p"]) {
+					t.Fatalf("valid dependency closure or JIT route lost: %v", err)
+				}
+			}
+		})
 	}
 }
 

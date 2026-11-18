@@ -23,6 +23,7 @@ import (
 	"github.com/GuanceCloud/cliutils/metrics"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/config"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/ebpflifecycle"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/goroutine"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs"
 )
@@ -74,7 +75,10 @@ type Input struct {
 	Args     []string          `toml:"args"`
 	Tags     map[string]string `toml:"tags"`
 	// Internal opt-in for collectors which must detach probes and drain output.
-	ShutdownGrace time.Duration `toml:"-" json:"-"`
+	ShutdownGrace     time.Duration          `toml:"-" json:"-"`
+	ParentLifeline    bool                   `toml:"-" json:"-"`
+	FailedExitCleanup func(int) func() error `toml:"-" json:"-"`
+	parentPipe        *os.File
 
 	cmd      *exec.Cmd      `toml:"-"`
 	duration time.Duration  `toml:"-"`
@@ -168,7 +172,19 @@ func (ipt *Input) start() error {
 			return fmt.Errorf("command failed: %w, %s", err, res)
 		}
 	} else {
+		if ipt.ParentLifeline {
+			parent, child, err := ebpflifecycle.ParentPipe(ipt.cmd)
+			if err != nil {
+				return fmt.Errorf("create external parent pipe: %w", err)
+			}
+			defer child.Close() //nolint:errcheck
+			ipt.parentPipe = parent
+		}
 		if err := ipt.cmd.Start(); err != nil {
+			if ipt.parentPipe != nil {
+				ipt.parentPipe.Close()
+				ipt.parentPipe = nil
+			} //nolint:errcheck
 			log.Errorf("start external input %s failed: %s", ipt.Name, err.Error())
 			return err
 		}
@@ -399,11 +415,19 @@ func (ipt *Input) daemonRun() {
 	ipt.daemonStartTime = time.Now()
 	ipt.procExitReply = make(chan struct{})
 	cmd, stop, reply := ipt.cmd, ipt.semStopProcess, ipt.procExitReply
+	var recoverExit func() error
+	if ipt.FailedExitCleanup != nil {
+		recoverExit = ipt.FailedExitCleanup(cmd.Process.Pid)
+	}
+	parentPipe := ipt.parentPipe
 	monitor := GetProcessMonitor()
 	monitor.RegisterProcess(ipt.Name, cmd.Process)
 	g := goroutine.NewGroup(goroutine.Option{Name: "inputs_external"})
 	g.Go(func(context.Context) error {
 		defer close(reply)
+		if parentPipe != nil {
+			defer parentPipe.Close()
+		} //nolint:errcheck
 		defer monitor.UnregisterProcess(ipt.Name)
 		// Cmd.Wait reaps natural exits, SIGKILL and OOM exits, and also releases
 		// any exec-owned pipes. Signal(0) cannot distinguish a zombie.
@@ -419,6 +443,13 @@ func (ipt *Input) daemonRun() {
 		}
 		if err != nil {
 			log.Warnf("external process %s exited: %v", ipt.Name, err)
+			// Wait has reaped the process and closed its FDs. Finish recovery
+			// before publishing exit and allowing a retry to attach.
+			if recoverExit != nil {
+				if err := recoverExit(); err != nil {
+					log.Warnf("recover external process %s resources: %v", ipt.Name, err)
+				}
+			}
 		}
 		return nil
 	})

@@ -671,11 +671,6 @@ func newNetflowRuntimeWithDisabledPrograms(
 	disabledPrograms = append(disabledPrograms, lifecycleDisabledPrograms(socketTraceFormat)...)
 	disabledPrograms = append(disabledPrograms, retransmitDisabledPrograms(socketTraceFormat)...)
 
-	if removed, err := bpfutil.CleanupStaleKprobes("dknf"); err != nil {
-		l.Warnf("cleanup stale netflow probes: %v", err)
-	} else if removed > 0 {
-		l.Infof("removed %d stale netflow tracefs probes", removed)
-	}
 	var specs []*bpfutil.HookSpec
 	caps := bpfutil.DetectKprobeCapability()
 	maxActive := int(netflowCallCapacity())

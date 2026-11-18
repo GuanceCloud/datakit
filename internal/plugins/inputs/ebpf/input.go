@@ -68,9 +68,10 @@ type Input struct {
 	NetlogFallbackBlocks  int `toml:"netlog_fallback_blocks"`
 	NetlogSharedBlocks    int `toml:"netlog_shared_blocks"`
 
-	EnabledPlugins []string `toml:"enabled_plugins"`
-	L7NetDisabled  []string `toml:"l7net_disabled"`
-	L7NetEnabled   []string `toml:"l7net_enabled"`
+	EnabledPlugins              []string `toml:"enabled_plugins"`
+	LegacyProbeCleanupThreshold *int     `toml:"legacy_probe_cleanup_threshold"`
+	L7NetDisabled               []string `toml:"l7net_disabled"`
+	L7NetEnabled                []string `toml:"l7net_enabled"`
 
 	TraceServer string `toml:"trace_server"`
 	Conv2DD     bool   `toml:"conv_to_ddtrace"`
@@ -116,6 +117,24 @@ type Input struct {
 }
 
 func (ipt *Input) Singleton() {
+}
+
+func appendLegacyProbeCleanupArgs(args []string, threshold *int) []string {
+	if threshold != nil {
+		return append(args, "--legacy-probe-cleanup-threshold", strconv.Itoa(*threshold))
+	}
+	return args
+}
+
+func (ipt *Input) readLegacyProbeCleanupEnv(envs map[string]string) {
+	if v, ok := envs["ENV_INPUT_EBPF_LEGACY_PROBE_CLEANUP_THRESHOLD"]; ok {
+		threshold, err := strconv.Atoi(v)
+		if err != nil || threshold < 0 || threshold > 500000 {
+			threshold = 0
+			l.Warn("invalid ENV_INPUT_EBPF_LEGACY_PROBE_CLEANUP_THRESHOLD; bulk historical recovery disabled")
+		}
+		ipt.LegacyProbeCleanupThreshold = &threshold
+	}
 }
 
 func appendResourceLimitArgs(args []string, cpuLimit, memLimit, bandwidthLimit string) []string {
@@ -236,7 +255,8 @@ func appendNetworkPathArgs(args []string, ipt *Input) []string {
 func appendInheritedEBPFEnvs(envs, inherited []string) []string {
 	result := make([]string, 0, len(envs))
 	for _, env := range inherited {
-		if strings.HasPrefix(env, "DK_EBPF_") {
+		key, _, _ := strings.Cut(env, "=")
+		if strings.HasPrefix(key, "DK_EBPF_") || key == "HOST_PROC" || key == "HOST_SYS" || key == "HOST_ROOT" {
 			result = append(result, env)
 		}
 	}
@@ -372,6 +392,7 @@ loop:
 	}
 
 	ipt.Input.Args = appendNetworkDiagnosticArgs(ipt.Input.Args, ipt)
+	ipt.Input.Args = appendLegacyProbeCleanupArgs(ipt.Input.Args, ipt.LegacyProbeCleanupThreshold)
 	if ipt.EnableUDP {
 		ipt.Input.Args = append(ipt.Input.Args, "--netflow-udp")
 	}
@@ -508,6 +529,7 @@ func (*Input) AvailableArchs() []string {
 // ENV_INPUT_EBPF_L7NET_ENABLED   : []string
 // ENV_INPUT_EBPF_IPV6_DISABLED   : bool
 // ENV_INPUT_EBPF_ENABLE_UDP      : bool
+// ENV_INPUT_EBPF_LEGACY_PROBE_CLEANUP_THRESHOLD : int
 // ENV_INPUT_EBPF_EPHEMERAL_PORT  : int32
 // ENV_INPUT_EBPF_INTERVAL        : string
 // ENV_INPUT_EBPF_PPROF_HOST      : string
@@ -551,6 +573,7 @@ func (*Input) AvailableArchs() []string {
 //
 //   - Example: `https://datakit-operator.datakit.svc:443`
 func (ipt *Input) ReadEnv(envs map[string]string) {
+	ipt.readLegacyProbeCleanupEnv(envs)
 	if v, ok := envs["ENV_INPUT_EBPF_PPROF_HOST"]; ok {
 		ipt.PprofHost = v
 	}
@@ -798,6 +821,7 @@ func init() { //nolint:gochecknoinits
 		ret.Input.Election = false
 		// Allow probe detach and final capture/output draining before fallback kill.
 		ret.Input.ShutdownGrace = 20 * time.Second
+		configureLifecycle(&ret.Input)
 		return ret
 	})
 }

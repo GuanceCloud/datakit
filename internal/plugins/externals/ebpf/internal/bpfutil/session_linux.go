@@ -91,9 +91,10 @@ type attachedProbe struct {
 	socketAttached bool
 	socketFD       int
 	ProbeSpec
-	program     *ebpf.Program
-	sectionName string
-	link        link.Link
+	program       *ebpf.Program
+	sectionName   string
+	link          io.Closer
+	traceFSPrefix string
 }
 
 type PerfStream struct {
@@ -191,6 +192,7 @@ type Runtime struct {
 
 	staticProbes  []*attachedProbe
 	dynamicProbes map[string]*attachedProbe
+	retiredProbes map[*attachedProbe]struct{}
 	perfReaders   []*PerfStream
 
 	closeMu       sync.Mutex
@@ -351,7 +353,7 @@ func (r *Runtime) LoadCollection(reader io.ReaderAt, opts LoadOptions) error {
 	defer r.closeMu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.collection != nil || r.starting || len(r.pendingHooks) != 0 {
+	if r.collection != nil || r.starting || len(r.pendingHooks) != 0 || len(r.retiredProbes) != 0 {
 		loaded.collection.Close()
 		return errors.New("runtime collection already loaded or hook attachment pending")
 	}
@@ -409,10 +411,16 @@ func probeKey(id ProbeID) string {
 }
 
 func (r *Runtime) Start() error {
+	r.closeMu.Lock()
+	defer r.closeMu.Unlock()
 	r.mu.Lock()
 	if r.closed || r.probesStopped {
 		r.mu.Unlock()
 		return errHookCanceled
+	}
+	if len(r.retiredProbes) != 0 {
+		r.mu.Unlock()
+		return errHookCleanup
 	}
 	if r.started {
 		r.mu.Unlock()
@@ -431,23 +439,20 @@ func (r *Runtime) Start() error {
 
 	for _, reader := range perfReaders {
 		if err := reader.start(r); err != nil {
-			_ = r.Close()
-			return fmt.Errorf("start perf reader %q: %w", reader.spec.MapName, err)
+			return errors.Join(fmt.Errorf("start perf reader %q: %w", reader.spec.MapName, err), r.closeLocked())
 		}
 	}
 
 	for _, probe := range staticProbes {
 		if err := attachProbe(probe); err != nil {
-			_ = r.Close()
-			return fmt.Errorf("attach probe %q (%s): %w", probe.ID.Program, probe.sectionName, err)
+			return errors.Join(fmt.Errorf("attach probe %q (%s): %w", probe.ID.Program, probe.sectionName, err), r.closeLocked())
 		}
 	}
 
 	r.mu.Lock()
 	if r.closed || r.probesStopped || r.hookEpoch != epoch {
 		r.mu.Unlock()
-		_ = r.DetachProbes()
-		return errHookCanceled
+		return errors.Join(errHookCanceled, r.DetachProbes())
 	}
 	r.started = true
 	r.mu.Unlock()
@@ -472,12 +477,24 @@ func (r *Runtime) DetachProbes() error {
 	}
 	r.dynamicProbes = make(map[string]*attachedProbe)
 	probes = append(probes, r.staticProbes...)
+	for probe := range r.retiredProbes {
+		probes = append(probes, probe)
+	}
+	r.retiredProbes = nil
 	r.started = false
 	r.mu.Unlock()
 	var firstErr error
+	seen := make(map[*attachedProbe]struct{}, len(probes))
 	for _, probe := range probes {
-		if err := detachProbe(probe); err != nil && firstErr == nil {
-			firstErr = err
+		if _, ok := seen[probe]; ok {
+			continue
+		}
+		seen[probe] = struct{}{}
+		if err := detachProbe(probe); err != nil {
+			firstErr = errors.Join(firstErr, err)
+			r.mu.Lock()
+			r.retireProbeLocked(probe)
+			r.mu.Unlock()
 		}
 	}
 	return firstErr
@@ -486,6 +503,10 @@ func (r *Runtime) DetachProbes() error {
 func (r *Runtime) Close() error {
 	r.closeMu.Lock()
 	defer r.closeMu.Unlock()
+	return r.closeLocked()
+}
+
+func (r *Runtime) closeLocked() error {
 	r.mu.Lock()
 	r.closed = true
 	r.mu.Unlock()
@@ -495,9 +516,7 @@ func (r *Runtime) Close() error {
 	r.mu.RUnlock()
 	// Callbacks may look up maps. Waiting for them while holding mu deadlocks.
 	for _, reader := range readers {
-		if err := reader.close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
+		firstErr = errors.Join(firstErr, reader.close())
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -650,6 +669,9 @@ func (r *Runtime) DetachHookSpec(id HookID) error {
 	r.mu.Unlock()
 	err := detachProbe(probe)
 	r.mu.Lock()
+	if err != nil {
+		r.retireProbeLocked(probe)
+	}
 	delete(r.pendingHooks, key)
 	r.mu.Unlock()
 	return err
@@ -663,10 +685,22 @@ func attachProbe(probe *attachedProbe) error {
 	return attachProbeWithExecutable(probe, nil)
 }
 
-func attachProbeWithExecutable(probe *attachedProbe, executable *UprobeExecutable) error {
+func attachProbeWithExecutable(probe *attachedProbe, executable *UprobeExecutable) (result error) {
 	probe.mu.Lock()
 	defer probe.mu.Unlock()
-	probe.detached = false
+	if probe.detached {
+		return errHookCanceled
+	}
+	if err := probeContextError(); err != nil {
+		return err
+	}
+	defer func() {
+		if result == nil {
+			if err := probeContextError(); err != nil {
+				result = errors.Join(err, detachProbeLocked(probe))
+			}
+		}
+	}()
 	if probe.link != nil {
 		return nil
 	}
@@ -677,22 +711,30 @@ func attachProbeWithExecutable(probe *attachedProbe, executable *UprobeExecutabl
 	}
 	switch {
 	case strings.HasPrefix(section, "kprobe/"):
+		prefix, err := probe.newTraceFSPrefix()
+		if err != nil {
+			return err
+		}
 		symbol := strings.TrimPrefix(section, "kprobe/")
 		if probe.KernelSymbol != "" {
 			symbol = probe.KernelSymbol
 		}
-		lnk, err := link.Kprobe(symbol, probe.program, &link.KprobeOptions{TraceFSPrefix: probe.TraceFSPrefix})
+		lnk, err := link.Kprobe(symbol, probe.program, &link.KprobeOptions{TraceFSPrefix: prefix})
 		if err != nil {
 			return err
 		}
 		probe.link = lnk
 		return nil
 	case strings.HasPrefix(section, "kretprobe/"):
+		prefix, err := probe.newTraceFSPrefix()
+		if err != nil {
+			return err
+		}
 		symbol := strings.TrimPrefix(section, "kretprobe/")
 		if probe.KernelSymbol != "" {
 			symbol = probe.KernelSymbol
 		}
-		opts := &link.KprobeOptions{TraceFSPrefix: probe.TraceFSPrefix}
+		opts := &link.KprobeOptions{TraceFSPrefix: prefix}
 		if probe.KProbeMaxActive > 0 {
 			if supported, _, err := SupportsRetprobeMaxActiveOverride(); err == nil {
 				if supported {
@@ -721,6 +763,10 @@ func attachProbeWithExecutable(probe *attachedProbe, executable *UprobeExecutabl
 		probe.link = lnk
 		return nil
 	case strings.HasPrefix(section, "uprobe/"), strings.HasPrefix(section, "uretprobe/"):
+		prefix, err := probe.newTraceFSPrefix()
+		if err != nil {
+			return err
+		}
 		if probe.BinaryPath == "" {
 			return fmt.Errorf("binary path is empty for %q", probe.ID.Program)
 		}
@@ -748,7 +794,7 @@ func attachProbeWithExecutable(probe *attachedProbe, executable *UprobeExecutabl
 		// tracefs and uses the symbol to derive the trace event name.
 		// Address-based attachment still works because opts.Address takes
 		// precedence over symbol resolution inside link.Executable.
-		opts := &link.UprobeOptions{Address: offset}
+		opts := &link.UprobeOptions{Address: offset, TraceFSPrefix: prefix}
 		if strings.HasPrefix(section, "uretprobe/") {
 			lnk, err := ex.Uretprobe(symbol, probe.program, opts)
 			if err != nil {
@@ -785,27 +831,74 @@ func detachProbe(probe *attachedProbe) error {
 	}
 	probe.mu.Lock()
 	defer probe.mu.Unlock()
+	return detachProbeLocked(probe)
+}
+
+func detachProbeLocked(probe *attachedProbe) error {
 	if probe.detached {
 		return nil
 	}
-	probe.detached = true
-	if probe.socketOwned {
-		defer func() { unix.Close(probe.socketFD); probe.socketOwned = false }() //nolint:errcheck
-	}
 	if probe.link != nil {
 		err := probe.link.Close()
+		if err != nil {
+			if _, retrying := probe.link.(*traceFSRemoval); !retrying {
+				if retry := failedTraceFSRemoval(err, probe.traceFSPrefix); retry != nil {
+					probe.link = retry
+				}
+			}
+			return err
+		}
 		probe.link = nil
-		return err
+		probe.detached = true
+		return nil
 	}
 	if probe.socketAttached {
 		fd := probe.SocketFD
 		if probe.socketOwned {
 			fd = probe.socketFD
 		}
+		if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_DETACH_BPF, 0); err != nil {
+			return err
+		}
 		probe.socketAttached = false
-		return unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_DETACH_BPF, 0)
 	}
+	if probe.socketOwned {
+		err := unix.Close(probe.socketFD)
+		probe.socketOwned = false
+		if err != nil {
+			return err
+		}
+	}
+	probe.detached = true
 	return nil
+}
+
+// Called with r.mu held; failed detach ownership survives replacement/Close.
+func (r *Runtime) retireProbeLocked(probe *attachedProbe) {
+	if r.retiredProbes == nil {
+		r.retiredProbes = make(map[*attachedProbe]struct{})
+	}
+	r.retiredProbes[probe] = struct{}{}
+}
+
+func (r *Runtime) retryRetiredProbes() error {
+	r.mu.RLock()
+	probes := make([]*attachedProbe, 0, len(r.retiredProbes))
+	for probe := range r.retiredProbes {
+		probes = append(probes, probe)
+	}
+	r.mu.RUnlock()
+	var result error
+	for _, probe := range probes {
+		if err := detachProbe(probe); err != nil {
+			result = errors.Join(result, err)
+			continue
+		}
+		r.mu.Lock()
+		delete(r.retiredProbes, probe)
+		r.mu.Unlock()
+	}
+	return result
 }
 
 func (s *PerfStream) start(runtime *Runtime) error {

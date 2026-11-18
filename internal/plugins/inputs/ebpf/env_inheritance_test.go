@@ -26,7 +26,7 @@ func TestEBPFAdvancedEnvironmentReachesChild(t *testing.T) {
 		{"explicit configuration wins", []string{"DK_EBPF_NETFLOW_MAP_MAX_ENTRIES=131072", "CUSTOM_ENV=configured"}, "131072"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			inherited := []string{"DK_EBPF_NETFLOW_MAP_MAX_ENTRIES=262144", "DK_EBPF_NETFLOW_CALL_CAPACITY=8192", "PARENT_ONLY=private", "DK_EBPFOTHER=unrelated"}
+			inherited := []string{"DK_EBPF_NETFLOW_MAP_MAX_ENTRIES=262144", "DK_EBPF_NETFLOW_CALL_CAPACITY=8192", "HOST_PROC=/rootfs/proc", "HOST_SYS=/rootfs/sys", "HOST_ROOT=/rootfs", "PARENT_ONLY=private", "DK_EBPFOTHER=unrelated"}
 			envs := appendInheritedEBPFEnvs(tc.explicit, inherited)
 			envs = append(envs, "DK_EBPF_TEST_CHILD=1")
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -39,6 +39,9 @@ func TestEBPFAdvancedEnvironmentReachesChild(t *testing.T) {
 			require.NoError(t, json.Unmarshal(out, &actual))
 			require.Equal(t, tc.capacity, actual["capacity"])
 			require.Equal(t, "8192", actual["calls"])
+			require.Equal(t, "/rootfs/proc", actual["host_proc"])
+			require.Equal(t, "/rootfs/sys", actual["host_sys"])
+			require.Equal(t, "/rootfs", actual["host_root"])
 			require.Empty(t, actual["parent_only"])
 			require.Empty(t, actual["unrelated_prefix"])
 			if len(tc.explicit) > 0 {
@@ -56,6 +59,9 @@ func TestEBPFAdvancedEnvironmentChild(t *testing.T) {
 	values := map[string]string{
 		"capacity":         os.Getenv("DK_EBPF_NETFLOW_MAP_MAX_ENTRIES"),
 		"calls":            os.Getenv("DK_EBPF_NETFLOW_CALL_CAPACITY"),
+		"host_proc":        os.Getenv("HOST_PROC"),
+		"host_sys":         os.Getenv("HOST_SYS"),
+		"host_root":        os.Getenv("HOST_ROOT"),
 		"parent_only":      os.Getenv("PARENT_ONLY"),
 		"unrelated_prefix": os.Getenv("DK_EBPFOTHER"),
 		"custom":           os.Getenv("CUSTOM_ENV"),

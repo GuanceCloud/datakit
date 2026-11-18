@@ -6,6 +6,7 @@
 package mysql
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"testing"
@@ -14,6 +15,50 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
 )
+
+func TestCollectPropagatesBasicInfoError(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close() //nolint:errcheck
+
+	ipt := defaultInput()
+	ipt.db = db
+	ipt.timeoutDuration = time.Second
+	ipt.Object.Enable = false
+
+	failure := errors.New("database unavailable")
+	mock.ExpectQuery("SHOW GLOBAL STATUS LIKE 'Uptime';").WillReturnError(failure)
+	_, err = ipt.Collect()
+	require.ErrorIs(t, err, failure)
+
+	mock.ExpectQuery("SHOW GLOBAL STATUS LIKE 'Uptime';").WillReturnRows(
+		sqlmock.NewRows([]string{"Variable_name", "Value"}).AddRow("Uptime", 120),
+	)
+	_, err = ipt.Collect()
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestBuildMysqlObjectRatesInitialBaseline(t *testing.T) {
+	ipt := defaultInput()
+	ipt.objectMetric = &objectMertric{}
+	ipt.globalStatus = map[string]interface{}{
+		"Queries": int64(100000), "Com_commit": int64(1000), "Com_rollback": int64(100),
+	}
+	_, err := ipt.buildMysql()
+	require.NoError(t, err)
+	require.Zero(t, ipt.objectMetric.QPS)
+	require.Zero(t, ipt.objectMetric.TPS)
+
+	ipt.objectMetric.Time = time.Now().Add(-10 * time.Second)
+	ipt.globalStatus["Queries"] = int64(100010)
+	ipt.globalStatus["Com_commit"] = int64(1004)
+	ipt.globalStatus["Com_rollback"] = int64(106)
+	_, err = ipt.buildMysql()
+	require.NoError(t, err)
+	require.InDelta(t, 1, ipt.objectMetric.QPS, 0.01)
+	require.InDelta(t, 1, ipt.objectMetric.TPS, 0.01)
+}
 
 func TestRegexNameFilter(t *testing.T) {
 	t.Run("empty includes all", func(t *testing.T) {

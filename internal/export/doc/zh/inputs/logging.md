@@ -172,12 +172,9 @@ testing,filename=/tmp/094318188 message="2020-10-23 06:41:56,688 INFO demo.py 5.
 
 匹配成功与失败，后续操作和正常的多行日志采集是一样的：匹配成功，会将现存的多行数据发送出去，并将本条数据填入；匹配失败，会追加到现存数据的尾端。
 
-因为日志存在多个多行配置，它们的优先级如下：
+从 2.20.0 起，启用多行的 Docker/CRI 本地日志依次使用 source 精确规则、日志自身的 `multiline_match`、首个匹配的通配规则和自动规则。
 
-1. `multiline_match` 不为空，只使用当前规则
-1. 使用 source 到 `multiline_match` 的映射配置（只在容器日志中存在 `logging_source_multiline_map`），如果使用 source 能找到对应的多行规则，只使用此规则
-1. 开启 `auto_multiline_detection`，如果 `auto_multiline_extra_patterns` 不为空，会在这些多行规则中匹配
-1. 开启 `auto_multiline_detection`，如果 `auto_multiline_extra_patterns` 为空，使用默认的自动多行匹配规则列表，即：
+自动模式先匹配以下内置规则，再尝试 `auto_multiline_extra_patterns`。
 
 ```not-set
 // time.RFC3339, "2006-01-02T15:04:05Z07:00"

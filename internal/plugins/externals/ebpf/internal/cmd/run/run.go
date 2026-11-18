@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/ebpflifecycle"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/externals/ebpf/internal/bpfutil"
 
 	"github.com/BurntSushi/toml"
@@ -261,6 +262,8 @@ func NewRunCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opt.HostName, "hostname", "", "set host name")
 	cmd.Flags().StringVar(&opt.Interval, "interval", "60s", "set gather interval")
 	cmd.Flags().StringVar(&opt.PIDFile, "pidfile", "", "set pid file")
+	cmd.Flags().IntVar(&opt.LegacyProbeCleanupThreshold, "legacy-probe-cleanup-threshold", ebpflifecycle.DefaultLegacyProbeThreshold,
+		"total historical DK-compatible candidates triggering automatic recovery; 0 disables")
 
 	cmd.Flags().StringVar(&opt.Log, "log", "", "set log file path")
 	cmd.Flags().StringVar(&opt.LogLevel, "log-level", "info", "set log level")
@@ -367,7 +370,7 @@ func mergeOption(cfgFilePath *string, opt *Flag) (*Flag, error) {
 			return nil, err
 		}
 
-		newOpt := Flag{}
+		newOpt := Flag{LegacyProbeCleanupThreshold: ebpflifecycle.DefaultLegacyProbeThreshold}
 		if _, err := toml.Decode(string(data), &newOpt); err != nil {
 			return nil, err
 		}
@@ -378,8 +381,26 @@ func mergeOption(cfgFilePath *string, opt *Flag) (*Flag, error) {
 	return opt, nil
 }
 
+func recoverStartupProbes(ctx context.Context, threshold int) error {
+	if threshold < 0 || threshold > ebpflifecycle.MaxLegacyProbeThreshold {
+		return fmt.Errorf("legacy probe cleanup threshold must be between 0 and %d", ebpflifecycle.MaxLegacyProbeThreshold)
+	}
+	report, err := ebpflifecycle.Recover(ctx, ebpflifecycle.Options{Apply: true, Startup: true, LegacyProbeThreshold: threshold,
+		Progress: func(r ebpflifecycle.Report) { log.Infof("eBPF startup recovery: %s", r) },
+		Statistics: func(stats ebpflifecycle.DefinitionStatistics) {
+			for _, row := range stats.Top {
+				log.Infof("eBPF repeated probe definition: count=%d control=%s kind=%s target=%.200s (diagnostic only)", row.Count, row.Type, row.Kind, row.Target)
+			}
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("recover eBPF probes before startup (%s): %w", report, err)
+	}
+	return nil
+}
+
 //nolint:funlen
-func runCmd(cfgFile *string, fl *Flag) error {
+func runCmd(cfgFile *string, fl *Flag) (result error) {
 	_ = cfgFile
 	if err := checkKernelArchitecture(); err != nil {
 		return err
@@ -403,21 +424,43 @@ func runCmd(cfgFile *string, fl *Flag) error {
 	if fl.PIDFile != "" {
 		pidFile = fl.PIDFile
 	}
-	if err := savePid(pidFile); err != nil {
-		log.Fatal(err)
-	}
-	defer quit(pidFile)
-
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	stopParent, err := ebpflifecycle.WatchParent(ctx, cancel)
+	if err != nil {
+		return fmt.Errorf("watch DataKit parent: %w", err)
+	}
+	defer stopParent()
+	releasePID, err := acquirePIDFile(pidFile)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, releasePID()) }()
+	lifecycle := &collectorLifecycle{cancel: cancel}
+	defer func() { result = errors.Join(result, lifecycle.Close()) }()
+	if err := recoverStartupProbes(ctx, fl.LegacyProbeCleanupThreshold); err != nil {
+		return err
+	}
 
 	outputCtx, outputCancel := context.WithCancel(context.Background())
-	defer func() {
+	lifecycle.addFunc("exporter", func() {
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer shutdownCancel()
 		exporter.Close(shutdownCtx)
 		outputCancel()
-	}()
+	})
+	lifecycle.add("tracefs recovery", func() error {
+		cleanupCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		report, err := ebpflifecycle.Recover(cleanupCtx, ebpflifecycle.Options{Apply: true, Self: true})
+		log.Infof("eBPF final recovery: %s", report)
+		if err != nil {
+			return fmt.Errorf("final eBPF recovery (%s): %w", report, err)
+		}
+		return nil
+	})
+	stopAdmission := bpfutil.SetProbeContext(ctx)
+	lifecycle.addFunc("probe admission", stopAdmission)
 	exporter.Init(
 		outputCtx,
 		exporter.WithAPIServer(fl.DataKitAPIServer),
@@ -502,7 +545,7 @@ func runCmd(cfgFile *string, fl *Flag) error {
 		k8sinfo = cli.NewK8sInfo(c, criLi)
 	}
 	if k8sinfo != nil {
-		defer k8sinfo.Close()
+		lifecycle.addFunc("Kubernetes metadata", k8sinfo.Close)
 		k8sinfo.AutoUpdate(ctx, time.Minute*2)
 		netflow.SetK8sNetInfo(k8sinfo)
 		dnsflow.SetK8sNetInfo(k8sinfo)
@@ -511,7 +554,7 @@ func runCmd(cfgFile *string, fl *Flag) error {
 
 	if enableEbpfNet || enableBpfNetlog {
 		stopListeners := l4log.StartListenerMonitor(ctx)
-		defer stopListeners()
+		lifecycle.addFunc("listener monitor", stopListeners)
 	}
 	if enableEbpfNet {
 		traceAttachEnabled := enableTrace && fl.EBPFTrace.EnableUprobe && fl.EBPFTrace.TraceServer != ""
@@ -578,7 +621,7 @@ func runCmd(cfgFile *string, fl *Flag) error {
 		log.Infof("service env: %v, env w: %v, b: %v, proc w: %v, b: %v",
 			envAssignAllowed, envWhitelist, envBlacklist, nameWhitelist, nameBlacklist)
 
-		catalog := procwatch.NewCatalog(ctx,
+		catalog := procwatch.NewCatalog(context.WithoutCancel(ctx),
 			procwatch.WithSelfPID(os.Getpid()),
 			procwatch.WithServiceEnv(envAssignAllowed),
 			procwatch.WithEnvBlacklist(envBlacklist),
@@ -588,6 +631,7 @@ func runCmd(cfgFile *string, fl *Flag) error {
 			procwatch.WithTracing(traceAttachEnabled),
 			procwatch.WithTraceAllProc(fl.EBPFTrace.TraceAllProc),
 		)
+		lifecycle.addFunc("process catalog", catalog.Close)
 
 		probeWatcher, err := procwatch.NewProbeWatcher(catalog)
 		if err != nil {
@@ -598,7 +642,7 @@ func runCmd(cfgFile *string, fl *Flag) error {
 				log.Warnf("process tracing unavailable; continue network collection: %v", err)
 				traceAttachEnabled = false
 			}
-			defer probeWatcher.Stop() //nolint:errcheck
+			lifecycle.add("process probe watcher", probeWatcher.Stop)
 		}
 
 		netflow.SetEphemeralPortMin(fl.EBPFNet.EphemeralPort)
@@ -639,7 +683,7 @@ func runCmd(cfgFile *string, fl *Flag) error {
 		}
 		diagnostics := networkdiag.New(networkdiag.Config{Enabled: !fl.EBPFNet.DiagnosticsDisabled, FullMetrics: fl.EBPFNet.DiagnosticFullMetrics, MaxGroups: fl.EBPFNet.DiagnosticMaxGroups, LogBytesPerMinute: fl.EBPFNet.DiagnosticLogBytesPerMinute, LogPointsPerMinute: fl.EBPFNet.DiagnosticLogPointsPerMinute}, gTags)
 		diagnostics.Start()
-		defer diagnostics.Close()
+		lifecycle.addFunc("network diagnostics", diagnostics.Close)
 		diagnostics.Health(nil, map[string]bool{"dns_capture": false, "conntrack_dnat": false})
 		// Load authoritative flow maps first, then attach NAT before any data
 		// probe can publish a socket. Failed attach retries discard both sets.
@@ -697,7 +741,7 @@ func runCmd(cfgFile *string, fl *Flag) error {
 		if fl.NetworkPath.Enabled {
 			pathConfig := networkPathConfig(fl, gTags)
 			pathScheduler := netpath.NewScheduler(pathConfig)
-			defer pathScheduler.Close()
+			lifecycle.addFunc("network path scheduler", pathScheduler.Close)
 			netflowTracer.SetPathScheduler(pathScheduler)
 			log.Infof("netpath candidate reporting enabled, api=%s", pathConfig.API)
 		}
@@ -711,7 +755,7 @@ func runCmd(cfgFile *string, fl *Flag) error {
 			}
 		} else {
 			log.Info(" >>> datakit ebpf-net tracer(ebpf) starting ...")
-			defer ebpfNetRuntime.Shutdown() //nolint:errcheck
+			lifecycle.add("netflow runtime", ebpfNetRuntime.Shutdown)
 		}
 
 		if netflowReady {
@@ -719,20 +763,27 @@ func runCmd(cfgFile *string, fl *Flag) error {
 			dnsRecord := dnsflow.NewDNSRecord()
 			netflow.SetDNSRecord(dnsRecord)
 
-			// run dnsflow
+			// DNS belongs to the successfully running netflow feature. A later
+			// netflow startup failure must release capture while other inputs run.
+			var stopDNS func()
 			if tp, err := dnsflow.NewTPacketDNS(); err != nil {
 				log.Error(err)
 			} else {
 				dnsTracer := dnsflow.NewDNSFlowTracer()
 				dnsTracer.SetDiagnostics(diagnostics)
 				dnsDone := make(chan struct{})
-				go func() { defer close(dnsDone); dnsTracer.Run(ctx, tp, gTags, dnsRecord, interval) }()
-				defer func() { cancel(); <-dnsDone }()
+				dnsCtx, cancelDNS := context.WithCancel(ctx)
+				go func() { defer close(dnsDone); dnsTracer.Run(dnsCtx, tp, gTags, dnsRecord, interval) }()
+				stopDNS = func() { cancelDNS(); <-dnsDone }
+				lifecycle.addFunc("DNS capture", stopDNS)
 			}
 
 			// run netflow
 			err = netflowTracer.Run(ctx, ebpfNetRuntime, gTags, interval)
 			if err != nil {
+				if stopDNS != nil {
+					stopDNS()
+				}
 				netflowTracer.Close()
 				if shutdownErr := ebpfNetRuntime.Shutdown(); shutdownErr != nil {
 					log.Warnf("release failed netflow runtime: %v", shutdownErr)
@@ -744,7 +795,7 @@ func runCmd(cfgFile *string, fl *Flag) error {
 					return fmt.Errorf("run netflow: %w", err)
 				}
 			} else {
-				defer netflowTracer.Close()
+				lifecycle.addFunc("netflow collector", netflowTracer.Close)
 			}
 		}
 
@@ -756,7 +807,7 @@ func runCmd(cfgFile *string, fl *Flag) error {
 				log.Warnf("standalone conntrack runtime: %v", err)
 			}
 			if stop != nil {
-				defer stop()
+				lifecycle.addFunc("standalone conntrack", stop)
 			}
 		}
 
@@ -808,7 +859,7 @@ func runCmd(cfgFile *string, fl *Flag) error {
 					Sample: networkdiag.Sample{AtNS: time.Now().UnixNano(), Stage: "collection", Detail: "requested application collection could not initialize; inspect the collector startup log"}})
 			} else {
 				diagnostics.Health(nil, map[string]bool{"httpflow": true, "httpflow_tls": enableHTTPFlowTLS})
-				defer tracer.Close()
+				lifecycle.addFunc("application collector", tracer.Close)
 			}
 		}
 	}
@@ -821,7 +872,7 @@ func runCmd(cfgFile *string, fl *Flag) error {
 		if err != nil {
 			return fmt.Errorf("run bash tracer: %w", err)
 		}
-		defer bashTracer.Close()
+		lifecycle.addFunc("Bash collector", bashTracer.Close)
 	}
 
 	if enableBpfNetlog {
@@ -853,7 +904,7 @@ func runCmd(cfgFile *string, fl *Flag) error {
 				fnSetEndpoints,
 			)
 		}()
-		defer func() { cancel(); <-netlogDone }()
+		lifecycle.addFunc("packet logging", func() { <-netlogDone })
 	}
 
 	if enableEbpfBash || enableEbpfNet || enableBpfNetlog {

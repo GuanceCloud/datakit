@@ -42,8 +42,9 @@ nav:
       - datakit-operator.md
       - 'Changelog': operator-changelog.md
       - 'Asyncprofile': operator-asyncprofile.md
-      - 'DDTrace': operator-ddtrace.md
+      - 'Beacon': operator-beacon.md
       - 'OpenTelemetry': operator-otel.md
+      - 'DDTrace': operator-ddtrace.md
       - 'Flameshot': operator-flameshot.md
       - 'logfwd': operator-logfwd.md
       - 'logging': operator-logging.md

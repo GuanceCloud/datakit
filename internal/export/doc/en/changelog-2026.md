@@ -2,6 +2,29 @@
 
 <!-- cspell:ignore upgrader undercounted unsampled uninstallation -->
 
+## 2.19.1(2026/11/18) {#cl-2.19.1}
+
+This release is an iterative release, with the following main updates:
+
+### New Features {#cl-2.19.1-new}
+
+- The `/v1/pipeline/debug` endpoint now supports `cloud_billing` data and accepts scripts up to 10 MiB each after Base64 decoding, up from 1 MiB (#3392)
+
+### Bug Fixes {#cl-2.19.1-fix}
+
+- Fixed an error when installing DataKit 2.19.0 on Windows (#3386)
+- Fixed race conditions in metric collection during concurrent scrapes of the DataKit `/metrics` endpoint (#3390)
+- Fixed `ENV_INPUT_CONTAINER_METRIC_COLLEC_INTERVAL` being ignored when setting the collection interval for container and Pod metrics (#3393)
+- Fixed several issues in the MySQL, Redis, and PostgreSQL collectors (#3377, #3378, #3379, #3382, #3383, #3384)
+- Fixed an issue where probes left behind after an abnormal eBPF collector exit consumed more kernel resources with each restart (#3371)
+- Fixed an issue where one remote Pipeline script failing to compile prevented the entire update from taking effect. Rules that do not depend on the failed script can now take effect (#3388)
+
+### Compatibility Adjustments {#cl-2.19.1-brk}
+
+- By default, eBPF attempts startup recovery at 200 or more historical probe candidates. Set `legacy_probe_cleanup_threshold = 0` to disable heuristic recovery and preserve matching third-party probes (#3371)
+
+---
+
 ## 2.19.0(2026/11/13) {#cl-2.19.0}
 
 This release is an iterative release, with the following main updates:

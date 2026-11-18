@@ -396,7 +396,7 @@ Open **Collector Configuration → SNMP Profiles** to view built-in profiles and
 
 To manage SNMP profiles, use DCA `0.3.0` or later and update DataKit and `dk_upgrader` on the managed host together. If the page reports that the current version does not support file management or reloading, update the relevant components and retry.
 
-This feature supports native SNMP profiles; Zabbix and Prometheus profile formats are outside its scope. See [SNMP](inputs/snmp.md#profile-add) for profile authoring instructions.
+This feature supports native SNMP profiles; Zabbix and Prometheus profile formats are outside its scope. See [SNMP](../integrations/snmp.md#profile-add) for profile authoring instructions.
 
 ### View Log Pipeline {#view-pipeline}
 

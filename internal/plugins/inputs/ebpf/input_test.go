@@ -27,6 +27,21 @@ func TestEBPFUDPConfiguration(t *testing.T) {
 	assert.True(t, ipt.EnableUDP, "invalid input must retain the valid setting")
 }
 
+func TestLegacyProbeCleanupThresholdConfiguration(t *testing.T) {
+	ipt := &Input{}
+	assert.Equal(t, []string{"run"}, appendLegacyProbeCleanupArgs([]string{"run"}, ipt.LegacyProbeCleanupThreshold))
+	if _, err := toml.Decode("legacy_probe_cleanup_threshold = 2000", ipt); err != nil {
+		t.Fatal(err)
+	}
+	assert.Equal(t, []string{"run", "--legacy-probe-cleanup-threshold", "2000"}, appendLegacyProbeCleanupArgs([]string{"run"}, ipt.LegacyProbeCleanupThreshold))
+	for _, value := range []string{"0", "invalid", "", "-1", "500001"} {
+		ipt.ReadEnv(map[string]string{"ENV_INPUT_EBPF_LEGACY_PROBE_CLEANUP_THRESHOLD": value})
+		assert.Equal(t, []string{"run", "--legacy-probe-cleanup-threshold", "0"}, appendLegacyProbeCleanupArgs([]string{"run"}, ipt.LegacyProbeCleanupThreshold))
+	}
+	ipt.ReadEnv(map[string]string{"ENV_INPUT_EBPF_LEGACY_PROBE_CLEANUP_THRESHOLD": "1000"})
+	assert.Equal(t, []string{"run", "--legacy-probe-cleanup-threshold", "1000"}, appendLegacyProbeCleanupArgs([]string{"run"}, ipt.LegacyProbeCleanupThreshold))
+}
+
 func TestEBPFInputInheritsExternal(t *testing.T) {
 	// Test that ebpf.Input embeds external.Input
 	// This ensures ebpf process monitoring is automatically integrated

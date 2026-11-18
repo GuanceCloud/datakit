@@ -8,6 +8,7 @@ import (
 
 var errHookBusy = errors.New("probe attachment already pending or concurrency budget full")
 var errHookCanceled = errors.New("probe attachment canceled by detach or runtime close")
+var errHookCleanup = errors.New("runtime has unresolved probe detach failures")
 
 // Keep admission until the actual operation finishes, including canceled reads.
 // Repeated timeouts or runtime replacement cannot accumulate unlimited FDs.
@@ -24,10 +25,17 @@ func (r *Runtime) attachHook(spec HookSpec,
 ) error {
 	spec = normalizeProbeSpec(spec)
 	key := probeKey(spec.ID)
+	if err := r.retryRetiredProbes(); err != nil {
+		return errors.Join(errHookCleanup, err)
+	}
 	r.mu.Lock()
 	if r.closed || r.probesStopped {
 		r.mu.Unlock()
 		return errHookCanceled
+	}
+	if len(r.retiredProbes) != 0 {
+		r.mu.Unlock()
+		return errHookCleanup
 	}
 	if r.pendingHooks[key] != nil {
 		r.mu.Unlock()
@@ -63,6 +71,11 @@ func (r *Runtime) attachHook(spec HookSpec,
 	// runtime map lookups nor Close is serialized behind that filesystem work.
 	if previous != nil {
 		err = detach(previous)
+		if err != nil {
+			r.mu.Lock()
+			r.retireProbeLocked(previous)
+			r.mu.Unlock()
+		}
 	}
 	if err == nil {
 		r.mu.RLock()
@@ -87,6 +100,9 @@ func (r *Runtime) attachHook(spec HookSpec,
 	if err != nil || !allowed {
 		cleanupErr := detach(probe)
 		r.mu.Lock()
+		if cleanupErr != nil {
+			r.retireProbeLocked(probe)
+		}
 		delete(r.pendingHooks, key)
 		r.mu.Unlock()
 		if err == nil {

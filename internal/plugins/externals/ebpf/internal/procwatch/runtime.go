@@ -405,12 +405,17 @@ func procwatchMapMaxEntries() uint32 {
 	return uint32(n)
 }
 
-func (w *ProbeWatcher) Start(ctx context.Context) error {
+func (w *ProbeWatcher) Start(ctx context.Context) (result error) {
 	if w == nil {
 		return nil
 	}
 	w.lifeMu.Lock()
-	defer w.lifeMu.Unlock()
+	defer func() {
+		if result != nil {
+			result = errors.Join(result, w.stopLocked())
+		}
+		w.lifeMu.Unlock()
+	}()
 	if w.started {
 		return nil
 	}
@@ -422,6 +427,9 @@ func (w *ProbeWatcher) Start(ctx context.Context) error {
 	// reader or its retry supervisor before both metadata caches exist.
 	if w.catalog == nil || w.catalog.active == nil || w.catalog.deleted == nil {
 		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	w.setStopping(false)
 	ctx, cancel := context.WithCancel(ctx)
@@ -448,7 +456,7 @@ func (w *ProbeWatcher) Start(ctx context.Context) error {
 
 	processes, err := listProcessIDs()
 	if err != nil {
-		return nil
+		return fmt.Errorf("enumerate processes before starting probes: %w", err)
 	}
 
 	if err := w.Runtime.StartRuntime(); err != nil {
@@ -487,6 +495,10 @@ func (w *ProbeWatcher) Stop() error {
 	}
 	w.lifeMu.Lock()
 	defer w.lifeMu.Unlock()
+	return w.stopLocked()
+}
+
+func (w *ProbeWatcher) stopLocked() error {
 	w.started = false
 	w.setStopping(true)
 	w.Lock()
@@ -516,10 +528,7 @@ func (w *ProbeWatcher) Stop() error {
 	if w.binaries != nil {
 		w.binaries.Reset()
 	}
-	if err := w.closeGoSyscallTracking(); err != nil {
-		log.Warn(err)
-	}
-	return w.Runtime.Shutdown()
+	return errors.Join(w.closeGoSyscallTracking(), w.Runtime.Shutdown())
 }
 
 func (w *ProbeWatcher) SharedMaps() (map[string]*ebpf.Map, bool) {

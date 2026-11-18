@@ -6,12 +6,15 @@
 package postgresql
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/GuanceCloud/cliutils/point"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	dkio "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/metrics"
 )
@@ -187,6 +190,94 @@ func TestBuildDbmMetricPointsSkipsCounterReset(t *testing.T) {
 	assert.Empty(t, reportRows)
 }
 
+func TestDbmMetricSnapshotLifecycle(t *testing.T) {
+	ipt := defaultInput()
+	now := time.Unix(1700000000, 0)
+	for _, tc := range []struct {
+		name   string
+		calls  map[string]float64
+		deltas map[string]float64
+	}{
+		{"initial", map[string]float64{"a": 10, "b": 20}, nil},
+		{"remove and add", map[string]float64{"b": 23, "c": 5}, map[string]float64{"b": 3}},
+		{"unchanged", map[string]float64{"b": 23, "c": 5}, nil},
+		{"reappear and reset", map[string]float64{"a": 100, "b": 25, "c": 1}, map[string]float64{"b": 2}},
+		{"after reset", map[string]float64{"a": 102, "b": 25, "c": 3}, map[string]float64{"a": 2, "c": 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := make([]dbmMetricRow, 0, len(tc.calls))
+			for signature, calls := range tc.calls {
+				rows = append(rows, dbmMetricRow{
+					querySignature: signature,
+					metrics:        map[string]float64{"calls": calls},
+					deltas:         map[string]float64{},
+				})
+			}
+			_, reportRows := ipt.buildDbmMetricPoints(rows, now)
+			require.Len(t, ipt.dbmMetricValueCache, len(tc.calls))
+			for signature, calls := range tc.calls {
+				require.Contains(t, ipt.dbmMetricValueCache, signature)
+				require.Equal(t, calls, ipt.dbmMetricValueCache[signature].metrics["calls"])
+			}
+			require.Len(t, reportRows, len(tc.deltas))
+			for _, row := range reportRows {
+				require.Contains(t, tc.deltas, row.querySignature)
+				require.Equal(t, tc.deltas[row.querySignature], row.deltas["delta_calls"])
+			}
+			now = now.Add(time.Minute)
+		})
+	}
+}
+
+type dbmMetricReadService struct {
+	SQLService
+	rows Rows
+}
+
+func (s *dbmMetricReadService) Query(context.Context, string, ...any) (Rows, error) {
+	return s.rows, nil
+}
+
+type dbmMetricErrorRows struct {
+	activityQueryRows
+	err error
+}
+
+func (r *dbmMetricErrorRows) Err() error { return r.err }
+
+func TestDbmMetricReadFailurePreservesBaseline(t *testing.T) {
+	readErr := errors.New("result stream interrupted")
+	service := &dbmMetricReadService{rows: &dbmMetricErrorRows{
+		activityQueryRows: activityQueryRows{
+			columns: []string{"query", "calls"},
+			values:  [][]any{{"SELECT 1", int64(50)}},
+		},
+		err: readErr,
+	}}
+	ipt := NewInput(service)
+	ipt.dbmMetricCache = &queryCacheItem{q: "SELECT query, calls FROM pg_stat_statements"}
+	now := time.Unix(1700000000, 0)
+	baseline := []dbmMetricRow{{querySignature: "existing", metrics: map[string]float64{"calls": 10}}}
+	ipt.buildDbmMetricPoints(baseline, now)
+
+	pts, rows, err := ipt.collectDbmMetricWithRows(now.Add(time.Minute))
+	require.ErrorIs(t, err, readErr)
+	require.Empty(t, pts)
+	require.Empty(t, rows)
+	require.Len(t, ipt.dbmMetricValueCache, 1)
+	require.Equal(t, float64(10), ipt.dbmMetricValueCache["existing"].metrics["calls"])
+	require.Equal(t, int64(10), ipt.dbmMetricTotalCalls)
+	require.Equal(t, now, ipt.dbmMetricTotalTime)
+
+	// A complete empty result clears per-statement baselines, unlike a failed read.
+	service.rows = &activityQueryRows{}
+	_, _, err = ipt.collectDbmMetricWithRows(now.Add(2 * time.Minute))
+	require.NoError(t, err)
+	require.Empty(t, ipt.dbmMetricValueCache)
+	require.Equal(t, int64(10), ipt.dbmMetricTotalCalls)
+	require.Equal(t, now, ipt.dbmMetricTotalTime)
+}
+
 func TestBuildDbmMetricPointsTotalCalls(t *testing.T) {
 	ipt := defaultInput()
 	ipt.mergedTags = map[string]string{
@@ -294,16 +385,12 @@ func TestBuildDbmMetricPointsEmptyRowsKeepsTotalCallsBaseline(t *testing.T) {
 		},
 	}, time.Unix(1700000120, 0))
 
-	if assert.Len(t, reportRows, 1) && assert.Len(t, secondPts, 2) {
+	assert.Empty(t, reportRows)
+	if assert.Len(t, secondPts, 1) {
 		second := findMetricPointByField(secondPts, "total_calls")
 		if assert.NotNil(t, second) {
-			fields := second.Fields()
-			if deltaTotalCalls := fields.Get("delta_total_calls"); assert.NotNil(t, deltaTotalCalls) {
-				assert.Equal(t, int64(5), deltaTotalCalls.Raw())
-			}
-			if dbmQPS := fields.Get("dbm_qps"); assert.NotNil(t, dbmQPS) {
-				assert.Equal(t, float64(5.0/120.0), dbmQPS.Raw())
-			}
+			assert.Equal(t, int64(5), second.Get("delta_total_calls"))
+			assert.Equal(t, float64(5.0/120.0), second.Get("dbm_qps"))
 		}
 	}
 }
@@ -344,7 +431,7 @@ func TestBuildDbmMetricPointsMergesDuplicateQuerySignatures(t *testing.T) {
 		},
 	}
 
-	pts, reportRows := ipt.buildDbmMetricPoints(baseline, time.Unix(1700000000, 0))
+	pts, reportRows := ipt.buildDbmMetricPoints(mergeDuplicateDbmMetricRows(baseline), time.Unix(1700000000, 0))
 	if assert.Len(t, pts, 1) {
 		totalPt := findMetricPointByField(pts, "total_calls")
 		if assert.NotNil(t, totalPt) {
@@ -385,7 +472,7 @@ func TestBuildDbmMetricPointsMergesDuplicateQuerySignatures(t *testing.T) {
 		},
 	}
 
-	pts, reportRows = ipt.buildDbmMetricPoints(current, time.Unix(1700000060, 0))
+	pts, reportRows = ipt.buildDbmMetricPoints(mergeDuplicateDbmMetricRows(current), time.Unix(1700000060, 0))
 	if assert.Len(t, pts, 2) {
 		pt := findMetricPointByField(pts, "delta_calls")
 		if assert.NotNil(t, pt) {
@@ -398,16 +485,16 @@ func TestBuildDbmMetricPointsMergesDuplicateQuerySignatures(t *testing.T) {
 			assert.Equal(t, "query-dup", tags.GetTag("query_signature"))
 
 			if deltaCalls := fields.Get("delta_calls"); deltaCalls != nil {
-				assert.Equal(t, float64(7), deltaCalls.Raw())
+				assert.Equal(t, float64(3), deltaCalls.Raw())
 			}
 			if deltaRows := fields.Get("delta_rows"); deltaRows != nil {
-				assert.Equal(t, float64(17), deltaRows.Raw())
+				assert.Equal(t, float64(7), deltaRows.Raw())
 			}
 			if deltaExec := fields.Get("delta_total_exec_time"); deltaExec != nil {
-				assert.Equal(t, float64(90), deltaExec.Raw())
+				assert.Equal(t, float64(25), deltaExec.Raw())
 			}
 			if avgExec := fields.Get("avg_total_exec_time"); avgExec != nil {
-				assert.Equal(t, float64(90.0/7.0), avgExec.Raw())
+				assert.Equal(t, float64(25.0/3.0), avgExec.Raw())
 			}
 		}
 

@@ -16,6 +16,14 @@ const configSample = `
   ]
   envs = []
 
+  ## Recover excessive historical candidates before registering new probes.
+  ## Only DK-compatible definitions count; duplicate definitions are not required.
+  ## Default total threshold: 200. Zero disables heuristic recovery.
+  ## Requires upstream Linux 3.10.10+ or standard EL7 x86_64 3.10.0-123+,
+  ## complete HOST_PROC and no other DK eBPF collector. See KERNEL_COMPATIBILITY.md.
+  ## Enabled/perf-busy events are preserved. Small inventories stay conservative.
+  legacy_probe_cleanup_threshold = 200
+
   ## Resource limits.
   ## The collector automatically exits when the limit is exceeded.
   ## Can configure the number of cpu cores, memory size and network bandwidth.

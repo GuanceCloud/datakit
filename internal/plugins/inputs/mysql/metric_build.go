@@ -46,6 +46,9 @@ func (ipt *Input) buildMysql() ([]*gcPoint.Point, error) {
 
 		if !ipt.objectMetric.Time.IsZero() {
 			costTimeSeconds = time.Since(ipt.objectMetric.Time).Seconds()
+		} else {
+			ipt.objectMetric.Queries = cast.ToInt64(m.resData["Queries"])
+			ipt.objectMetric.Trans = cast.ToInt64(m.resData["Com_commit"]) + cast.ToInt64(m.resData["Com_rollback"])
 		}
 
 		if costTimeSeconds > 0 {

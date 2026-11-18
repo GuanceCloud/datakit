@@ -80,7 +80,7 @@ Collect indicators, objects and log data of container and Kubernetes and report 
     
     - ENV_INPUT_CONTAINER_LOGGING_EXTRA_SOURCE_MAP: Specifying the replacement source with the argument format `regular expression=new_source`, which is replaced by new_source when a source matches the regular expression. If the replacement is successful, the source（[:octicons-tag-24: Version-1.4.7](../datakit/changelog.md#cl-1.4.7)）configured in `annotations/labels` is no longer used. If you want to make an exact match, you need to use `^` and `$` to enclose the content. For example, if a regular expression is written as `datakit`, it can not only match the word `datakit` , but also match `datakit123`; Written as `^datakit$` , you can only match `datakit`.
     
-    - ENV_INPUT_CONTAINER_LOGGING_SOURCE_MULTILINE_MAP_JSON: Used to specify the mapping of source to multi-row configuration. If a log is not configured with `multiline_match`, the corresponding `multiline_match` is found and used here based on its source. Because the `multiline_match` value is a regular expression, it is more complex, so the value format is a JSON string that can be coded and compressed into a single line using [json.cn](https://www.json.cn/){:target="_blank"}.
+    - In 2.19.1, `ENV_INPUT_CONTAINER_LOGGING_SOURCE_MULTILINE_MAP_JSON` matches exact source names such as `{"payment-api":"^[0-9]{4}-"}`. Starting in 2.20.0, it matches source globs in declaration order. For example, `{"payment-*":"^[0-9]{4}-"}` gives matching sources a shared first-line pattern and preserves their names.
 
 
 ???+ note

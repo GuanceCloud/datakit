@@ -360,8 +360,7 @@ func (ipt *Input) initCfg() error {
 
 	db, err := sql.Open("mysql", dsnStr)
 	if err != nil {
-		l.Errorf("sql.Open(): %s ,and db data source=%s", err.Error(), dsnStr)
-		return err
+		return fmt.Errorf("open MySQL (addr=%q): %w", ipt.Addr, err)
 	} else {
 		ipt.db = db
 	}
@@ -375,9 +374,8 @@ func (ipt *Input) initCfg() error {
 	defer cancel()
 
 	if err := ipt.db.PingContext(ctx); err != nil {
-		l.Errorf("init config connect error %v db data source=%s", err, dsnStr)
 		ipt.db.Close() //nolint:errcheck,gosec
-		return err
+		return fmt.Errorf("connect MySQL (addr=%q): %w", ipt.Addr, err)
 	}
 
 	ipt.globalTag()
@@ -657,8 +655,9 @@ func (ipt *Input) Collect() (map[point.Category][]*point.Point, error) {
 
 	// DBM采集已独立出来，使用各自的interval，不再在主采集循环中执行
 
-	if err := ipt.collectMysqlBasicInfo(); err != nil {
-		l.Errorf("collectMysqlBasicInfo failed: %s", err.Error())
+	collectErr := ipt.collectMysqlBasicInfo()
+	if collectErr != nil {
+		l.Errorf("collectMysqlBasicInfo failed: %s", collectErr.Error())
 	}
 
 	// deprecated, may be removed in the future
@@ -682,7 +681,7 @@ func (ipt *Input) Collect() (map[point.Category][]*point.Point, error) {
 	mpts[point.Logging] = ptsLoggingMetric
 
 	mpts[point.CustomObject] = ptsCustomerObject
-	return mpts, nil
+	return mpts, collectErr
 }
 
 func (ipt *Input) RunPipeline() {

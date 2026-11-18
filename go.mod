@@ -8,7 +8,7 @@ require (
 	github.com/DataDog/datadog-go v4.8.3+incompatible
 	github.com/GuanceCloud/confd v0.1.101
 	github.com/GuanceCloud/grok v1.1.5-0.20260617045039-38219b0a7154
-	github.com/GuanceCloud/platypus v0.3.5-0.20260529080946-6085d331d151
+	github.com/GuanceCloud/platypus v0.3.5-0.20261118091513-14db7bec2e2b
 	github.com/IBM/sarama v1.49.0
 	github.com/aliyun/aliyun-oss-go-sdk v3.0.2+incompatible
 	github.com/aliyun/credentials-go v1.4.12
@@ -365,7 +365,7 @@ require (
 )
 
 require (
-	github.com/GuanceCloud/cliutils v1.1.22-0.20261104084525-3bcf8dd8ed98
+	github.com/GuanceCloud/cliutils v1.1.22-0.20261117062740-45bd4e52191f
 	github.com/VictoriaMetrics/easyproto v0.1.4 // indirect
 	github.com/andybalholm/brotli v1.0.4
 	github.com/avvmoto/buf-readerat v0.0.0-20171115124131-a17c8cb89270 // indirect

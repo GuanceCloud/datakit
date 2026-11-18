@@ -40,7 +40,7 @@ const (
 	// https://gitlab.jiagouyun.com/cloudcare-tools/datakit/-/issues/1128
 
 	// 限制单个 pipeline 文件大小.
-	PipelineScriptByteSizeLimit = 1 * 1024 * 1024
+	PipelineScriptByteSizeLimit = 10 * 1024 * 1024
 
 	// 由于日志采集器最大允许 32 MB，此处限制为 32 MB, 行协议暂设与日志大小相同.
 	DataByteSizeLimit = 32 * 1024 * 1024
@@ -304,7 +304,7 @@ func decodePipeline(scripts map[string]string) (map[string]string, error) {
 			return nil, err
 		}
 		if len(scriptContent) > PipelineScriptByteSizeLimit {
-			return nil, fmt.Errorf("script size exceeds 1MB limit")
+			return nil, fmt.Errorf("script size exceeds 10MiB limit")
 		}
 		// since the incoming script name has no suffix, add it here
 		decodedScripts[scriptName+".p"] = string(scriptContent)

@@ -20,7 +20,7 @@ func (ipt *Input) GetENVDoc() []*inputs.ENVInfo {
 	// nolint:lll
 	infos := []*inputs.ENVInfo{
 		{FieldName: "Endpoints", Type: doc.List, Example: "\"`unix:///var/run/docker.sock,unix:///var/run/containerd/containerd.sock,unix:///var/run/crio/crio.sock`\"", Desc: "Append to container endpoints", DescZh: "追加多个容器运行时的 endpoint"},
-		{FieldName: "MetricCollecInterval", Type: doc.TimeDuration, Default: "60s", Desc: "The metric collection interval", DescZh: "容器/k8s 指标数据采集间隔"},
+		{FieldName: "MetricCollecInterval", ConfField: "metric_collect_interval", Type: doc.TimeDuration, Default: "60s", Desc: "Collection interval for container and Kubernetes metrics, including Pod metrics", DescZh: "容器和 Kubernetes 指标（含 Pod 指标）的采集间隔"},
 		{FieldName: "ObjectCollecInterval", Type: doc.TimeDuration, Default: "5m", Desc: "The object collection interval", DescZh: "容器/k8s 对象数据采集间隔"},
 		{FieldName: "LoggingSearchInterval", Type: doc.TimeDuration, Default: "60s", Desc: `The time interval of log discovery, that is, how often logs are retrieved. If the interval is too long, some logs with short survival will be ignored`, DescZh: `日志发现的时间间隔，即每隔多久检索一次日志，如果间隔太长，会导致忽略了一些存活较短的日志`},
 
@@ -56,7 +56,7 @@ func (ipt *Input) GetENVDoc() []*inputs.ENVInfo {
 		{FieldName: "PodExcludeMetric", Type: doc.List, Example: "`\"namespace:kube-system\"`", Desc: `Exclude condition of pod metrics, filtering with namespace`, DescZh: `Pod 指标黑名单，使用 namespace 过滤`},
 
 		{FieldName: "LoggingExtraSourceMap", Type: doc.Map, Example: "`source_regex*=new_source,regex*=new_source2`", Desc: `Log collection configures additional source matching, and the regular source will be renamed`, DescZh: `日志采集配置额外的 source 匹配，符合正则的 source 会被改名`},
-		{FieldName: "LoggingSourceMultilineMap", ENVName: "LOGGING_SOURCE_MULTILINE_MAP_JSON", ConfField: "logging_source_multiline_map", Type: doc.JSON, Example: "`'{\"source_nginx\":\"^\\d{4}\", \"source_redis\":\"^[A-Za-z_]\"}'`", Desc: `Log collection with multiline configuration as specified by the source`, DescZh: `日志采集根据 source 指定多行配置`},
+		{FieldName: "LoggingSourceMultilineMap", ENVName: "LOGGING_SOURCE_MULTILINE_MAP_JSON", ConfField: "logging_source_multiline_map", Type: doc.JSON, Example: "`'{\"payment-api\":\"^[0-9]{4}-\"}'`", Desc: `Matches exact source names. Starting in 2.20.0, this environment variable also matches source globs in declaration order so sources can share a first-line pattern and keep their names.`, DescZh: `按 source 名称精确匹配。从 2.20.0 起，此环境变量还支持按顺序匹配 source 通配符，让多个 source 共用首行正则并保留各自的名称。`},
 		{FieldName: "LoggingAutoMultilineExtraPatterns", ENVName: "LOGGING_AUTO_MULTILINE_EXTRA_PATTERNS_JSON", ConfField: "logging_auto_multiline_extra_patterns", Type: doc.JSON, Default: `For more default rules, see [doc](logging.md#auto-multiline)`, Example: "`'[\"^\\d{4}-\\d{2}\", \"^[A-Za-z_]\"]'`", Desc: `Supplementary automatic multiline patterns for log collection, checked only after built-in rules do not match`, DescZh: `日志采集自动多行的补充 patterns，仅在内置规则未命中后匹配`},
 		{FieldName: "LoggingRemoveAnsiEscapeCodes", Type: doc.Boolean, Default: `false`, Desc: "Remove `ansi` escape codes and color characters, referred to [`ansi-decode` doc](logging.md#ansi-decode)", DescZh: `日志采集删除包含的颜色字符，详见[日志特殊字符处理说明](logging.md#ansi-decode)`},
 		{FieldName: "LoggingFileFromBeginningThresholdSize", Type: doc.Int, Default: `20,000,000`, Desc: "Decide whether or not to from_beginning based on the file size, if the file size is smaller than this value when the file is found, start the collection from the begin", DescZh: `根据文件 size 决定是否 from_beginning，如果发现该文件时，文件 size 小于这个值，就使用 from_beginning 从头部开始采集`},
@@ -81,6 +81,7 @@ func (ipt *Input) GetENVDoc() []*inputs.ENVInfo {
 // ENV_INPUT_CONTAINER_ENDPOINTS          : []string
 // ENV_INPUT_CONTAINER_DOCKER_ENDPOINT    : string
 // ENV_INPUT_CONTAINER_CONTAINERD_ADDRESS : string
+// ENV_INPUT_CONTAINER_METRIC_COLLEC_INTERVAL : string ("30s")
 // ENV_INPUT_CONTAINER_ENABLE_CONTAINER_METRIC : booler
 // ENV_INPUT_CONTAINER_ENABLE_K8S_METRIC       : booler
 // ENV_INPUT_CONTAINER_ENABLE_POD_METRIC       : booler
@@ -179,6 +180,13 @@ func (ipt *Input) ReadEnv(envs map[string]string) {
 	///
 	/// container and k8s
 	///
+	if str, ok := envs["ENV_INPUT_CONTAINER_METRIC_COLLEC_INTERVAL"]; ok {
+		if dur, err := time.ParseDuration(str); err == nil && dur > 0 {
+			ipt.MetricCollecInterval = dur
+		} else {
+			l.Warn("ENV_INPUT_CONTAINER_METRIC_COLLEC_INTERVAL must be a positive duration, ignoring")
+		}
+	}
 	if str, ok := envs["ENV_INPUT_CONTAINER_ENABLE_CONTAINER_METRIC"]; ok {
 		if b, err := strconv.ParseBool(str); err != nil {
 			l.Warnf("parse ENV_INPUT_CONTAINER_ENABLE_CONTAINER_METRIC to bool: %s, ignore", err)

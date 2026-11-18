@@ -30,8 +30,6 @@ func (i *instance) collectConfig(ctx context.Context, cli collectorClient, serve
 		return
 	}
 
-	l.Debugf("config get *:\n%+#v", allConf)
-
 	// cache specified fields for supplementing INFO
 	if server != "" {
 		nodeCache := make(map[string]string)

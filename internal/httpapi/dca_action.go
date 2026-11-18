@@ -591,6 +591,7 @@ func testDatakitPipelineAction(_ *ws.Client, response *ws.DCAResponse, data *ws.
 			point.Security,
 			point.Tracing,
 			point.AgentLLM,
+			point.CloudBilling,
 			point.DialTesting,
 			point.UnknownCategory:
 

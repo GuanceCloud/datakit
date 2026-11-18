@@ -178,12 +178,7 @@ In automatic multiline mode, built-in patterns are grouped by the first characte
 
 Matching success and failure, subsequent operation and normal multi-line log collection are the same: if matching is successful, the existing multi-line data will be sent out and this data will be filled in; If the match fails, it will be appended to the end of the existing data.
 
-Because there are multiple multi-row configurations for the log, their priorities are as follows:
-
-1. If neither `enable_multiline` nor the deprecated `auto_multiline_detection = true` is configured, multiline processing is disabled.
-2. If multiline processing is enabled and `multiline_match` is not empty, only this explicit rule is used.
-3. If multiline processing is enabled and `multiline_match` is empty, DataKit first uses the built-in default automatic multiline patterns. If they do not match, DataKit then checks `auto_multiline_extra_patterns`.
-4. For container logs, source-to-`multiline_match` mapping (`logging_source_multiline_map`) has its own source-specific rule when a matching source is found.
+Starting in 2.20.0, multiline processing for local Docker/CRI logs uses the exact source rule, the log’s `multiline_match`, the first matching source glob, then automatic detection, in that order.
 
 The built-in automatic multiline patterns mainly cover common first-line formats, including:
 

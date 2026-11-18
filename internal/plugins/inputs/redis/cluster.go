@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/netip"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -44,6 +45,7 @@ func (ipt *Input) setupCluster(ctx context.Context) error {
 
 func (ipt *Input) scanClusterMasters(ctx context.Context) ([]*instance, error) {
 	var instances []*instance
+	var instancesMu sync.Mutex
 
 	err := ipt.crdb.ForEachMaster(ctx, func(ctx context.Context, master *redis.Client) error {
 		mi, err := master.ClusterNodes(ctx).Result()
@@ -71,7 +73,10 @@ func (ipt *Input) scanClusterMasters(ctx context.Context) ([]*instance, error) {
 		inst.host = host
 		inst.setup()
 
+		// ForEachMaster runs callbacks concurrently.
+		instancesMu.Lock()
 		instances = append(instances, inst)
+		instancesMu.Unlock()
 
 		l.Infof("get master node %q/%q", inst.addr, inst.id)
 

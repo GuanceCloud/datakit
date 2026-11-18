@@ -79,7 +79,7 @@ monitor:
     
     - ENV_INPUT_CONTAINER_LOGGING_EXTRA_SOURCE_MAP：指定替换 source，参数格式是「正则表达式=new_source」，当某个 source 能够匹配正则表达式，则这个 source 会被 new_source 替换。如果能够替换成功，则不再使用 `annotations/labels` 中配置的 source（[:octicons-tag-24: Version-1.4.7](../datakit/changelog.md#cl-1.4.7)）。如果要做到精确匹配，需要使用 `^` 和 `$` 将内容括起来。比如正则表达式写成 `datakit`，不仅可以匹配 `datakit` 字样，还能匹配到 `datakit123`；写成 `^datakit$` 则只能匹配到的 `datakit`。
     
-    - ENV_INPUT_CONTAINER_LOGGING_SOURCE_MULTILINE_MAP_JSON：用来指定 source 到多行配置的映射，如果某个日志没有配置 `multiline_match`，就会根据它的 source 来此处查找和使用对应的 `multiline_match`。因为 `multiline_match` 值是正则表达式较为复杂，所以 value 格式是 JSON 字符串，可以使用 [json.cn](https://www.json.cn/){:target="_blank"} 辅助编写并压缩成一行。
+    - 在 2.19.1 中，`ENV_INPUT_CONTAINER_LOGGING_SOURCE_MULTILINE_MAP_JSON` 按 source 名称精确匹配，例如 `{"payment-api":"^[0-9]{4}-"}`。从 2.20.0 起，支持按顺序匹配 source 通配符，例如 `{"payment-*":"^[0-9]{4}-"}` 可让多个 source 共用首行正则并保留各自的名称。
 
 ???+ note
 

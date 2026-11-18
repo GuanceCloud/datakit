@@ -61,7 +61,8 @@ type Flag struct {
 	Log      string `toml:"log"`
 	LogLevel string `toml:"log_level"`
 
-	PIDFile string `toml:"pidfile"`
+	PIDFile                     string `toml:"pidfile"`
+	LegacyProbeCleanupThreshold int    `toml:"legacy_probe_cleanup_threshold"`
 
 	Enabled []string `toml:"enabled"`
 

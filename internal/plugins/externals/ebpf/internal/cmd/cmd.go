@@ -23,6 +23,8 @@ func NewRootCmd() *cobra.Command {
 	}
 	rootCmd.AddCommand(newCompletionCmd(rootCmd))
 	rootCmd.AddCommand(run.NewRunCmd())
+	rootCmd.AddCommand(newCleanupCmd())
+	rootCmd.AddCommand(newTraceFSCleanupCmd())
 	return rootCmd
 }
 

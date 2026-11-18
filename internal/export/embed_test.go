@@ -33,6 +33,7 @@ func TestOperatorDocsNavigationRemainsInDatakit(t *T.T) {
 		"datakit-operator.md",
 		"operator-changelog.md",
 		"operator-asyncprofile.md",
+		"operator-beacon.md",
 		"operator-ddtrace.md",
 		"operator-flameshot.md",
 		"operator-logfwd.md",

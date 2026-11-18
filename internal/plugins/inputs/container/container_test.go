@@ -18,6 +18,22 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
+func TestReadEnvMetricCollectInterval(t *testing.T) {
+	const key = "ENV_INPUT_CONTAINER_METRIC_COLLEC_INTERVAL"
+	ipt := newInput()
+	ipt.ReadEnv(nil)
+	require.Equal(t, time.Minute, ipt.MetricCollecInterval)
+
+	ipt.ReadEnv(map[string]string{key: "30s"})
+	require.Equal(t, 30*time.Second, ipt.MetricCollecInterval)
+	require.Equal(t, 30*time.Second, buildK8sConfig(ipt).MetricCollecInterval)
+
+	for _, value := range []string{"invalid", "0s", "-1s"} {
+		ipt.ReadEnv(map[string]string{key: value})
+		assert.Equal(t, 30*time.Second, ipt.MetricCollecInterval, "value %q", value)
+	}
+}
+
 func TestBuildLabelsOption(t *testing.T) {
 	cases := []struct {
 		inAsTagKeys    []string

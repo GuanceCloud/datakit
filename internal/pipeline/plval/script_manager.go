@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 
@@ -450,7 +451,10 @@ func (m *ScriptManager) update(ns string, only *point.Category,
 	return (&PreparedManagerUpdate{manager: m, next: next, replaceScripts: true}).Commit()
 }
 
-// PrepareRemoteUpdate compiles a complete candidate while serializing writers.
+// PrepareRemoteUpdate compiles the valid scripts in a remote candidate while
+// serializing writers. Compilation failures are logged and excluded, including
+// scripts that depend on a failed script. Unchanged scripts keep their state
+// when their linked dependencies are also unchanged.
 // It intentionally keeps updateMu held until Commit or Abort so a persisted
 // candidate can never be committed over a newer in-memory generation.
 func (m *ScriptManager) PrepareRemoteUpdate(update RemoteManagerUpdate) (*PreparedManagerUpdate, error) {
@@ -476,11 +480,17 @@ func (m *ScriptManager) PrepareRemoteUpdate(update RemoteManagerUpdate) (*Prepar
 	}
 	var next *managerState
 	if update.ReplaceScripts {
-		var err error
-		next, err = m.buildState(nextSources, nextTags, nextDefaults, nextRelationUpdateAt, nextRelation, constants.NSRemote, nil)
-		if err != nil {
+		var diagnostics error
+		next, diagnostics = m.buildStateMode(nextSources, nextTags, nextDefaults, nextRelationUpdateAt, nextRelation, constants.NSRemote, nil, true)
+		if next == nil {
 			m.updateMu.Unlock()
-			return nil, err
+			return nil, diagnostics
+		}
+		for category, compiled := range next.scripts[constants.NSRemote] {
+			reuseUnchangedScripts(m.state.scripts[constants.NSRemote][category], compiled)
+		}
+		if diagnostics != nil {
+			l.Errorf("remote pipeline compile failures (valid scripts retained): %s", diagnostics)
 		}
 	} else {
 		next = &managerState{
@@ -490,6 +500,51 @@ func (m *ScriptManager) PrepareRemoteUpdate(update RemoteManagerUpdate) (*Prepar
 		}
 	}
 	return &PreparedManagerUpdate{manager: m, next: next, replaceScripts: update.ReplaceScripts}, nil
+}
+
+// The compiler links an acyclic graph within each category. Choose its scripts
+// from dependencies to callers so a changed dependency also replaces its callers.
+func reuseUnchangedScripts(previous, compiled map[string]*platypus.PlScript) {
+	if len(previous) == 0 {
+		return
+	}
+	resolved := make(map[string]bool, len(compiled))
+	var resolve func(string) *platypus.PlScript
+	resolve = func(name string) *platypus.PlScript {
+		candidate := compiled[name]
+		if candidate == nil || resolved[name] {
+			return candidate
+		}
+		resolved[name] = true
+		calls := candidate.Engine().CallRef
+		old := previous[name]
+		keep := old != nil && old.Content() == candidate.Content() && maps.Equal(old.Meta(), candidate.Meta()) &&
+			len(old.Engine().CallRef) == len(calls)
+		for i, call := range calls {
+			target, ok := call.PrivateData.(*plruntime.Script)
+			if !ok || target == nil {
+				keep = false
+				continue
+			}
+			dependency := resolve(target.Name)
+			if dependency == nil {
+				keep = false
+				continue
+			}
+			// Only the unpublished candidate may be relinked. Old batches
+			// can still be executing the previous graph.
+			call.PrivateData = dependency.Engine()
+			keep = keep && old.Engine().CallRef[i].PrivateData == call.PrivateData
+		}
+		if keep {
+			candidate.Cleanup()
+			compiled[name] = old
+		}
+		return compiled[name]
+	}
+	for name := range compiled {
+		resolve(name)
+	}
 }
 
 func (prepared *PreparedManagerUpdate) Commit() error {

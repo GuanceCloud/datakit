@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"sync"
 	"time"
 
 	"github.com/GuanceCloud/cliutils/logger"
@@ -22,6 +23,8 @@ var l = logger.DefaultSLogger("resourcelimit")
 
 var (
 	self                 *process.Process
+	cpuSelf              *process.Process
+	cpuMu                sync.Mutex
 	resourceLimitOpt     *ResourceLimitOptions
 	errProcessInitFailed = errors.New("process init failed")
 )
@@ -151,7 +154,27 @@ func MyCPUPercent(du time.Duration) (float64, error) {
 		return 0, errProcessInitFailed
 	}
 
-	return self.Percent(du)
+	// Percent stores its sampling baseline on the Process. Blocking samples
+	// need independent instances so overlapping calls cannot overwrite it.
+	if du > 0 {
+		p, err := process.NewProcess(self.Pid)
+		if err != nil {
+			return 0, err
+		}
+		return p.Percent(du)
+	}
+
+	// Nonblocking calls retain their own baseline between calls.
+	cpuMu.Lock()
+	defer cpuMu.Unlock()
+	if cpuSelf == nil {
+		p, err := process.NewProcess(self.Pid)
+		if err != nil {
+			return 0, err
+		}
+		cpuSelf = p
+	}
+	return cpuSelf.Percent(du)
 }
 
 func MyCtxSwitch() *process.NumCtxSwitchesStat {
@@ -159,7 +182,14 @@ func MyCtxSwitch() *process.NumCtxSwitchesStat {
 		return nil
 	}
 
-	if x, err := self.NumCtxSwitches(); err == nil {
+	// NumCtxSwitches updates Process fields while reading the status file.
+	// Keep both the collection state and returned sample local to this call.
+	p, err := process.NewProcess(self.Pid)
+	if err != nil {
+		return nil
+	}
+
+	if x, err := p.NumCtxSwitches(); err == nil {
 		return x
 	} else {
 		return nil

@@ -528,6 +528,33 @@ func TestDeleteDatakitPipelineAction(t *testing.T) {
 func TestTestDatakitPipelineAction(t *testing.T) {
 	datakit := setupDCAActionTestDatakit(t)
 
+	t.Run("cloud billing data processed", func(t *testing.T) {
+		body, err := json.Marshal(dcaTestParam{
+			Category:   "cloud_billing",
+			ScriptName: "billing.p",
+			Pipeline: map[string]map[string]string{
+				"cloud_billing": {"billing.p": "add_key(cost, cost * 2)"},
+			},
+			Data: []string{"cloud_bill,provider=aliyun cost=12.5 1700000000000000000"},
+		})
+		require.NoError(t, err)
+
+		response := &ws.DCAResponse{}
+		testDatakitPipelineAction(nil, response, &ws.ActionData{Body: string(body)}, datakit)
+
+		requireActionSuccess(t, response)
+		results, ok := response.Content.(*[]*pipelineResult)
+		require.True(t, ok)
+		require.Len(t, *results, 1)
+		require.Nil(t, (*results)[0].RunError)
+		pt := (*results)[0].Point
+		require.NotNil(t, pt)
+		require.Equal(t, "cloud_bill", pt.Name)
+		require.Equal(t, "aliyun", pt.Tags["provider"])
+		require.Equal(t, float64(25), pt.Fields["cost"])
+		require.Equal(t, int64(1700000000), pt.Time)
+	})
+
 	t.Run("invalid pipeline script rejected", func(t *testing.T) {
 		body, err := json.Marshal(dcaTestParam{
 			Category:   "logging",
