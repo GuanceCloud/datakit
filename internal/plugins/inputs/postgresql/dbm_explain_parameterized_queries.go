@@ -37,8 +37,9 @@ func NewExplainParameterizedQueries(input *Input, explainFunction string) (*Expl
 }
 
 func (e *ExplainParameterizedQueries) ExplainStatement(dbname, statement, obfuscatedStatement, querySignature string) (string, error) {
-	if e.input.version.LessThan(*V120) {
-		return "", fmt.Errorf("database version %s does not support plan_cache_mode", e.input.version.String())
+	version := e.input.getVersion()
+	if version.LessThan(*V120) {
+		return "", fmt.Errorf("database version %s does not support plan_cache_mode", version.String())
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), e.input.Timeout.Duration)

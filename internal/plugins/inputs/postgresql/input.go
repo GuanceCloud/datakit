@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -383,10 +384,11 @@ type Input struct {
 	feeder dkio.Feeder
 	tagger datakit.GlobalTagger
 
-	version  *semver.Version
-	isAurora bool
-	semStop  *cliutils.Sem // start stop signal
-	ptsTime  time.Time
+	versionMu sync.Mutex
+	version   *semver.Version // Immutable after publication; concurrent readers use getVersion.
+	isAurora  bool
+	semStop   *cliutils.Sem // start stop signal
+	ptsTime   time.Time
 
 	collectFuncs        map[string]func() error
 	relationMetrics     map[string]relationMetric
@@ -981,6 +983,13 @@ func (ipt *Input) setAurora() {
 	ipt.isAurora = true
 }
 
+// getVersion returns an immutable snapshot for the independent DBM collectors.
+func (ipt *Input) getVersion() *semver.Version {
+	ipt.versionMu.Lock()
+	defer ipt.versionMu.Unlock()
+	return ipt.version
+}
+
 func (ipt *Input) setVersion() error {
 	ctx, cancel := context.WithTimeout(context.Background(), ipt.Timeout.Duration)
 	defer cancel()
@@ -1001,8 +1010,13 @@ func (ipt *Input) setVersion() error {
 		}
 	}
 
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read version failed: %w", err)
+	}
+
+	var parsedVersion *semver.Version
 	if len(rawVersion) > 0 {
-		if ipt.version, err = semver.NewVersion(rawVersion); err != nil {
+		if parsedVersion, err = semver.NewVersion(rawVersion); err != nil {
 			parts := strings.Split(rawVersion, " ")
 			if len(parts) == 0 {
 				return fmt.Errorf("invalid postgresql raw version: %s", rawVersion)
@@ -1024,7 +1038,7 @@ func (ipt *Input) setVersion() error {
 					}
 				}
 				if isValid {
-					ipt.version = &semver.Version{
+					parsedVersion = &semver.Version{
 						Major: verPartsInt[0],
 						Minor: verPartsInt[1],
 						Patch: verPartsInt[2],
@@ -1048,15 +1062,21 @@ func (ipt *Input) setVersion() error {
 						return fmt.Errorf("invalid postgresql version: %s", rawVersion)
 					}
 
-					ipt.version = &semver.Version{
+					parsedVersion = &semver.Version{
 						Major:      major,
 						PreRelease: semver.PreRelease(fmt.Sprintf("%s.%s", version[2], version[3])),
 					}
 				}
 			}
 		}
+	} else {
+		return fmt.Errorf("empty postgresql version")
 	}
 
+	// Preserve the last valid snapshot until parsing has completed successfully.
+	ipt.versionMu.Lock()
+	ipt.version = parsedVersion
+	ipt.versionMu.Unlock()
 	return nil
 }
 

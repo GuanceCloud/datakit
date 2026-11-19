@@ -44,6 +44,7 @@ type ActionData struct {
 
 type Client struct {
 	sync.Mutex
+	configEditMu      sync.Mutex // Serializes read/merge/write for agents without revision support.
 	ID                string
 	Socket            *websocket.Conn
 	Send              chan []byte
@@ -530,16 +531,19 @@ func (manager *ClientManager) Action(action string, datakit *ws.DataKit, ctx *gi
 
 	start := time.Now()
 	res, err := client.doAction(action, datakit, ctx)
-	if v, ok := res.(*ws.DCAResponse); ok {
-		websocketElapsedVec.WithLabelValues(
-			datakit.HostName,
-			action,
-			fmt.Sprintf("%d", v.Code),
-		).Observe(time.Since(start).Seconds())
-		return v, err
+	if err != nil {
+		return nil, fmt.Errorf("operation failed: %w", err)
 	}
-
-	return nil, fmt.Errorf("operation failed: %w", err)
+	response, ok := res.(*ws.DCAResponse)
+	if !ok || response == nil {
+		return nil, fmt.Errorf("action %s returned an invalid response", action)
+	}
+	websocketElapsedVec.WithLabelValues(
+		datakit.HostName,
+		action,
+		fmt.Sprintf("%d", response.Code),
+	).Observe(time.Since(start).Seconds())
+	return response, nil
 }
 
 func dealNewWebsocketConnection(conn *websocket.Conn, websocketConnID string) error {

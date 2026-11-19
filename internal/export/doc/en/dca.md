@@ -46,6 +46,8 @@ dca_web -- HTTP --- dca_server;
 dca_server -.-> |login/auth| brand_name;
 ```
 
+For hosts managed by DCA, first upgrade the DCA server to the release intended for DataKit 2.19.2. Then upgrade `dk_upgrader` on each host, followed by DataKit.
+
 ## DCA Web Service {#dca-web}
 
 For automated batch management, enable [OpenAPI](dca.md#openapi). Browser login and member permissions retain their existing behavior.
@@ -377,6 +379,8 @@ By default, you can only view information of the DataKit in the current workspac
 After logging in to DCA, select a workspace to view the hostname and IP information of all DataKits installed in that workspace. Click on the DataKit host to connect to the DataKit remotely, and view the running status of the DataKit on the host, including version, running time, publishing data and collector running status.
 
 ### View Collector Configuration {#view-inputs-conf}
+
+In the standard DataKit configuration editor, DCA masks tokens in active DataWay settings with `******`. Enter the corresponding token when changing the DataWay address.
 
 After connecting to the DataKit remotely, click "Collector Configuration" to view the list of collectors and Sample that have been configured (all Sample files that are currently supported by DataKit).
 

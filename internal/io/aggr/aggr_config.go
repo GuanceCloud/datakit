@@ -99,10 +99,10 @@ func (ag *Aggregator) initHTTP() {
 	ag.tsProtocolMu.Unlock()
 
 	if len(ag.Endpoints) > 0 {
-		for _, rawURL := range ag.Endpoints {
+		for i, rawURL := range ag.Endpoints {
 			ep, err := ag.newCustomEndpoint(rawURL)
 			if err != nil {
-				log.Errorf("init aggr endpoint %s failed: %v", rawURL, err)
+				log.Errorf("init aggr endpoint #%d: %v", i+1, err)
 				continue
 			}
 			ag.eps = append(ag.eps, ep)
@@ -129,10 +129,10 @@ func (ag *Aggregator) defaultToken() string {
 			}
 		}
 
-		for _, ep := range ag.Endpoints {
+		for i, ep := range ag.Endpoints {
 			u, err := url.Parse(ep)
 			if err != nil {
-				log.Errorf("parse endpoint token failed: %v", err)
+				log.Errorf("cannot read token from aggr endpoint #%d: invalid URL", i+1)
 				continue
 			}
 			if token := u.Query().Get("token"); token != "" {

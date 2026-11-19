@@ -15,6 +15,7 @@ import (
 	"errors"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -75,6 +76,9 @@ func (m *MockCollectService) GetColumnMap(row scanner, columns []string) (map[st
 }
 
 func (m *MockCollectService) Query(_ context.Context, query string, args ...any) (Rows, error) {
+	if query == "SHOW SERVER_VERSION;" {
+		return &explainQueryRows{value: "12.0.0"}, nil
+	}
 	if query == "-1" {
 		return nil, mockError{}
 	}
@@ -676,4 +680,108 @@ func TestURLParseLogsDoNotExposeCredentials(t *testing.T) {
 		require.NotContains(t, output.String(), "secret")
 		require.NotContains(t, output.String(), "Tail")
 	}
+}
+
+type versionTestService struct {
+	SQLService
+	rawVersion string
+	queryErr   error
+	scanErr    error
+	rowsErr    error
+	empty      bool
+}
+
+func (s *versionTestService) Query(_ context.Context, query string, _ ...any) (Rows, error) {
+	if query != "SHOW SERVER_VERSION;" {
+		return &activityQueryRows{}, nil
+	}
+	if s.queryErr != nil {
+		return nil, s.queryErr
+	}
+	return &versionTestRows{
+		explainQueryRows: explainQueryRows{value: s.rawVersion, read: s.empty},
+		scanErr:          s.scanErr, rowsErr: s.rowsErr,
+	}, nil
+}
+
+type versionTestRows struct {
+	explainQueryRows
+	scanErr error
+	rowsErr error
+}
+
+func (r *versionTestRows) Err() error { return r.rowsErr }
+func (r *versionTestRows) Scan(dest ...interface{}) error {
+	if r.scanErr != nil {
+		return r.scanErr
+	}
+	return r.explainQueryRows.Scan(dest...)
+}
+
+func TestSetVersion(t *testing.T) {
+	for raw, want := range map[string]string{
+		"9.6.24": "9.6.24", "16.3": "16.3.0", "17": "17.0.0",
+		"16.3 (Debian 16.3-1)": "16.3.0", "11beta3": "11.0.0-beta.3",
+	} {
+		t.Run(raw, func(t *testing.T) {
+			ipt := NewInput(&versionTestService{rawVersion: raw})
+			previous := semver.New("12.0.0")
+			ipt.version = previous
+			require.NoError(t, ipt.setVersion())
+			require.Equal(t, want, ipt.getVersion().String())
+			require.Equal(t, "12.0.0", previous.String(), "published snapshots must not be modified")
+		})
+	}
+}
+
+func TestSetVersionFailureKeepsPrevious(t *testing.T) {
+	failure := errors.New("version query interrupted")
+	for name, service := range map[string]*versionTestService{
+		"query error":     {queryErr: failure},
+		"scan error":      {scanErr: failure},
+		"iteration error": {rawVersion: "17.2", rowsErr: failure},
+		"no rows":         {empty: true},
+		"empty version":   {},
+		"invalid version": {rawVersion: "invalid"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ipt := NewInput(service)
+			require.Error(t, ipt.setVersion())
+			require.Nil(t, ipt.getVersion())
+			previous := semver.New("16.3.0")
+			ipt.version = previous
+			require.Error(t, ipt.setVersion())
+			require.Same(t, previous, ipt.getVersion())
+		})
+	}
+}
+
+func TestVersionRefreshConcurrentWithActivity(t *testing.T) {
+	ipt := NewInput(&versionTestService{rawVersion: "16.3"})
+	require.NoError(t, ipt.setVersion())
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		for i := 0; i < 1000; i++ {
+			if err := ipt.setVersion(); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		for i := 0; i < 1000; i++ {
+			if _, err := ipt.getNewPGStatActivityRows([]string{"query"}); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+	close(start)
+	wg.Wait()
 }

@@ -55,30 +55,3 @@ func TestReadFromFile(t *testing.T) {
 		})
 	}
 }
-
-func TestMaskStringAfterFifth(t *testing.T) {
-	type args struct {
-		s string
-	}
-	tests := []struct {
-		name string
-		args args
-		want string
-	}{
-		{
-			name: "len5",
-			args: args{s: "abcde"},
-			want: "abcde",
-		},
-		{
-			name: "len10",
-			args: args{s: "abcdefghij"},
-			want: "abcde*****",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equalf(t, tt.want, maskPassword(tt.args.s), "MaskStringAfterFifth(%v)", tt.args.s)
-		})
-	}
-}

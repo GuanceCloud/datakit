@@ -6,13 +6,19 @@
 package config
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/GuanceCloud/cliutils/logger"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs"
 )
 
@@ -63,6 +69,49 @@ func TestPrepareKVInputStart(t *testing.T) {
 	assert.Equal(t, "netpath", name)
 	assert.True(t, rebuild)
 	assert.Equal(t, "netpath", netpathLike.Name)
+}
+
+func TestLoadSingleConfFileExcludesExpandedValuesFromLogs(t *testing.T) {
+	var logs bytes.Buffer
+	core := zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), zapcore.AddSync(&logs), zap.DebugLevel)
+	oldLogger := l
+	l = logger.DefaultSLogger("input-config-test")
+	l.SetSugar(zap.New(core).Sugar())
+	t.Cleanup(func() { l = oldLogger })
+
+	const value = "test-input-secret"
+	const shortSecret = "qX9v!"
+	oldKey := datakit.ConfigAESKey
+	datakit.ConfigAESKey = "test-key-1234567"
+	t.Cleanup(func() { datakit.ConfigAESKey = oldKey })
+	ciphertext, err := AESEncrypt([]byte(datakit.ConfigAESKey), shortSecret)
+	require.NoError(t, err)
+	t.Setenv("DK_TEST_VALUE", value)
+	t.Setenv("DK_TEST_ENC", "ENC[aes://"+ciphertext+"]")
+
+	creators := map[string]inputs.Creator{"cpu": func() inputs.Input { return &cpu{} }}
+	fp := filepath.Join(t.TempDir(), "cpu.conf")
+	load := func(conf string) (map[string][]*inputs.InputInfo, error) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(fp, []byte(conf), 0o600))
+		return LoadSingleConfFile(fp, creators, true)
+	}
+	got, err := load("[[inputs.cpu]]\ninterval = \"$DK_TEST_VALUE/${DK_TEST_ENC}\"")
+	require.NoError(t, err)
+	require.Len(t, got["cpu"], 1)
+	require.Equal(t, value+"/"+shortSecret, got["cpu"][0].Input.(*cpu).Interval)
+
+	_, err = load("[inputs.cpu]\ninterval = $DK_TEST_VALUE")
+	require.EqualError(t, err, "getInputsFromConfData: invalid input TOML at line 2")
+	got, err = load("[inputs.cpu]\npercpu = \"$DK_TEST_VALUE\"")
+	require.NoError(t, err)
+	require.Empty(t, got)
+
+	require.Contains(t, logs.String(), "DK_TEST_VALUE")
+	require.Contains(t, logs.String(), "could not decode input settings")
+	for _, secret := range []string{value, shortSecret, ciphertext} {
+		require.NotContains(t, logs.String(), secret)
+	}
 }
 
 func TestDoLoadConf(t *testing.T) {

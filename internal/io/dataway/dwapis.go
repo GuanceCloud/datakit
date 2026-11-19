@@ -36,10 +36,9 @@ func (dw *Dataway) UsageTrace(body []byte) error {
 		return fmt.Errorf("no workspace query URL available")
 	}
 
-	l.Debugf("NewRequest: %s", requrl)
 	req, err := http.NewRequest("POST", requrl, bytes.NewBuffer(body))
 	if err != nil {
-		return err
+		return fmt.Errorf("invalid usage trace request URL")
 	}
 
 	// Common HTTP headers appended, such as User-Agent, X-Global-Tags
@@ -52,18 +51,16 @@ func (dw *Dataway) UsageTrace(body []byte) error {
 		return err
 	}
 
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return err
-	}
-
 	defer resp.Body.Close() //nolint:errcheck
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		return fmt.Errorf("read usage trace response: %T", err)
+	}
 	switch resp.StatusCode / 100 {
 	case 2:
 		l.Debugf("usage trace refresh ok")
 		return nil
 	default:
-		return fmt.Errorf("usage trace refresh failed(status: %d): %s", resp.StatusCode, string(respBody))
+		return fmt.Errorf("usage trace refresh failed (HTTP %d)", resp.StatusCode)
 	}
 }
 
@@ -398,8 +395,8 @@ func (dw *Dataway) DeleteObjectLabels(tkn string, body []byte) (*http.Response, 
 	return ep.SendReq(req)
 }
 
-// GetEnvVariable used to get env variable.
-func (dw *Dataway) GetEnvVariable(param map[string]string) (*http.Response, error) {
+// GetEnvVariable fetches the RUM environment for appID using the configured token.
+func (dw *Dataway) GetEnvVariable(appID string) (*http.Response, error) {
 	if len(dw.eps) == 0 {
 		return nil, fmt.Errorf("no dataway available")
 	}
@@ -410,18 +407,17 @@ func (dw *Dataway) GetEnvVariable(param map[string]string) (*http.Response, erro
 		return nil, fmt.Errorf("no env_variable URL available")
 	}
 
-	if strings.Contains(requrl, "?token") {
-		for k, v := range param {
-			requrl += fmt.Sprintf("&%s=%s", k, v)
-		}
-	} else {
+	req, err := http.NewRequest(http.MethodGet, requrl, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create env_variable request: %w", err)
+	}
+	query := req.URL.Query()
+	if query.Get("token") == "" {
 		return nil, fmt.Errorf("token missing")
 	}
-
-	req, err := http.NewRequest("GET", requrl, nil)
-	if err != nil {
-		return nil, fmt.Errorf("delete object label error: %w", err)
-	}
+	query.Set("app_id", appID)
+	query.Set("scope", "rum")
+	req.URL.RawQuery = query.Encode()
 
 	// Common HTTP headers appended, such as User-Agent, X-Global-Tags
 	for k, v := range ep.HTTPHeaders {

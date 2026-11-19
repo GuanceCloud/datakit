@@ -39,6 +39,7 @@ func TestDatakitListSearchAndByIDHandlers(t *testing.T) {
 	dk1.HostName = "alpha"
 	dk1.IP = "10.0.0.1"
 	dk1.Version = "1.0.0"
+	dk1.Config = `{"dataway_url":"https://example.invalid?token=test-workspace-3396"}`
 	require.NoError(t, db.Insert(dk1))
 
 	dk2 := newTestDataKit("list-2")
@@ -71,12 +72,24 @@ func TestDatakitListSearchAndByIDHandlers(t *testing.T) {
 	require.NoError(t, db.Select("select * from datakit where conn_id=? order by id", &rows, dk1.ConnID))
 	require.Len(t, rows, 1)
 
-	ctx, rec = newGinTestContext(http.MethodGet, "/api/datakit/listByID?ids="+url.QueryEscape(rows[0].ID), nil)
+	require.Equal(t, dk1.Config, rows[0].Config)
+	for _, query := range []string{"ids=" + url.QueryEscape(rows[0].ID), "conn_ids=" + url.QueryEscape(dk1.ConnID)} {
+		ctx, rec = newGinTestContext(http.MethodGet, "/api/datakit/listByID?"+query, nil)
+		addWorkspaceCookie(ctx)
+		datakitByIDHandler(ctx)
+		resp = decodeDCAResponse(t, rec.Body.String())
+		require.True(t, resp.Success)
+		require.Len(t, resp.Content.([]interface{}), 1)
+		require.Contains(t, rec.Body.String(), dk1.HostName)
+		require.NotContains(t, rec.Body.String(), "test-workspace-3396")
+	}
+
+	ctx, rec = newGinTestContext(http.MethodGet, "/api/datakit/selection?search=alpha", nil)
 	addWorkspaceCookie(ctx)
-	datakitByIDHandler(ctx)
-	resp = decodeDCAResponse(t, rec.Body.String())
-	require.True(t, resp.Success)
-	require.Len(t, resp.Content.([]interface{}), 1)
+	datakitSelectionHandler(ctx)
+	require.True(t, decodeDCAResponse(t, rec.Body.String()).Success)
+	require.Contains(t, rec.Body.String(), dk1.HostName)
+	require.NotContains(t, rec.Body.String(), "test-workspace-3396")
 
 	res, err := getDatakits("all", "workspace-1")
 	require.NoError(t, err)

@@ -7,7 +7,9 @@ package endpoint
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,6 +22,7 @@ import (
 	T "testing"
 	"time"
 
+	"github.com/GuanceCloud/cliutils/logger"
 	"github.com/GuanceCloud/cliutils/metrics"
 	"github.com/GuanceCloud/cliutils/point"
 	"github.com/prometheus/client_golang/prometheus"
@@ -27,6 +30,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io/compact"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 )
 
 func TestEndpointRetry(t *T.T) {
@@ -45,6 +50,36 @@ func TestEndpointRetry(t *T.T) {
 	assert.Error(t, err)
 	assert.Equal(t, 500, resp.StatusCode)
 	t.Logf("resp: %+#v\nerr: %s", resp, err)
+}
+
+func TestRetryLogsExcludeCredentials(t *T.T) {
+	MetricsReset()
+	t.Cleanup(MetricsReset)
+	var logs bytes.Buffer
+	core := zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), zapcore.AddSync(&logs), zap.DebugLevel)
+	original := l
+	l = logger.DefaultSLogger("retry-test")
+	l.SetSugar(zap.New(core).Sugar())
+	t.Cleanup(func() { l = original })
+
+	req, err := http.NewRequest(http.MethodGet, "https://example.invalid"+datakit.TokenCheck+"/test-path-secret?token=test-query-secret", nil)
+	require.NoError(t, err)
+	attempts := 0
+	transport := uploadTestTransport(func(r *http.Request) (*http.Response, error) {
+		attempts++
+		assert.Equal(t, datakit.TokenCheck+"/test-path-secret", r.URL.Path)
+		assert.Equal(t, "test-query-secret", r.URL.Query().Get("token"))
+		return nil, errors.New("test-transport-secret")
+	})
+	ep := EndPoint{maxRetryCount: 2, httpCli: &http.Client{Transport: transport}}
+	_, err = ep.SendReq(req)
+	require.EqualError(t, err, "all-retry-failed")
+	require.Equal(t, 2, attempts)
+	assert.Contains(t, logs.String(), datakit.TokenCheck)
+	assert.Contains(t, logs.String(), "request attempt 2")
+	assert.NotContains(t, logs.String(), "test-path-secret")
+	assert.NotContains(t, logs.String(), "test-query-secret")
+	assert.NotContains(t, logs.String(), "test-transport-secret")
 }
 
 func TestEndpointRetryStopsOnContextCancellation(t *T.T) {

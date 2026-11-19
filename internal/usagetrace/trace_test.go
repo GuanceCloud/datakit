@@ -6,6 +6,7 @@
 package usagetrace
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"runtime"
@@ -14,11 +15,30 @@ import (
 	"time"
 
 	"github.com/GuanceCloud/cliutils"
+	"github.com/GuanceCloud/cliutils/logger"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 )
 
 type refresherMock struct {
 	ut *UsageTrace
+}
+
+func TestRefreshKeepsTokenInReportOnly(t *T.T) {
+	var logs bytes.Buffer
+	core := zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), zapcore.AddSync(&logs), zap.DebugLevel)
+	original := l
+	l = logger.DefaultSLogger("usage-test")
+	l.SetSugar(zap.New(core).Sugar())
+	t.Cleanup(func() { l = original })
+
+	r := &refresherMock{}
+	ut := &UsageTrace{Token: "test-usage-token", refresher: r}
+	require.NoError(t, ut.doRefresh())
+	require.Equal(t, ut.Token, r.ut.Token)
+	require.NotContains(t, logs.String(), ut.Token)
 }
 
 func (r *refresherMock) UsageTrace(body []byte) error {
@@ -138,6 +158,10 @@ func TestUsageTrace(t *T.T) {
 		assert.Equal(t, runtimeID, r.ut.RuntimeID)
 		assert.Equal(t, "my-host", r.ut.Host)
 		assert.Equal(t, "tkn_xxx", r.ut.Token)
+		display, err := json.Marshal(r.ut.UsageStats)
+		assert.NoError(t, err)
+		assert.NotContains(t, string(display), "tkn_xxx")
+		assert.Contains(t, string(display), `"usage_cores":3`)
 		assert.Equal(t, runtime.GOOS, r.ut.OS)
 		assert.Equal(t, runtime.GOARCH, r.ut.Arch)
 		assert.Equal(t, "dk-pod-xxx", r.ut.PodName)

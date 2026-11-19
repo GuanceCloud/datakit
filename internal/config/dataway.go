@@ -6,6 +6,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
@@ -48,4 +49,20 @@ func (c *Config) setupDataway() error {
 	}
 
 	return nil
+}
+
+// DCARegistrationConfig supplies the DataWay destination for DCA's host status reports.
+func (c *Config) DCARegistrationConfig() string {
+	if c.Dataway == nil {
+		return "{}"
+	}
+	dest := c.Dataway.DeprecatedURL
+	if len(c.Dataway.URLs) > 0 {
+		dest = c.Dataway.URLs[0]
+	}
+
+	payload, _ := json.Marshal(struct {
+		URL string `json:"dataway_url,omitempty"`
+	}{URL: dest})
+	return string(payload)
 }

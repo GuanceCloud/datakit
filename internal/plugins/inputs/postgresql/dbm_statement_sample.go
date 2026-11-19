@@ -250,11 +250,12 @@ func (ipt *Input) getNewPGStatActivityRows(queryColumns []string) ([]map[string]
 	blockingFunc := ""
 	backendTypePredicate := ""
 
-	if V100.LessThan(*ipt.version) || V100.Equal(*ipt.version) {
+	version := ipt.getVersion()
+	if V100.LessThan(*version) || V100.Equal(*version) {
 		backendTypePredicate = fmt.Sprintf("backend_type != '%s' OR", postgreSQLBackendTypeClient)
 	}
 
-	if ipt.DbmActivity.Enabled && (V96.LessThan(*ipt.version) || V96.Equal(*ipt.version)) {
+	if ipt.DbmActivity.Enabled && (V96.LessThan(*version) || V96.Equal(*version)) {
 		blockingFunc = PGBlockingPidsFunc
 	}
 

@@ -18,6 +18,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	ws "gitlab.jiagouyun.com/cloudcare-tools/datakit/dca/websocket"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/dcaconfig"
 )
 
 func newTestClientForRequest() *Client {
@@ -303,7 +304,9 @@ func TestGetDatakitStatsAction(t *testing.T) {
 		resp := ws.WebsocketMessage{
 			ID:     msg.ID,
 			Action: msg.Action,
-			Data:   &ws.DCAResponse{Success: true, Code: 200, Content: map[string]any{"cpu": 1}},
+			Data: &ws.DCAResponse{Success: true, Code: 200, Content: map[string]any{
+				"cpu": 1, "usage_trace": map[string]any{"token": "test-workspace-3396", "private_field": "test-workspace-3396", "run_mode": "gateway"},
+			}},
 		}
 		client.receiveMessage(resp.Bytes())
 	}()
@@ -311,6 +314,12 @@ func TestGetDatakitStatsAction(t *testing.T) {
 	res, err := getDatakitStatsAction(client, dk, nil)
 	require.NoError(t, err)
 	require.True(t, res.(*ws.DCAResponse).Success)
+	body, err := json.Marshal(res)
+	require.NoError(t, err)
+	require.NotContains(t, string(body), "test-workspace-3396")
+	content, err := json.Marshal(res.(*ws.DCAResponse).Content)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"cpu":1,"usage_trace":{"run_mode":"gateway"}}`, string(content))
 
 	timeoutClient := newTestClientForRequest()
 	timeoutClient.Timeout = time.Millisecond
@@ -354,6 +363,7 @@ func TestDoCommonActionUpdateDatakitKeepsSessionConnID(t *testing.T) {
 	reported := newTestDataKit("reported-conn")
 	reported.HostName = "updated-host"
 	reported.IP = "10.20.30.99"
+	reported.Config = `{"registration":"new-runtime"}`
 
 	doCommonAction(client, &ws.WebsocketMessage{
 		Action: ws.UpdateDatakit,
@@ -366,6 +376,8 @@ func TestDoCommonActionUpdateDatakitKeepsSessionConnID(t *testing.T) {
 	require.NotNil(t, found)
 	require.Equal(t, "updated-host", found.HostName)
 	require.Equal(t, "10.20.30.99", found.IP)
+	require.Equal(t, session.RunTimeID, found.RunTimeID)
+	require.Equal(t, session.Config, found.Config)
 	require.Equal(t, session.ConnID, client.DataKit.ConnID)
 
 	// no orphan row is created for the reported conn id
@@ -406,4 +418,73 @@ func TestNullDatakitUpdateKeepsSessionAndUnlocksManager(t *testing.T) {
 	row, err = db.Find(dk)
 	require.NoError(t, err)
 	require.Equal(t, ws.StatusStopped, row.Status)
+}
+
+func TestBrowserConfigAcrossAgentVersions(t *testing.T) {
+	const file = "dataway.urls = ['https://example.invalid?token=test-private']"
+	view, err := dcaconfig.Read(file)
+	require.NoError(t, err)
+	for _, legacy := range []bool{true, false} {
+		var upstream any = view
+		name := "updated"
+		if legacy {
+			upstream, name = file, "legacy"
+		}
+		t.Run(name, func(t *testing.T) {
+			client := newTestClientForRequest()
+			// Run the public handler and answer each request from a synthetic agent.
+			run := func(action, url, body string, replies ...any) (*ws.DCAResponse, []*ws.ActionData) {
+				t.Helper()
+				ctx, _ := newGinTestContext(http.MethodPost, url, bytes.NewBufferString(body))
+				done := make(chan *ws.DCAResponse, 1)
+				go func() {
+					res, err := getActionHandler(action)(client, client.DataKit, ctx)
+					if err != nil {
+						t.Error(err)
+						done <- nil
+						return
+					}
+					done <- res.(*ws.DCAResponse)
+				}()
+				var requests []*ws.ActionData
+				for _, reply := range replies {
+					data := &ws.ActionData{}
+					msg := ws.WebsocketMessage{Data: data}
+					select {
+					case raw := <-client.Send:
+						require.NoError(t, json.Unmarshal(raw, &msg))
+					case <-time.After(client.Timeout):
+						t.Fatal("expected a request to the agent")
+					}
+					requests = append(requests, data)
+					res := ws.DCAResponse{}
+					res.SetSuccess(reply)
+					client.receiveMessage((&ws.WebsocketMessage{ID: msg.ID, Action: msg.Action, Data: &res}).Bytes())
+				}
+				return <-done, requests
+			}
+			res, _ := run(ws.GetDatakitConfigAction, "/config?path=datakit.conf&with_revision=1", "", upstream)
+			require.Equal(t, view, res.Content)
+			res, _ = run(ws.GetDatakitConfigAction, "/config?path=datakit.conf", "", upstream)
+			require.Equal(t, view.Content, res.Content)
+
+			edit := dcaconfig.Edit{Path: "datakit.conf", Config: view.Content, Revision: view.Revision}
+			body, err := json.Marshal(edit)
+			require.NoError(t, err)
+			res, requests := run(ws.SaveDatakitConfigAction, "/saveConfig", string(body), upstream, map[string]string{"path": edit.Path})
+			require.True(t, res.Success)
+			require.Equal(t, "1", requests[0].Query.Get("with_revision"))
+			var saved dcaconfig.Edit
+			require.NoError(t, json.Unmarshal([]byte(requests[1].Body), &saved))
+			if legacy {
+				require.Equal(t, file, saved.Config)
+				res, _ = run(ws.SaveDatakitConfigAction, "/saveConfig", string(body), file+"\n")
+				require.False(t, res.Success)
+				require.Equal(t, 409, res.Code)
+				require.Empty(t, res.Content)
+			} else {
+				require.Equal(t, edit, saved)
+			}
+		})
+	}
 }

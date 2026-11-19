@@ -238,21 +238,7 @@ func (ipt *Input) handleReplayAssetsCheck(_ http.ResponseWriter, req *http.Reque
 		return nil, uhttp.Errorf(httpapi.ErrBadReq, "missing files")
 	}
 
-	resp, err := dw.CheckSessionReplayAssets(body, replayAssetSinkHeaders(dw, payload.appID(), payload.Tags))
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close() //nolint:errcheck
-
-	j, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode/100 != 2 {
-		return nil, uhttp.NewErr(fmt.Errorf("%s", string(j)), resp.StatusCode)
-	}
-
-	return uhttp.RawJSONBody(j), nil
+	return rumDatawayResponse(dw.CheckSessionReplayAssets(body, replayAssetSinkHeaders(dw, payload.appID(), payload.Tags)))
 }
 
 func (ipt *Input) handleReplayAssetsGet(w http.ResponseWriter, req *http.Request) {

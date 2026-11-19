@@ -42,10 +42,10 @@ func (r *nopRefresher) UsageTrace([]byte) error {
 	return nil
 }
 
-type UsageTrace struct {
+// UsageStats contains the usage fields shown in DataKit statistics.
+type UsageStats struct {
 	Host      string `json:"hostname"`
 	RuntimeID string `json:"runtime_id"`
-	Token     string `json:"token"`
 	IP        string `json:"ip"`
 	PodName   string `json:"pod_name,omitempty"`
 	RunMode   string `json:"run_mode"`
@@ -58,8 +58,7 @@ type UsageTrace struct {
 	CPULimites int `json:"cpu_limites,omitempty"`
 	UsageCores int `json:"usage_cores"`
 
-	startTime int64
-	Uptime    int64 `json:"uptime"`
+	Uptime int64 `json:"uptime"`
 
 	RunInContainer bool `json:"run_in_container"`
 
@@ -67,7 +66,13 @@ type UsageTrace struct {
 	Inputs        []string `json:"inputs,omitempty"`
 
 	UpgraderServer string `json:"upgrader_server,omitempty"`
+}
 
+type UsageTrace struct {
+	UsageStats
+	Token string `json:"token"`
+
+	startTime      int64
 	reservedInputs []string
 
 	refreshInterval time.Duration
@@ -308,8 +313,6 @@ func (ut *UsageTrace) doRefresh() error {
 		return fmt.Errorf("refresh: %w", err)
 	}
 
-	l.Debugf("usage trace: %s", string(j))
-
 	if err := ut.refresher.UsageTrace(j); err != nil {
 		return fmt.Errorf("UsageTrace: %w", err)
 	}
@@ -370,12 +373,14 @@ func (ut *UsageTrace) applyOptions(opts ...UsageTraceOption) {
 
 func doStart(opts ...UsageTraceOption) error {
 	ut := &UsageTrace{
-		CPUCores:        runtime.NumCPU(),
+		UsageStats: UsageStats{
+			CPUCores:   runtime.NumCPU(),
+			UsageCores: 1,
+			OS:         runtime.GOOS,
+			Arch:       runtime.GOARCH,
+		},
 		refresher:       &nopRefresher{},
-		UsageCores:      1,
 		refreshInterval: time.Minute,
-		OS:              runtime.GOOS,
-		Arch:            runtime.GOARCH,
 	}
 
 	ut.applyOptions(opts...)

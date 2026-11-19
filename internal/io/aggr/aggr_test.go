@@ -6,6 +6,7 @@
 package aggr
 
 import (
+	"bytes"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,8 +19,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 
 	"github.com/GuanceCloud/cliutils/aggregate"
+	"github.com/GuanceCloud/cliutils/logger"
 	"github.com/GuanceCloud/cliutils/point"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io/dataway"
@@ -69,6 +73,32 @@ func TestDefaultTokenPrefersAggrEndpoints(t *testing.T) {
 	ag.initHTTP()
 
 	assert.Equal(t, "tkn_aggr", ag.defaultToken())
+}
+
+func TestInvalidAggrEndpointLogsExcludeCredentials(t *testing.T) {
+	var logs bytes.Buffer
+	core := zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), zapcore.AddSync(&logs), zap.DebugLevel)
+	oldLog := log
+	log = logger.DefaultSLogger("aggr-endpoint-test")
+	log.SetSugar(zap.New(core).Sugar())
+	t.Cleanup(func() { log = oldLog })
+
+	ag := &Aggregator{
+		Endpoints: []string{
+			"https://example.invalid:bad?token=test-invalid-aggr-token",
+			"test-private-scheme://example.invalid",
+			"https://example.invalid",
+		},
+		DW: &dataway.Dataway{Token: "fallback"},
+	}
+	ag.initHTTP()
+	require.Len(t, ag.eps, 1)
+	require.Equal(t, "fallback", ag.defaultToken())
+	require.Contains(t, logs.String(), "init aggr endpoint #1: invalid endpoint URL")
+	require.Contains(t, logs.String(), "init aggr endpoint #2: endpoint URL must use http or https")
+	require.Contains(t, logs.String(), "cannot read token from aggr endpoint #1: invalid URL")
+	require.NotContains(t, logs.String(), "test-invalid-aggr-token")
+	require.NotContains(t, logs.String(), "test-private-scheme")
 }
 
 func TestPickMetric(t *testing.T) {

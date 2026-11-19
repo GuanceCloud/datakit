@@ -84,7 +84,7 @@ func LoadCfg(c *Config, mcp string, withinDocker bool) error {
 
 	defaultKV.LoadKV()
 
-	l.Infof("loaded main cfg: \n%s", c.String())
+	l.Infof("loaded main configuration from %q", mcp)
 
 	// clear all samples before loading
 	removeSamples()
@@ -161,7 +161,7 @@ func feedEnvs(data []byte) []byte {
 		// 找到了环境变量就替换否则不替换
 		if ok {
 			envval = envVarEscaper.Replace(envval)
-			l.Infof("load ENV %q:%q ok", envvar, envval)
+			l.Infof("load ENV %q ok", envvar)
 			data = bytes.Replace(data, parameter[0], []byte(envval), 1)
 		} else {
 			l.Infof("load ENV %q failed, ignored", envvar)
@@ -178,36 +178,28 @@ func decodeEncs(data []byte) []byte {
 
 	for _, parameter := range parameters {
 		if len(parameter) != 2 {
-			l.Infof("%s", parameter)
 			continue
 		}
-		envvar := string(parameter[1])
-		l.Infof("envvar=%s", envvar)
 
-		u, err := url.Parse(envvar)
+		u, err := url.Parse(string(parameter[1]))
 		if err != nil {
-			l.Errorf("%s can not parse to url", string(parameter[0]))
+			l.Error("invalid ENC reference URL")
 			return data
 		}
-		l.Infof("url scheme=%s host=<%s> path=<%s>", u.Scheme, u.Host, u.Path)
 		encVal := ""
 		switch u.Scheme {
 		case "file":
 			encVal = readFromFile(u.Host + u.Path)
 			if encVal != "" {
 				encVal = strings.TrimRight(encVal, "\n")
-				l.Infof("ENC read from file,value=%s", maskPassword(encVal))
 			}
 		case "aes":
-			l.Infof("aes decrypt key=%s text=%s", maskPassword(datakit.ConfigAESKey), u.Host+u.Path)
 			encVal, err = AESDecrypt([]byte(datakit.ConfigAESKey), u.Host+u.Path)
-			if err == nil {
-				l.Infof("ENC from aes decrypt password= %s", maskPassword(encVal))
-			} else {
+			if err != nil {
 				l.Errorf("aes decrypt err=%v", err)
 			}
 		default:
-			l.Infof("unknown ENC scheme:%s,and enc=%s", u.Scheme, envvar)
+			l.Warn("unsupported ENC reference scheme")
 		}
 
 		if encVal != "" {

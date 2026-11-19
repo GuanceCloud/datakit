@@ -9,6 +9,7 @@ package httpapi
 import (
 	// nolint:gosec
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,7 +26,6 @@ import (
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/metrics"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs"
-	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/usagetrace"
 )
 
 var (
@@ -193,8 +193,15 @@ func startWorkspaceResolver(hs *httpServerConf) {
 }
 
 type DCAInfo struct {
-	DataKit *ws.DataKit     `json:"datakit"`
-	Config  DCAConfigCompat `json:"config"`
+	RegistrationID string          `json:"registration_id,omitempty"`
+	DataKit        *ws.DataKit     `json:"datakit"`
+	Config         DCAConfigCompat `json:"config"`
+}
+
+// RegistrationIDFor lets the local upgrader match its file to the running agent.
+func (info *DCAInfo) RegistrationIDFor(registration string) string {
+	material := info.DataKit.RunTimeID + "\x00" + info.Config.DCAConfig.WebsocketServer + "\x00" + registration
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(material)))
 }
 
 type DCAConfigCompat struct {
@@ -202,16 +209,16 @@ type DCAConfigCompat struct {
 }
 
 func getDCAInfo(c *gin.Context) {
-	dk := getDatakitData()
-
+	info := DCAInfo{
+		DataKit: getDatakitData(),
+		Config:  DCAConfigCompat{DCAConfig: config.Cfg.DCAConfig},
+	}
+	info.DataKit.Config = "{}" // This public field has historically contained a JSON object string.
+	if !datakit.Docker && info.Config.DCAConfig != nil && info.Config.DCAConfig.Enable {
+		info.RegistrationID = info.RegistrationIDFor(config.Cfg.DCARegistrationConfig())
+	}
 	dcaCtx := getContext(c)
-
-	dcaCtx.success(DCAInfo{
-		DataKit: dk,
-		Config: DCAConfigCompat{
-			DCAConfig: config.Cfg.DCAConfig,
-		},
-	})
+	dcaCtx.success(info)
 }
 
 func getDCAStat(c *gin.Context) {
@@ -253,7 +260,7 @@ func dcaSaveConfig(c *gin.Context) {
 
 func dcaGetConfig(c *gin.Context) {
 	context := getContext(c)
-	if content, err := doGetConfig(c.Query("path")); err != nil {
+	if content, err := doGetConfig(c.Query("path"), c.Query("with_revision") == "1"); err != nil {
 		context.fail(err)
 	} else {
 		context.success(content)
@@ -311,17 +318,6 @@ func getDatakitData() *ws.DataKit {
 		l.Warnf("get local ip failed: %s", err.Error())
 	}
 
-	dkConfig := map[string]string{}
-
-	if config.Cfg.Dataway != nil && len(config.Cfg.Dataway.URLs) > 0 {
-		dkConfig["dataway_url"] = config.Cfg.Dataway.URLs[0]
-	}
-
-	configJSON, err := json.Marshal(dkConfig)
-	if err != nil {
-		l.Warnf("marshal dkConfig failed: %s", err.Error())
-	}
-
 	datakitInstance := &ws.DataKit{
 		Arch:           runtime.GOARCH,
 		OS:             runtime.GOOS,
@@ -342,7 +338,6 @@ func getDatakitData() *ws.DataKit {
 			Log:            config.Cfg.Logging.Log,
 			GinLog:         config.Cfg.Logging.GinLog,
 		},
-		Config: string(configJSON),
 	}
 	// Report the inventory with the existing periodic host metadata push so DCA
 	// can filter hosts without issuing a stats request to every connected agent.
@@ -355,7 +350,7 @@ func getDatakitData() *ws.DataKit {
 		}
 	}
 
-	ut := usagetrace.GetUsageTraceInstance()
+	ut := currentUsageTrace()
 	if ut != nil {
 		datakitInstance.RunMode = ut.RunMode
 		datakitInstance.UsageCores = ut.UsageCores
@@ -519,6 +514,7 @@ func startDCA(hs *httpServerConf) {
 		}
 
 		dk := getDatakitData()
+		dk.Config = config.Cfg.DCARegistrationConfig()
 		if client, err := ws.NewClient(
 			ws.WithWebsocketAddress(hs.dcaConfig.WebsocketServer),
 			ws.WithLogger(l),

@@ -58,7 +58,7 @@ func getDatakitsByConnection(connIDs, workspace string, agentTypes ...string) ([
 		}
 		condition = " AND " + predicate
 	}
-	err := datakitDB.Select("SELECT * FROM datakit WHERE workspace_uuid=? AND conn_id IN ("+strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+")"+condition, &rows, args...)
+	err := datakitDB.Select("SELECT "+datakitDisplayColumns+" FROM datakit WHERE workspace_uuid=? AND conn_id IN ("+strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+")"+condition, &rows, args...)
 	return rows, err
 }
 
@@ -304,7 +304,7 @@ func datakitSelectionHandler(c *gin.Context) {
 		return
 	}
 	rows := []ws.DataKit{}
-	if err := datakitDB.Select("SELECT * FROM datakit "+where+" ORDER BY id LIMIT 5001", &rows, args...); err != nil {
+	if err := datakitDB.Select("SELECT "+datakitDisplayColumns+" FROM datakit "+where+" ORDER BY id LIMIT 5001", &rows, args...); err != nil {
 		h.fatal(http.StatusInternalServerError, "failed to resolve host selection")
 		return
 	}

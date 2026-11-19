@@ -8,6 +8,7 @@ package config
 import (
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	T "testing"
 	"time"
@@ -20,6 +21,40 @@ import (
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io/dataway"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io/endpoint"
 )
+
+func TestLoadConfigLogExcludesCredentials(t *T.T) {
+	const token = "test-startup-workspace-token"
+	const invalidURL = "https://test-user:test-password@example.invalid:bad/test-path?token=test-invalid-token"
+	const childEnv = "DK_TEST_LOAD_CONFIG_LOG_CHILD"
+	if os.Getenv(childEnv) == "1" {
+		datakit.SetWorkDir(t.TempDir())
+		cfg := DefaultConfig()
+		cfg.Dataway.URLs = []string{"https://example.invalid?token=" + token}
+		require.NoError(t, os.WriteFile(datakit.MainConfPath, []byte(cfg.String()), 0o600))
+		require.NoError(t, LoadCfg(cfg, datakit.MainConfPath, false))
+		require.Equal(t, []string{token}, cfg.Dataway.GetTokens())
+
+		cfg = DefaultConfig()
+		cfg.Dataway.URLs = []string{"https://example.invalid", invalidURL}
+		require.NoError(t, os.WriteFile(datakit.MainConfPath, []byte(cfg.String()), 0o600))
+		require.EqualError(t, LoadCfg(cfg, datakit.MainConfPath, false), "DataWay URL #2: invalid endpoint URL")
+		return
+	}
+
+	// Startup initializes the process-wide logger and changes DataKit's working directories.
+	logPath := filepath.Join(t.TempDir(), "startup.log")
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
+	cmd.Env = append(os.Environ(), childEnv+"=1", "LOGGER_PATH="+logPath, "LOGGER_LEVEL=info")
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	logs, err := os.ReadFile(logPath)
+	require.NoError(t, err)
+	require.Contains(t, string(logs), "loaded main configuration")
+	for _, secret := range []string{token, "test-user", "test-password", "test-path", "test-invalid-token"} {
+		require.NotContains(t, string(logs), secret)
+		require.NotContains(t, string(output), secret)
+	}
+}
 
 // TestDefaultMainConf used to keep default config and default config sample equal.
 func TestDefaultMainConf(t *T.T) {

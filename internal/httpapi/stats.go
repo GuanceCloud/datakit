@@ -27,6 +27,8 @@ import (
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/usagetrace"
 )
 
+var currentUsageTrace = usagetrace.GetUsageTraceInstance
+
 type DatakitStats struct {
 	GoroutineStats *goroutineSummary `json:"goroutine_stats"`
 
@@ -57,7 +59,7 @@ type DatakitStats struct {
 
 	WithinDocker       bool                   `json:"docker"`
 	AutoUpdate         bool                   `json:"auto_update"`
-	UsageTrace         *usagetrace.UsageTrace `json:"usage_trace"`
+	UsageTrace         *usagetrace.UsageStats `json:"usage_trace"`
 	DatakitRuntimeInfo *ws.DataKitRuntimeInfo `json:"datakit_runtime_info"`
 
 	// markdown options
@@ -257,7 +259,6 @@ func GetStats() (*DatakitStats, error) {
 		WithinDocker:  datakit.Docker,
 		Elected:       formatElectionInfo(elecMetric),
 		AutoUpdate:    datakit.AutoUpdate,
-		UsageTrace:    usagetrace.GetUsageTraceInstance(),
 		HostName:      datakit.DKHost,
 		ResourceLimit: resourcelimit.Info(),
 		OpenFiles:     datakit.OpenFiles(),
@@ -271,6 +272,10 @@ func GetStats() (*DatakitStats, error) {
 		InputsStats:        make(map[string]inputsStat),
 		EnabledInputs:      make(map[string]*enabledInput),
 		DatakitRuntimeInfo: &ws.DataKitRuntimeInfo{},
+	}
+
+	if ut := currentUsageTrace(); ut != nil {
+		stats.UsageTrace = &ut.UsageStats
 	}
 
 	prefix := "datakit_"

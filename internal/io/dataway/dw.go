@@ -403,7 +403,7 @@ func (dw *Dataway) doInit() error {
 		dw.globalTagsHTTPHeaderValue = dw.sinkHeaderValueFromGlobalTags()
 	}
 
-	for _, u := range dw.URLs {
+	for i, u := range dw.URLs {
 		var connectionLogged atomic.Bool
 		ep, err := endpoint.NewEndpoint(u,
 			endpoint.WithOwner("dataway"),
@@ -450,8 +450,7 @@ func (dw *Dataway) doInit() error {
 			}),
 		)
 		if err != nil {
-			l.Errorf("init dataway url %s failed: %s", u, err.Error())
-			return err
+			return fmt.Errorf("DataWay URL #%d: %w", i+1, err)
 		}
 
 		dw.eps = append(dw.eps, ep)

@@ -6,15 +6,22 @@
 package httpapi
 
 import (
+	"bytes"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	ws "gitlab.jiagouyun.com/cloudcare-tools/datakit/dca/websocket"
 	dk "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/dcaconfig"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs"
 )
 
 func setupDCAActionTestDirs(t *testing.T) (string, string, string, *ws.DataKit) {
@@ -658,4 +665,60 @@ func TestNewWebsocketConnectionAction(t *testing.T) {
 	}
 
 	require.NoError(t, newWebsocketConnectionAction(client, 1, message.Bytes()))
+}
+
+func TestMainConfigTokenAtDCAReadAndSave(t *testing.T) {
+	setupDCAActionTestDirs(t)
+	previous := inputs.ConfigInfo.DataKit
+	inputs.ConfigInfo.DataKit = nil
+	t.Cleanup(func() { inputs.ConfigInfo.DataKit = previous })
+	path := dk.MainConfPath
+	// Exercise the full shipped template, including its comments and examples.
+	sample := dk.MainConfSample("example.invalid")
+	file := strings.Replace(sample, `# "https://openway.example.invalid?token=<YOUR-WORKSPACE-TOKEN>"`,
+		`"https://openway.example.invalid?token=test-private-3396"`, 1)
+	require.NotEqual(t, sample, file)
+	require.NoError(t, os.WriteFile(path, []byte(file), 0o600))
+	router := gin.New()
+	router.GET("/config", dcaGetConfig)
+	router.POST("/saveConfig", dcaSaveConfig)
+	q := url.Values{"path": {path}, "with_revision": {"1"}}
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/config?"+q.Encode(), nil))
+	require.NotContains(t, rec.Body.String(), "test-private-3396")
+	var view dcaconfig.View
+	reply := ws.DCAResponse{Content: &view}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &reply))
+	require.True(t, reply.Success)
+	require.Contains(t, view.Content, "?token=******")
+	require.NotEmpty(t, view.Revision)
+
+	// Older UI and container websocket callers still receive a string.
+	raw := &ws.DCAResponse{}
+	getDatakitConfigAction(nil, raw, &ws.ActionData{Query: url.Values{"path": {path}}}, nil)
+	require.Equal(t, view.Content, raw.Content)
+	save := func(edit dcaconfig.Edit) ws.DCAResponse {
+		body, err := json.Marshal(edit)
+		require.NoError(t, err)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/saveConfig", bytes.NewReader(body)))
+		require.NotContains(t, rec.Body.String(), "test-private-3396")
+		var response ws.DCAResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+		return response
+	}
+	updated := "# edited\n" + view.Content
+	result := save(dcaconfig.Edit{Path: path, Config: updated, Revision: view.Revision})
+	require.True(t, result.Success, result.Message)
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "# edited\n"+file, string(content))
+	result = save(dcaconfig.Edit{Path: path, Config: view.Content, Revision: view.Revision})
+	require.False(t, result.Success)
+	require.Equal(t, 409, result.Code)
+	result = save(dcaconfig.Edit{Path: path, Config: strings.Replace(updated, "******", "test-replacement", 1)})
+	require.True(t, result.Success, result.Message)
+	content, err = os.ReadFile(path)
+	require.NoError(t, err)
+	require.Contains(t, string(content), "token=test-replacement")
 }

@@ -9,9 +9,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 
 	"github.com/gin-gonic/gin"
 	ws "gitlab.jiagouyun.com/cloudcare-tools/datakit/dca/websocket"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/dcaconfig"
 )
 
 type ActionHandler func(client *Client, datakit *ws.DataKit, ctx *gin.Context) (any, error)
@@ -56,6 +58,11 @@ func doCommonAction(client *Client, msg *ws.WebsocketMessage) {
 				l.Warnf("datakit %s conn id changed(%s -> %s), keep session conn id",
 					dk.HostName, client.ID, dk.ConnID)
 				dk.ConnID = client.ID
+				if dk.RunTimeID != client.DataKit.RunTimeID {
+					// The other runtime's registration belongs to its own connection.
+					dk.RunTimeID = client.DataKit.RunTimeID
+					dk.Config = ""
+				}
 			}
 			if err := datakitDB.Update(dk); err != nil {
 				l.Errorf("failed to update datakit: %s", err.Error())
@@ -125,15 +132,30 @@ func getDatakitStatsAction(client *Client, datakit *ws.DataKit, _ *gin.Context) 
 		Action: ws.GetDatakitStatsAction,
 	}
 
-	out := ws.WebsocketMessage{
-		Data: &ws.DCAResponse{},
-	}
-
+	response := &ws.DCAResponse{}
+	out := ws.WebsocketMessage{Data: response}
 	if err := client.request(msg, &out); err != nil {
 		return nil, fmt.Errorf("failed to get datakit stats: %w", err)
 	}
 
-	return out.Data, nil
+	// Older agents include their reporting credential in the usage statistics.
+	if stats, ok := response.Content.(map[string]any); ok {
+		if raw, present := stats["usage_trace"]; present && raw != nil {
+			usage, _ := raw.(map[string]any)
+			display := make(map[string]any)
+			for _, key := range []string{
+				"hostname", "runtime_id", "ip", "pod_name", "run_mode", "datakit_version",
+				"arch", "os", "cpu_cores", "cpu_limites", "usage_cores", "uptime",
+				"run_in_container", "server_listens", "inputs", "upgrader_server",
+			} {
+				if value, ok := usage[key]; ok {
+					display[key] = value
+				}
+			}
+			stats["usage_trace"] = display
+		}
+	}
+	return response, nil
 }
 
 func getActionHandler(action string) ActionHandler {
@@ -145,23 +167,97 @@ func getActionHandler(action string) ActionHandler {
 			return nil, fmt.Errorf("failed to read request body: %w", err)
 		}
 
-		msg := &ws.WebsocketMessage{
-			Action: action,
-			Data: ActionData{
-				Body:  string(body),
-				Query: ctx.Request.URL.Query(),
-			},
+		data := ActionData{Body: string(body), Query: ctx.Request.URL.Query()}
+		if datakit.OS != "aix" {
+			switch action {
+			case ws.GetDatakitConfigAction:
+				if data.Query.Get("path") != "" {
+					return readBrowserConfig(client, data)
+				}
+			case ws.SaveDatakitConfigAction:
+				return saveBrowserConfig(client, data)
+			}
 		}
-
-		out := ws.WebsocketMessage{
-			Data: &ws.DCAResponse{},
-		}
-		if err := client.request(msg, &out); err != nil {
-			return nil, fmt.Errorf("failed to get datakit config: %w", err)
-		}
-
-		return out.Data, nil
+		return client.requestAction(action, data)
 	}
+}
+
+func (c *Client) requestAction(action string, data ActionData) (*ws.DCAResponse, error) {
+	response := &ws.DCAResponse{}
+	out := ws.WebsocketMessage{Data: response}
+	if err := c.request(&ws.WebsocketMessage{Action: action, Data: data}, &out); err != nil {
+		return nil, fmt.Errorf("failed to get datakit config: %w", err)
+	}
+	return response, nil
+}
+
+func readBrowserConfig(client *Client, data ActionData) (*ws.DCAResponse, error) {
+	withRevision := data.Query.Get("with_revision") == "1"
+	data.Query.Set("with_revision", "1")
+	res, err := client.requestAction(ws.GetDatakitConfigAction, data)
+	if err != nil || !res.Success {
+		return res, err
+	}
+
+	var view dcaconfig.View
+	switch content := res.Content.(type) {
+	case string: // Older agents send the file verbatim.
+		view, err = dcaconfig.Read(content)
+	case map[string]any:
+		var ok bool
+		view.Content, ok = content["content"].(string)
+		view.Revision, _ = content["revision"].(string)
+		if !ok || view.Revision == "" {
+			err = dcaconfig.ErrInvalid
+		}
+	default:
+		err = dcaconfig.ErrInvalid
+	}
+	if err != nil {
+		res.Content = nil
+		res.SetError(&ws.ResponseError{Code: 400, ErrorCode: "config.mask.invalid", ErrorMsg: dcaconfig.ErrInvalid.Error()})
+	} else if withRevision {
+		res.Content = view
+	} else {
+		res.Content = view.Content
+	}
+	return res, nil
+}
+
+func saveBrowserConfig(client *Client, data ActionData) (*ws.DCAResponse, error) {
+	var edit dcaconfig.Edit
+	if err := json.Unmarshal([]byte(data.Body), &edit); err != nil {
+		return nil, fmt.Errorf("invalid configuration edit")
+	}
+	client.configEditMu.Lock()
+	defer client.configEditMu.Unlock()
+	if edit.NeedsMerge() {
+		query := url.Values{"path": {edit.Path}, "with_revision": {"1"}}
+		res, err := client.requestAction(ws.GetDatakitConfigAction, ActionData{Query: query})
+		if err != nil {
+			return nil, err
+		}
+		if !res.Success && (!edit.IsNew || edit.Revision != "") {
+			return res, nil
+		}
+		// Updated agents compare and merge under their file lock. For an older
+		// agent the DCA server owns that step and only sends the result upstream.
+		current, legacy := res.Content.(string)
+		if legacy || !res.Success {
+			edit.Config, err = dcaconfig.Merge(edit.Config, current, edit.Revision)
+			if err != nil {
+				res.Content = nil
+				res.SetError(&ws.ResponseError{Code: 409, ErrorCode: "config.edit.conflict", ErrorMsg: err.Error()})
+				return res, nil
+			}
+			body, err := json.Marshal(edit)
+			if err != nil {
+				return nil, err
+			}
+			data.Body = string(body)
+		}
+	}
+	return client.requestAction(ws.SaveDatakitConfigAction, data)
 }
 
 //nolint:gochecknoinits

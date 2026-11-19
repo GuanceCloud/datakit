@@ -114,6 +114,12 @@ func TestClientManagerAction(t *testing.T) {
 	resp, err := manager.Action("manager-test-action", dk, ctx)
 	require.NoError(t, err)
 	require.True(t, resp.Success)
+
+	ActionHandlerMap["manager-test-action"] = getActionHandler("manager-test-action")
+	close(client.Close)
+	resp, err = manager.Action("manager-test-action", dk, ctx)
+	require.ErrorIs(t, err, ErrDatakitOffline)
+	require.Nil(t, resp)
 }
 
 func TestDealNewWebsocketConnection(t *testing.T) {

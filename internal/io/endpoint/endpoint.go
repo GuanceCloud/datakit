@@ -10,12 +10,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
-	reflect "reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -192,8 +192,11 @@ func WithHTTPHeaders(headers map[string]string) endPointOption {
 func NewEndpoint(urlstr string, opts ...endPointOption) (*EndPoint, error) {
 	u, err := url.ParseRequestURI(urlstr)
 	if err != nil {
-		l.Errorf("parse endpoint url %s failed: %s", urlstr, err.Error())
-		return nil, err
+		// net/url includes the original, potentially credential-bearing URL in its error.
+		return nil, errors.New("invalid endpoint URL")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, errors.New("endpoint URL must use http or https")
 	}
 
 	ep := &EndPoint{
@@ -253,13 +256,8 @@ func NewEndpoint(urlstr string, opts ...endPointOption) (*EndPoint, error) {
 		}
 	}
 
-	switch ep.scheme {
-	case "http", "https":
-		if err := ep.SetupHTTP(); err != nil {
-			return nil, err
-		}
-	default:
-		return nil, fmt.Errorf("not supported scheme %q", ep.scheme)
+	if err := ep.SetupHTTP(); err != nil {
+		return nil, err
 	}
 
 	return ep, nil
@@ -618,13 +616,22 @@ func (ep *EndPoint) DatakitPull(args string) ([]byte, error) {
 	return body, nil
 }
 
+// The token check API carries its credential in the path instead of the query.
+func requestAPIPath(path string) string {
+	if strings.HasPrefix(path, datakit.TokenCheck) {
+		return datakit.TokenCheck
+	}
+	return path
+}
+
 func (ep *EndPoint) SendReq(req *http.Request) (resp *http.Response, err error) {
 	status := "unknown"
+	apiPath := requestAPIPath(req.URL.Path)
 	var dirtyErr error
 
 	// Generally, the req.GetBody in DK should not be nil, while we do this to avoid accidents.
 	if ep.maxRetryCount > 1 && req.GetBody == nil && req.Body != nil {
-		l.Debugf("setup GetBody() on %q", req.URL.Path)
+		l.Debugf("setup GetBody() on %q", apiPath)
 
 		b, err := io.ReadAll(req.Body)
 		if err != nil {
@@ -647,7 +654,7 @@ func (ep *EndPoint) SendReq(req *http.Request) (resp *http.Response, err error) 
 		maxRetry = DefaultRetryCount
 	}
 
-	l.Debugf("retry %q with delay %s on %d retrying", req.URL.Path, delay, maxRetry)
+	l.Debugf("retry %q with delay %s on %d retrying", apiPath, delay, maxRetry)
 
 	if err := retry.Do(
 		func() error {
@@ -657,20 +664,21 @@ func (ep *EndPoint) SendReq(req *http.Request) (resp *http.Response, err error) 
 				}
 
 				if req.GetBody == nil {
-					l.Debugf("GetBody() not set for request %q, ignored", req.URL.Path)
+					l.Debugf("GetBody() not set for request %q, ignored", apiPath)
 					return
 				}
 
 				if body, ierr := req.GetBody(); ierr == nil {
 					req.Body = body // reset body reader, then we can send the request again.
 				} else {
-					l.Errorf("GetBody() on %q failed: %s", req.URL.Path, ierr)
+					l.Errorf("GetBody() on %q failed: %T", apiPath, ierr)
 				}
 			}()
 
 			if resp, err = ep.doSendReq(req, false); err != nil {
+				status = "unknown"
 				if isDirtyUploadError(err) {
-					dirtyErr = fmt.Errorf("%w: %v", ErrDirtyUpload, err)
+					dirtyErr = ErrDirtyUpload
 					return retry.Unrecoverable(dirtyErr)
 				}
 
@@ -687,7 +695,7 @@ func (ep *EndPoint) SendReq(req *http.Request) (resp *http.Response, err error) 
 
 				default: // pass
 				}
-				err = fmt.Errorf("doSendReq: %s", resp.Status)
+				err = fmt.Errorf("doSendReq: HTTP %d", resp.StatusCode)
 				return err
 			}
 
@@ -699,8 +707,6 @@ func (ep *EndPoint) SendReq(req *http.Request) (resp *http.Response, err error) 
 		retry.Context(req.Context()),
 
 		retry.OnRetry(func(n uint, err error) {
-			l.Warnf("on %dth retry for %s, error: %s(%s)", n, req.URL, err, reflect.TypeOf(err))
-
 			switch {
 			// most of the error is Client.Timeout
 			case strings.Contains(err.Error(), "Timeout"):
@@ -708,15 +714,16 @@ func (ep *EndPoint) SendReq(req *http.Request) (resp *http.Response, err error) 
 			default: // Pass
 			}
 
-			httpRetry.WithLabelValues(req.URL.Path, ep.owner, status).Inc()
+			l.Warnf("request attempt %d for %q failed: status=%s error_type=%T", n+1, apiPath, status, err)
+			httpRetry.WithLabelValues(apiPath, ep.owner, status).Inc()
 		}),
 	); err != nil {
-		l.Errorf("retry.Do: %s", err.Error())
+		l.Errorf("request to %q failed: status=%s error_type=%T", apiPath, status, err)
 
 		switch {
 		case dirtyErr != nil:
 			return resp, dirtyErr
-		case strings.Contains(err.Error(), "All attempts fail"):
+		case errors.As(err, new(retry.Error)):
 			return resp, fmt.Errorf("all-retry-failed")
 		default:
 			return resp, fmt.Errorf("retry request err: %w", err)
@@ -745,20 +752,14 @@ func (ep *EndPoint) doSendReq(req *http.Request, upload bool) (*http.Response, e
 		httpCodeStr = "unknown"
 	)
 
+	urlPath := requestAPIPath(req.URL.Path)
 	defer func() {
-		urlPath := req.URL.Path
-		// It's a bad-designed API path, we rename it in prometheus metrics.
-		// the original URL is `/v1/check/token/tkn_xxxxxxxxxxxxxxxxxxx'
-		if strings.HasPrefix(req.URL.Path, "/v1/check/token") {
-			urlPath = "/v1/check/token"
-		}
-
 		apiSumVec.WithLabelValues(urlPath, ep.owner, httpCodeStr).Observe(time.Since(start).Seconds())
 	}()
 
 	if ep.httpTrace {
 		// s := httpcli.NewHTTPClientTraceStat("dataway", "")
-		s := httpcli.GetTracer("dataway", "", req.URL.Path)
+		s := httpcli.GetTracer("dataway", "", urlPath)
 
 		defer s.Metrics()
 

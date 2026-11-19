@@ -7,6 +7,7 @@ package server
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -163,6 +164,16 @@ func (db *DB) ForceUpdate(dk *ws.DataKit) error {
 		l.Warnf("dks is empty")
 		return nil
 	}
+	// A restarted upgrader can lack the running agent's URL while a config edit
+	// is pending. Keep the registration already verified for this instance.
+	if dk.Config == "" && dk.RunTimeID != "" {
+		err := db.db.Get(&dk.Config, `select coalesce(config,'') from datakit
+			where runtime_id=? and workspace_uuid=? and coalesce(config,'')<>''
+			order by updated_at desc, id desc limit 1`, dk.RunTimeID, dk.WorkspaceUUID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("read existing datakit registration: %w", err)
+		}
+	}
 	if err := db.DeleteByConnID(dk.ConnID, true); err != nil {
 		return fmt.Errorf("failed to delete datakit: %w", err)
 	}
@@ -218,19 +229,20 @@ func (db *DB) Update(dk *ws.DataKit) error {
 	//nolint:lll
 	sql := `
 		update datakit set 
-			arch=?,host_name=?,os=?,version=?,ip=?,
+			runtime_id=?,arch=?,host_name=?,os=?,version=?,ip=?,
 			start_time=?,run_in_container=?,run_mode=?,
 			usage_cores=?,updated_at=?,
-			workspace_uuid=?,status=?,url=?,global_host_tags=?,config=?
+			workspace_uuid=?,status=?,url=?,global_host_tags=?,
+			config=case when ?='' and runtime_id=? and workspace_uuid=? then config else ? end
 		where conn_id=?
 	`
 
 	globalHostTags := dk.GetGlobalHostTagsString()
 
-	res, err := db.Exec(sql, dk.Arch, dk.HostName,
+	res, err := db.Exec(sql, dk.RunTimeID, dk.Arch, dk.HostName,
 		dk.OS, dk.Version, dk.IP, dk.StartTime, dk.RunInContainer,
 		dk.RunMode, dk.UsageCores, updatedAt, dk.WorkspaceUUID,
-		dk.Status.String(), dk.URL, globalHostTags, dk.Config, dk.ConnID)
+		dk.Status.String(), dk.URL, globalHostTags, dk.Config, dk.RunTimeID, dk.WorkspaceUUID, dk.Config, dk.ConnID)
 	if err != nil {
 		return fmt.Errorf("execute sql failed: %w", err)
 	}

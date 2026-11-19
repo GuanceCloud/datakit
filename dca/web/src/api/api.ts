@@ -218,14 +218,10 @@ export async function reloadSNMPDatakit(datakit: IDatakit): Promise<SNMPProfileR
   return err ? [getMsg(err), null, err.errorCode] : [null, data]
 }
 
-export async function saveDatakitConfig(datakit: IDatakit, { path, config, isNew, inputName, isForce }): Promise<DatakitResponse<any>> {
-  const [err, data] = await datakitApi(datakit).post(datakit.os === 'aix' ? "/api/datakitaix/saveConfig" : apiPath.datakit.saveConfig, {
-    path,
-    config,
-    isNew,
-    inputName,
-    isForce
-  })
+export async function saveDatakitConfig(datakit: IDatakit, edit: {
+  path: string, config: string, isNew?: boolean, inputName?: string, isForce?: boolean, revision?: string
+}): Promise<DatakitResponse<any>> {
+  const [err, data] = await datakitApi(datakit).post(datakit.os === 'aix' ? "/api/datakitaix/saveConfig" : apiPath.datakit.saveConfig, edit)
 
   if (err) {
     return [getMsg(err), err.errorCode]
@@ -247,9 +243,10 @@ export async function deleteDatakitConfig(datakit: IDatakit, { path, inputName }
   return [null, data]
 }
 
-export async function getDatakitConfig(datakit: IDatakit, path: string): Promise<DatakitResponse<any>> {
+export async function getDatakitConfig(datakit: IDatakit, path: string, withRevision = false): Promise<DatakitResponse<any>> {
   const params: Record<string, unknown> = { path }
   if (datakit.os === 'aix') params.with_path = true
+  else if (withRevision) params.with_revision = '1'
   const [err, data] = await datakitApi(datakit).get(datakit.os === 'aix' ? "/api/datakitaix/getConfig" : apiPath.datakit.getConfig, params)
 
   if (err) {

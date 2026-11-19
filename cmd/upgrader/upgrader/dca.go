@@ -15,11 +15,13 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/cmds"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/config"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/httpapi"
 
@@ -244,9 +246,18 @@ func (c *hostDatakitClient) LoadConfig(dcaInfo *httpapi.DCAInfo) {
 		return
 	}
 
-	if !dcaClient.isInitialized() || (c.info.DataKit.ConnID != dcaInfo.DataKit.ConnID) { // create new client
+	server := dcaInfo.Config.DCAConfig.WebsocketServer
+	if dcaInfo.RegistrationID != "" { // Older agents already supply their registration config.
+		path := datakit.MainConfPath
+		if dir := datakit.GetEnv("DK_DEBUG_WORKDIR"); dir != "" {
+			path = filepath.Join(dir, datakit.StrConfD, datakit.StrDefaultConfFile)
+		}
+		dcaInfo.DataKit.Config = c.localDCARegistrationConfig(path, dcaInfo)
+	}
+
+	if !dcaClient.isInitialized() || dcaClient.GetWebsocketAddress() != server || c.info.DataKit.ConnID != dcaInfo.DataKit.ConnID {
 		if err := dcaClient.restartClient(
-			dcaInfo.Config.DCAConfig.WebsocketServer,
+			server,
 			dcaInfo.DataKit,
 			ActionHandlerMap,
 		); err != nil {
@@ -261,6 +272,26 @@ func (c *hostDatakitClient) LoadConfig(dcaInfo *httpapi.DCAInfo) {
 
 	// replace with new config
 	c.info = dcaInfo
+}
+
+func (c *hostDatakitClient) localDCARegistrationConfig(path string, info *httpapi.DCAInfo) string {
+	server := info.Config.DCAConfig.WebsocketServer
+	if prev := c.info; prev != nil && prev.Config.DCAConfig.WebsocketServer == server &&
+		prev.RegistrationID == info.RegistrationID && prev.DataKit.Config != "" {
+		return prev.DataKit.Config
+	}
+
+	cfg := config.DefaultConfig()
+	if err := cfg.LoadMainTOML(path); err != nil {
+		l.Warn("could not read local DataKit configuration for DCA host status reporting")
+		return ""
+	}
+	// A saved edit may still be waiting for DataKit to reload.
+	registration := cfg.DCARegistrationConfig()
+	if !cfg.DCAConfig.Enable || cfg.DCAConfig.WebsocketServer != server || info.RegistrationIDFor(registration) != info.RegistrationID {
+		return ""
+	}
+	return registration
 }
 
 var dkClient DataKitClient

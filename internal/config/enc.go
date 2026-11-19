@@ -16,7 +16,6 @@ import (
 	"io"
 	"os"
 	"path"
-	"strings"
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 )
@@ -80,18 +79,10 @@ func AESDecrypt(key []byte, cryptoText string) (string, error) {
 func readFromFile(filepath string) string {
 	bts, err := os.ReadFile(path.Clean(filepath))
 	if err != nil {
-		l.Errorf("ENC read file err=%v", err)
+		l.Error("could not read ENC file")
 		return ""
 	}
 	return string(bts)
-}
-
-func maskPassword(s string) string {
-	if len(s) <= 5 {
-		return s
-	}
-	stars := strings.Repeat("*", len(s)-5)
-	return s[:5] + stars
 }
 
 func initCrypto(c *Config) {

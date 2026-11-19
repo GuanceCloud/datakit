@@ -430,6 +430,8 @@
     "data.fetch.failed": "数据获取失败",
     "log.fetch.failed": "日志文件获取失败",
     "file.path.exists": "文件已存在",
+    "config.mask.invalid": "配置文件格式有误，无法安全显示",
+    "config.edit.conflict": "请重新打开配置；如果更换了 DataWay 地址，请输入对应的 token",
     "snmp.profile.params.invalid": "Profile 参数无效",
     "snmp.profile.path.invalid": "Profile 文件路径无效",
     "snmp.profile.read.failed": "读取 Profile 失败",

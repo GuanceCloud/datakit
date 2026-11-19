@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -86,8 +87,12 @@ func getInputsFromConfData(confKey string, confData string, ipts map[string]inpu
 	var res map[string]interface{}
 	ret := map[string][]*inputs.InputInfo{}
 	if _, err := bstoml.Decode(confData, &res); err != nil {
-		l.Warnf("bstoml.Decode: %s, ignored, confData:\n%s", err, confData)
-		return nil, err
+		// Parser messages can contain values expanded from ENV or ENC references.
+		var parseErr bstoml.ParseError
+		if errors.As(err, &parseErr) {
+			return nil, fmt.Errorf("invalid input TOML at line %d", parseErr.Position.Line)
+		}
+		return nil, errors.New("invalid input TOML")
 	}
 
 	//	对现有的 conf 而言，无非如下格式：
@@ -116,10 +121,8 @@ func getInputsFromConfData(confKey string, confData string, ipts map[string]inpu
 				switch y := b.(type) { // 第三层
 				case []map[string]interface{}: // it's a inputs array: [[inputs.xxx]]
 					for _, input := range y {
-						l.Debugf("input: %+#v", input)
-
 						if i, err := constructInput(confKey, input, c); err != nil {
-							l.Errorf("constructInput: %s, ignored", err)
+							l.Errorf("input %q: %s, ignored", inputName, err)
 						} else {
 							i.Name = inputName
 							ret[inputName] = append(ret[inputName], i)
@@ -128,7 +131,7 @@ func getInputsFromConfData(confKey string, confData string, ipts map[string]inpu
 
 				case map[string]interface{}: // it's a single input: [inputs.xxx]
 					if i, err := constructInput(confKey, y, c); err != nil {
-						l.Errorf("constructInput: %s, ignored", err)
+						l.Errorf("input %q: %s, ignored", inputName, err)
 					} else {
 						ret[inputName] = append(ret[inputName], i)
 					}
@@ -299,16 +302,12 @@ func constructInput(confKey string, x interface{}, c inputs.Creator) (*inputs.In
 
 	l.Debugf("input type %s", reflect.TypeOf(x).String())
 
-	if err := bstoml.NewEncoder(&buf).Encode((x)); err != nil {
-		l.Errorf("Encode: %s", err)
-		return nil, err
+	if err := bstoml.NewEncoder(&buf).Encode(x); err != nil {
+		return nil, errors.New("could not encode input settings")
 	}
 
-	l.Debugf("buf: %s", buf.String())
-
 	if _, err := bstoml.Decode(buf.String(), i); err != nil {
-		l.Errorf("Decode: %s", err)
-		return nil, err
+		return nil, errors.New("could not decode input settings")
 	}
 
 	return &inputs.InputInfo{ParsedConfig: buf.String(), Input: i, ConfKey: confKey}, nil

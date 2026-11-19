@@ -16,8 +16,28 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 )
+
+func TestUsageTraceUpstreamError(t *T.T) {
+	const token = "test-usage-token"
+	body := []byte(`{"token":"test-usage-token"}`)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, token, r.URL.Query().Get("token"))
+		b, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		assert.Equal(t, body, b)
+		http.Error(w, string(b), http.StatusForbidden)
+	}))
+	defer ts.Close()
+
+	dw := NewDefaultDataway()
+	require.NoError(t, dw.Init(WithURLs(ts.URL+"?token="+token)))
+	err := dw.UsageTrace(body)
+	require.ErrorContains(t, err, "403")
+	require.NotContains(t, err.Error(), token)
+}
 
 func TestNTP(t *T.T) {
 	t.Run(`basic`, func(t *T.T) {

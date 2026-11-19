@@ -1,6 +1,22 @@
 # Changelog
 
-<!-- cspell:ignore upgrader undercounted unsampled uninstallation -->
+<!-- cspell:ignore upgrader undercounted unsampled uninstallation tablespaces -->
+
+## 2.19.2(2026/11/19) {#cl-2.19.2}
+
+This release includes the following fixes and compatibility change.
+
+### Bug Fixes {#cl-2.19.2-fix}
+
+- Fixed an issue that could stop PostgreSQL DBM activity and execution plan collection when the collector refreshed the database version (#3394)
+- Fixed Oracle tablespace usage metrics being attributed to the wrong container when multiple containers had tablespaces with the same name (#3395)
+- Fixed minor issues in the RUM and local DataKit management APIs (#3396)
+
+### Compatibility Adjustments {#cl-2.19.2-brk}
+
+- For hosts managed by DCA, first upgrade the DCA server to the release intended for DataKit 2.19.2. Then upgrade `dk_upgrader` on each host, followed by DataKit (#3396)
+
+---
 
 ## 2.19.1(2026/11/18) {#cl-2.19.1}
 

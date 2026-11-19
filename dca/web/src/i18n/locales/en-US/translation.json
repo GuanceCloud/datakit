@@ -430,6 +430,8 @@
     "data.fetch.failed": "Data acquisition failed",
     "log.fetch.failed": "Log file acquisition failed",
     "file.path.exists": "File already exists",
+    "config.mask.invalid": "The configuration could not be displayed safely",
+    "config.edit.conflict": "Reopen the configuration. If the DataWay address changed, enter its token.",
     "snmp.profile.params.invalid": "Invalid profile parameters",
     "snmp.profile.path.invalid": "Invalid profile path",
     "snmp.profile.read.failed": "Unable to read profile",

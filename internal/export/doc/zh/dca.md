@@ -44,6 +44,8 @@ dca_web -- HTTP --- dca_server;
 dca_server -.-> |login/auth| brand_name;
 ```
 
+使用 DCA 管理主机上的 DataKit 时，先将 DCA 服务端升级到与 DataKit 2.19.2 配套的版本，再升级各主机的 `dk_upgrader`，最后升级 DataKit。
+
 ## DCA web 服务部署 {#dca-web}
 
 自动化批量管理可启用 [OpenAPI](dca.md#openapi)，页面登录和成员权限仍沿用原有流程。
@@ -383,6 +385,8 @@ DCA 开启和安装以后，您可在浏览器输入 DCA web 服务地址进行�
 登录到 DCA 后，选择工作空间，即可查看该工作空间下所有已经安装 DataKit 的主机名和 IP 信息。点击 DataKit 主机，即可远程连接到 DataKit ，查看该主机上 DataKit 的运行情况，包括版本、运行时间、发布日期、采集器运行情况等，以及可以对 DataKit 进行重新加载操作。
 
 ### 采集器配置管理 {#view-inputs-conf}
+
+在 DCA 中查看普通 DataKit 主配置时，生效的 DataWay 配置中的 token 显示为 `******`。更换 DataWay 地址时，请填写对应的 token。
 
 远程连接到 DataKit 以后，点击「采集器配置」，即可查看已经配置的采集器列表和 Sample 列表（当前 DataKit 支持配置的所有 Sample 文件）。
 

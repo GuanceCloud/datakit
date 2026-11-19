@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	ws "gitlab.jiagouyun.com/cloudcare-tools/datakit/dca/websocket"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io/dataway"
@@ -48,25 +49,42 @@ func TestDoUploadHostStatusWritesMetric(t *testing.T) {
 	db := withTestDatakitDB(t)
 	requests := make(chan string, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests <- r.URL.Path
+		assert.Contains(t, r.URL.Path, "metric")
+		assert.Equal(t, "test-workspace-3396", r.URL.Query().Get("token"))
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		requests <- string(body)
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
 
 	dk := newTestDataKit("upload-ok")
-	dk.Config = `{"dataway_url":"` + server.URL + `/v1/write"}`
-	dk.Status = ws.StatusRunning
 	require.NoError(t, db.Insert(dk))
+
+	// DataKit restarts on the same connection, then the upgrader reconnects
+	// with an unapplied configuration edit on disk.
+	dk.RunTimeID = "restarted-agent"
+	dk.Config = `{"dataway_url":"` + server.URL + `/v1/write?token=test-workspace-3396"}`
+	require.NoError(t, db.Update(dk))
+	dk.Config = ""
+	require.NoError(t, db.ForceUpdate(dk))
 
 	sender := &dataway.DialtestingSender{}
 	require.NoError(t, sender.Init(&dataway.DialtestingSenderOpt{HTTPTimeout: time.Second}))
-	doUploadHostStatus(sender, 0)
-
-	select {
-	case path := <-requests:
-		require.Contains(t, path, "metric")
-	case <-time.After(time.Second):
-		t.Fatal("timeout waiting for dataway metric upload")
+	for _, state := range []ws.DataKitStatus{ws.StatusRunning, ws.StatusOffline} {
+		dk.Status = state
+		require.NoError(t, db.Update(dk))
+		doUploadHostStatus(sender, 0)
+		want := "status=online"
+		if state == ws.StatusOffline {
+			want = "status=offline"
+		}
+		select {
+		case body := <-requests:
+			require.Contains(t, body, want)
+		case <-time.After(time.Second):
+			t.Fatal("timeout waiting for dataway metric upload")
+		}
 	}
 }
 
@@ -162,6 +180,7 @@ func TestUploadHostStatusUsesSnapshotTime(t *testing.T) {
 	var uploaded atomic.Int32
 	bodies := make(chan string, count)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "test-workspace-3396", r.URL.Query().Get("token"))
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Errorf("read metric: %s", err)
@@ -182,8 +201,15 @@ func TestUploadHostStatusUsesSnapshotTime(t *testing.T) {
 	defer server.Close()
 	for _, id := range []string{"slow-first", "healthy-second", "healthy-third"} {
 		dk := newTestDataKit(id)
-		dk.Config = `{"dataway_url":"` + server.URL + `/v1/write"}`
+		dk.Config = `{"dataway_url":"` + server.URL + `/v1/write?token=test-workspace-3396"}`
 		require.NoError(t, db.Insert(dk))
+		dk.Config = "" // Upgrader reconnected with an unapplied edit on disk.
+		if id == "healthy-second" {
+			dk.ConnID += "-new-ip"
+		}
+		require.NoError(t, db.ForceUpdate(dk))
+		dk.Config = ""
+		require.NoError(t, db.Update(dk))
 	}
 	sender := &dataway.DialtestingSender{}
 	require.NoError(t, sender.Init(&dataway.DialtestingSenderOpt{HTTPTimeout: 3 * time.Second}))
@@ -195,4 +221,26 @@ func TestUploadHostStatusUsesSnapshotTime(t *testing.T) {
 		body := <-bodies
 		require.Contains(t, body, "status=online", "healthy snapshot became offline during upload")
 	}
+}
+
+func TestReconnectDoesNotReuseAnotherRuntimeRegistration(t *testing.T) {
+	db := withTestDatakitDB(t)
+	dk := newTestDataKit("same-host")
+	dk.Config = `{"dataway_url":"https://example.invalid/?token=test-workspace-3396"}`
+	require.NoError(t, db.Insert(dk))
+
+	otherWorkspace := *dk
+	otherWorkspace.Config = ""
+	otherWorkspace.WorkspaceUUID = "other-workspace"
+	otherWorkspace.ConnID = "other-connection"
+	require.NoError(t, db.ForceUpdate(&otherWorkspace))
+	require.Empty(t, otherWorkspace.Config)
+
+	dk.RunTimeID = "new-agent"
+	dk.Config = ""
+	require.NoError(t, db.ForceUpdate(dk))
+	require.Empty(t, dk.Config)
+	stored, err := db.Find(dk)
+	require.NoError(t, err)
+	require.Empty(t, stored.Config)
 }

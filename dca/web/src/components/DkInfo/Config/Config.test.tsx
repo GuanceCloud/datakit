@@ -36,7 +36,10 @@ jest.mock('src/components/Common/ResizeBar/ResizeBar', () => () => <div>resize-b
 
 jest.mock('src/components/DCAEditor/DCAEditor', () => ({
   __esModule: true,
-  default: ({ value }: { value: string }) => <pre>{value}</pre>,
+  default: ({ value, setValue, editorOptions }: any) => <>
+    <pre>{value}</pre>
+    {!editorOptions?.readOnly && <textarea aria-label="edit config" value={value} onChange={e => setValue(e.target.value)} />}
+  </>,
 }));
 
 jest.mock('./SNMPProfiles', () => ({ __esModule: true, default: ({ onBack }: any) => <div><h2>profile-manager</h2><button onClick={onBack}>back-config</button></div> }));
@@ -179,11 +182,29 @@ describe('Config', () => {
     await waitFor(() => {
       expect(mockGetDatakitConfig).toHaveBeenCalledWith(
         expect.objectContaining({ id: 'dk-1' }),
-        '/usr/local/datakit/conf.d/cpu.conf'
+        '/usr/local/datakit/conf.d/cpu.conf', undefined
       );
     });
     expect(await screen.findByText(/interval = "10s"/)).toBeInTheDocument();
     expect(screen.getByText('/usr/local/datakit/conf.d/cpu.conf')).toBeInTheDocument();
+  });
+
+  it('sends the original revision and reloads the masked main config after rotating a token', async () => {
+    mockIsAdmin.mockReturnValue(true);
+    const masked = '[dataway]\nurls = ["https://example.invalid?token=******"]';
+    mockGetDatakitConfig.mockResolvedValue([null, { content: masked, revision: 'original-revision' }]);
+    renderConfig();
+    fireEvent.click(await screen.findByText('datakit.conf'));
+    await screen.findByText(masked, { normalizer: text => text });
+    fireEvent.click(screen.getByRole('button', { name: 'edit edit' }));
+    const rotated = masked.replace('******', 'test-replacement');
+    fireEvent.change(screen.getByLabelText('edit config'), { target: { value: rotated } });
+    fireEvent.click(screen.getByRole('button', { name: 'save' }));
+    await waitFor(() => expect(mockSaveDatakitConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'dk-1' }), expect.objectContaining({ revision: 'original-revision', config: rotated })));
+    await waitFor(() => expect(mockGetDatakitConfig).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(masked, { normalizer: text => text })).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent('test-replacement');
   });
 
   it('switches to new config mode when selecting a sample config', async () => {

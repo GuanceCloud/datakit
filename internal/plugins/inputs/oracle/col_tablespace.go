@@ -34,7 +34,7 @@ const SQLTableSpace = `SELECT
 FROM
   cdb_tablespace_usage_metrics m, cdb_tablespaces t, v$containers c
 WHERE
-  m.tablespace_name(+) = t.tablespace_name and c.con_id(+) = t.con_id`
+  m.con_id(+) = t.con_id and m.tablespace_name(+) = t.tablespace_name and c.con_id(+) = t.con_id`
 
 // SQLTableSpaceOld for Oracle 11g and 11g-.
 const SQLTableSpaceOld = `SELECT

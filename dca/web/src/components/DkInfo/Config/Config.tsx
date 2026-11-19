@@ -24,6 +24,7 @@ type ConfigInfo = {
   name?: string
   inputName: string
   sampleConfig: string
+  revision?: string
   realConfig?: string
   path?: string
   dir?: string
@@ -242,30 +243,21 @@ export default function Config() {
       return false
     }
 
-    const [err, data] = await saveDatakitConfig(datakit, { path, config: code, inputName: configSelected.inputName, isNew: configSelected.isNew, isForce })
+    const [err, data] = await saveDatakitConfig(datakit, { path, config: code, inputName: configSelected.inputName, isNew: configSelected.isNew, isForce, revision: configSelected.revision })
     if (!err) {
       message.success(t("save_success"))
       setIsEdit(false)
       setSavedPath(path)
       setSourceTab('configured')
-      setConfigSelected({
-        name: getConfigNameFromPath(path, datakitStat?.os_arch || ""),
-        realConfig: code,
-        isMainConf: configSelected.isMainConf,
-        inputName: configSelected.inputName,
-        path,
-        sampleConfig: configSelected.sampleConfig,
-        config: configSelected.sampleConfig,
-        isNew: false,
-        dir: configSelected.dir,
-      })
+      // Discard the edit buffer, which can contain a newly entered credential.
+      setConfigSelected(null)
+      setCode("")
       if (datakitConfig?.path === path) {
         datakitConfig.loaded = 2
         setDatakitConfig(datakitConfig)
       } else {
         let isFound = false
         let configIndex = -1
-        let selectedConfig: ConfigInfo | null = null
         enabledConfig.forEach((v, index) => {
           if (v.inputName === configSelected.inputName) {
             configIndex = index
@@ -274,7 +266,6 @@ export default function Config() {
           v.children?.forEach((c) => {
             if (c.path === path) {
               isFound = true
-              selectedConfig = c
               c.loaded = 2
             }
           })
@@ -282,7 +273,7 @@ export default function Config() {
 
         if (isNew && !isFound) {
           // add to enabled list
-          selectedConfig = {
+          const selectedConfig: ConfigInfo = {
             name: getConfigNameFromPath(path, datakitStat?.os_arch || ""),
             inputName: configSelected.inputName,
             path,
@@ -307,12 +298,10 @@ export default function Config() {
           }
         }
 
-        if (selectedConfig) {
-          await checkConfig(selectedConfig, true)
-        }
         setEnabledConfig([...enabledConfig])
         setCreateConfigVisible(false)
       }
+      await checkConfig({ ...configSelected, name: getConfigNameFromPath(path, datakitStat?.os_arch || ""), path, isNew: false }, true)
     } else {
       // overwrite confirm
       if (!isForce && data === "file.path.exists") {
@@ -359,7 +348,7 @@ export default function Config() {
     if (!datakit) {
       return
     }
-    const [err, content] = await getDatakitConfig(datakit, config.path)
+    const [err, content] = await getDatakitConfig(datakit, config.path, config.isMainConf)
     if (err) {
       console.error(err)
       alertError(t("config.get_fail"))
@@ -367,10 +356,11 @@ export default function Config() {
     }
     setIsEdit(false)
     if (!afterSave) setSavedPath('')
-    config.realConfig = content as string
-    setConfigSelected(config)
+    const realConfig = typeof content === 'string' ? content : content.content
+    const revision = typeof content === 'string' ? undefined : content.revision
+    setConfigSelected({ ...config, realConfig, revision })
     setNewConfigSelected(null)
-    setCode(config.realConfig)
+    setCode(realConfig)
   }
 
   const selectConfig = (config: ConfigInfo) => {

@@ -275,7 +275,6 @@ export type IDatakitStat = {
     run_in_container: boolean
     run_mode: string
     runtime_id: string
-    token: string
     upgrader_server: string
     uptime: number
     usage_cores: number

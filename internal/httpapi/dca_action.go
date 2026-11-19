@@ -30,6 +30,7 @@ import (
 	"github.com/gorilla/websocket"
 	ws "gitlab.jiagouyun.com/cloudcare-tools/datakit/dca/websocket"
 	dk "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/dcaconfig"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/path"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/pipeline"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs"
@@ -98,7 +99,7 @@ func checkPath(filePath string, createParentDir bool) (string, *ws.ResponseError
 	return cleanPath, nil
 }
 
-func doGetConfig(path string) (string, *ws.ResponseError) {
+func doGetConfig(path string, withRevision bool) (any, *ws.ResponseError) {
 	cleanPath, err := checkPath(path, false)
 	if err != nil {
 		return "", err
@@ -106,26 +107,27 @@ func doGetConfig(path string) (string, *ws.ResponseError) {
 		l.Errorf("Read config file %s error: %s", path, err.Error())
 		return "", &ws.ResponseError{ErrorCode: "invalid.path", ErrorMsg: "invalid path"}
 	} else {
-		return string(content), nil
+		view, err := dcaconfig.Read(string(content))
+		if err != nil {
+			return nil, &ws.ResponseError{Code: 400, ErrorCode: "config.mask.invalid", ErrorMsg: err.Error()}
+		}
+		if withRevision {
+			return view, nil
+		}
+		return view.Content, nil
 	}
 }
 
 func getDatakitConfigAction(_ *ws.Client, response *ws.DCAResponse, data *ws.ActionData, datakit *ws.DataKit) {
 	path := data.Query.Get("path")
-	if content, err := doGetConfig(path); err != nil {
+	if content, err := doGetConfig(path, data.Query.Get("with_revision") == "1"); err != nil {
 		response.SetError(err)
 	} else {
 		response.SetSuccess(content)
 	}
 }
 
-type saveConfigParam struct {
-	Path      string `json:"path"`
-	Config    string `json:"config"`
-	IsNew     bool   `json:"isNew"`
-	InputName string `json:"inputName"`
-	IsForce   bool   `json:"isForce"` // whether to force save, default false
-}
+type saveConfigParam = dcaconfig.Edit
 
 func doSaveConfig(param *saveConfigParam) *ws.ResponseError {
 	collectorConfigMu.Lock()
@@ -153,8 +155,19 @@ func doSaveConfig(param *saveConfigParam) *ws.ResponseError {
 	// check toml
 	var v any
 	if _, err := bstoml.Decode(param.Config, &v); err != nil {
-		l.Errorf("parse toml failed: %s", err.Error())
 		return &ws.ResponseError{ErrorCode: "toml.format.error", ErrorMsg: "toml format error"}
+	}
+
+	if param.NeedsMerge() {
+		existing, err := os.ReadFile(cleanPath)
+		if err != nil && !(param.IsNew && os.IsNotExist(err)) {
+			return &ws.ResponseError{Code: 409, ErrorCode: "config.edit.conflict", ErrorMsg: "reopen the configuration before saving"}
+		}
+		merged, err := dcaconfig.Merge(param.Config, string(existing), param.Revision)
+		if err != nil {
+			return &ws.ResponseError{Code: 409, ErrorCode: "config.edit.conflict", ErrorMsg: err.Error()}
+		}
+		configContent = []byte(merged)
 	}
 
 	if param.IsNew {

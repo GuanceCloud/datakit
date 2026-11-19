@@ -8,11 +8,11 @@ package rum
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -23,6 +23,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/httpapi"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io/dataway"
 )
@@ -121,33 +123,74 @@ func TestZipInject(t *T.T) {
 }
 
 func TestEnvVariableHandler(t *testing.T) {
-	expectedVariableBody := `{content:{"a":"b"}}`
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(expectedVariableBody))
-	}))
-	defer server.Close()
+	const token = "test-workspace-3396"
+	const body = `{"content":{"a":"b"}}`
+	for _, appID := range []string{"", "web_123", "web & mobile+#1"} {
+		t.Run(appID, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, url.Values{"token": {token}, "scope": {"rum"}, "app_id": {appID}}, r.URL.Query())
+				_, _ = io.WriteString(w, body)
+			}))
+			defer server.Close()
 
-	dw := dataway.NewDefaultDataway()
-	dw.URLs = []string{server.URL + "?token=xxxxx"}
-	err := dw.Init()
-	assert.NoError(t, err)
-	useTestDataway(t, dw)
+			dw := dataway.NewDefaultDataway()
+			dw.URLs = []string{server.URL + "?token=" + token}
+			require.NoError(t, dw.Init())
+			useTestDataway(t, dw)
 
-	ipt := defaultInput()
-	router := gin.New()
-	wrapper1 := &httpapi.HandlerWrapper{WrappedResponse: true}
+			router := gin.New()
+			wrapper := &httpapi.HandlerWrapper{WrappedResponse: true}
+			router.GET("/v1/env_variable", wrapper.RawHTTPWrapper(nil, defaultInput().handleEnvVariable))
+			resp := httptest.NewRecorder()
+			params := url.Values{"app_id": {appID}, "scope": {"caller"}, "token": {"caller"}}
+			req := httptest.NewRequest(http.MethodGet, "/v1/env_variable?"+params.Encode(), nil)
+			router.ServeHTTP(resp, req)
+			require.Equal(t, http.StatusOK, resp.Code)
+			require.Equal(t, body, resp.Body.String())
+		})
+	}
+}
 
-	router.GET("/v1/env_variable", wrapper1.RawHTTPWrapper(nil, ipt.handleEnvVariable))
+func TestRUMDatawayErrors(t *testing.T) {
+	const token = "test-workspace-3396"
+	for _, failure := range []string{"upstream response", "transport", "request construction"} {
+		t.Run(failure, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, "upstream detail "+token, http.StatusForbidden)
+			}))
+			defer server.Close()
 
-	ts := httptest.NewServer(router)
-	defer ts.Close()
+			dw := dataway.NewDefaultDataway()
+			dw.MaxRetryCount = 1
+			dw.URLs = []string{server.URL + "?token=" + token}
+			require.NoError(t, dw.Init())
+			useTestDataway(t, dw)
 
-	resp, err := http.Get(fmt.Sprintf("%s/v1/env_variable", ts.URL))
-	assert.NoError(t, err)
+			ipt := defaultInput()
+			router := gin.New()
+			wrapper := &httpapi.HandlerWrapper{WrappedResponse: true}
+			router.GET("/v1/env_variable", wrapper.RawHTTPWrapper(nil, ipt.handleEnvVariable))
+			router.POST(datakit.SessionReplayAssetCheck, wrapper.RawHTTPWrapper(nil, ipt.handleReplayAssetsCheck))
 
-	respBody, err := io.ReadAll(resp.Body)
-	assert.NoError(t, err)
-
-	assert.Equal(t, expectedVariableBody, string(respBody))
+			switch failure {
+			case "transport":
+				server.Close()
+			case "request construction":
+				for _, path := range []string{datakit.EnvVariable, datakit.SessionReplayAssetCheck} {
+					dw.GetEndpoints()[0].CategoryURL[path] = "://invalid?token=" + token
+				}
+			}
+			for _, req := range []*http.Request{
+				httptest.NewRequest(http.MethodGet, "/v1/env_variable?app_id=web_123", nil),
+				httptest.NewRequest(http.MethodPost, datakit.SessionReplayAssetCheck, strings.NewReader(`{"appid":"web_123","files":["logo.png"]}`)),
+			} {
+				resp := httptest.NewRecorder()
+				router.ServeHTTP(resp, req)
+				require.Equal(t, http.StatusBadGateway, resp.Code)
+				require.JSONEq(t, `{"error_code":"datakit.rumUpstreamRequestFailed","message":"RUM upstream request failed"}`, resp.Body.String())
+				require.NotContains(t, resp.Body.String(), token)
+				require.NotContains(t, resp.Body.String(), server.URL)
+			}
+		})
+	}
 }

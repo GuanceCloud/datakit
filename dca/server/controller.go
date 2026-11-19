@@ -854,8 +854,13 @@ func datakitByIDHandler(c *gin.Context) {
 	h.success(datakitListItemsPtr(res))
 }
 
+// Host list and detail responses share the same public database columns.
+const datakitDisplayColumns = `id,runtime_id,arch,host_name,os,version,
+	ip,start_time,run_in_container,run_mode,usage_cores,conn_id,
+	updated_at,workspace_uuid,status,url,global_host_tags`
+
 func getDatakits(idStr, workspaceUUID string, agentTypes ...string) ([]*ws.DataKit, error) {
-	query := "select * from datakit where workspace_uuid=?"
+	query := "select " + datakitDisplayColumns + " from datakit where workspace_uuid=?"
 
 	values := []interface{}{workspaceUUID}
 	if len(agentTypes) > 0 {
@@ -1063,13 +1068,8 @@ func datakitListHandler(c *gin.Context) {
 	}
 
 	if totalCount != 0 {
-		sql := `
-			select id,runtime_id,arch,host_name,os,version,
-				ip,start_time,run_in_container,run_mode,usage_cores,conn_id,
-				updated_at,workspace_uuid,status,url,global_host_tags 
-			from datakit %s order by %s limit %d offset %d`
-		sql = fmt.Sprintf(sql,
-			whereSQL, orderSQL, pageSizeNum, (pageIndexNum-1)*pageSizeNum)
+		sql := fmt.Sprintf("select %s from datakit %s order by %s limit %d offset %d",
+			datakitDisplayColumns, whereSQL, orderSQL, pageSizeNum, (pageIndexNum-1)*pageSizeNum)
 
 		err := datakitDB.Select(sql, &res, whereValues...)
 		if err != nil {

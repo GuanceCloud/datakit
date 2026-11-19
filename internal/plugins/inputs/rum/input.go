@@ -280,26 +280,26 @@ func (ipt *Input) handleEnvVariable(_ http.ResponseWriter, req *http.Request, _ 
 		return nil, uhttp.Errorf(httpapi.ErrInvalidAPIHandler, "dataway is nil")
 	}
 
-	param := map[string]string{
-		"app_id": req.URL.Query().Get("app_id"),
-		"scope":  "rum",
+	return rumDatawayResponse(dw.GetEnvVariable(req.URL.Query().Get("app_id")))
+}
+
+var errRUMDataway = uhttp.Error(&uhttp.HttpError{
+	ErrCode: "datakit.rumUpstreamRequestFailed", HttpCode: http.StatusBadGateway,
+}, "RUM upstream request failed")
+
+func rumDatawayResponse(resp *http.Response, err error) (interface{}, error) {
+	if resp != nil {
+		defer resp.Body.Close() //nolint:errcheck
+	}
+	if err != nil || resp == nil || resp.StatusCode/100 != 2 {
+		return nil, errRUMDataway
 	}
 
-	resp, err := dw.GetEnvVariable(param)
+	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		log.Errorf("create or update object labels: %s", err)
-		return nil, err
+		return nil, errRUMDataway
 	}
-
-	j, err := io.ReadAll(resp.Body)
-	if err != nil {
-		log.Errorf("read response body %s", err)
-		return nil, err
-	}
-
-	defer req.Body.Close() // nolint:errcheck
-
-	return uhttp.RawJSONBody(j), nil
+	return uhttp.RawJSONBody(body), nil
 }
 
 func (ipt *Input) loadCDNListConf() error {
