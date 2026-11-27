@@ -25,6 +25,8 @@ Logfwdserver will turn on the websocket function, which is used together with lo
 
 See [here](logfwd.md) for the use of logfwd.
 
+The receiver routes logs using `output_categories` from the logfwd rule and defaults to `logging` when the field is omitted. When both categories are selected, each copy runs through its own category's Pipeline and filtering. Only `logging` uses `storage_index`.
+
 ## Configuration {#config}
 
 ### Collector Configuration {#input-config}

@@ -6,9 +6,11 @@
 package export
 
 import (
+	"os"
 	T "testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/changes"
 )
 
@@ -103,4 +105,35 @@ func TestRenderBuf(t *T.T) {
 		assert.NoError(t, err)
 		t.Logf("%s", x)
 	})
+}
+
+func TestOfflineBundleDownloadLinks(t *T.T) {
+	for _, lang := range []string{"zh", "en"} {
+		md, err := os.ReadFile("doc/" + lang + "/datakit-offline-install.md")
+		require.NoError(t, err)
+		for _, version := range []string{"1.94.5", "2.16.1", "2.17.0", "2.19.2", "2.20.0"} {
+			rendered, err := (&Params{Version: version}).renderBuf(md)
+			require.NoError(t, err)
+			switch version {
+			case "1.94.5":
+				assert.Contains(t, string(rendered), "/datakit/installer-linux-amd64-1.94.5)")
+				assert.Contains(t, string(rendered), ",dk_upgrader-windows-amd64.tar.gz,data.tar.gz")
+				assert.Contains(t, string(rendered), "/datakit/datakit-apm-inject-linux-amd64-1.94.5.tar.gz)")
+			case "2.16.1", "2.17.0":
+				suffix := ".tar.gz"
+				if version == "2.17.0" {
+					suffix = "-2.17.0.tar.gz"
+				}
+				for _, platform := range []string{"linux-amd64", "windows-amd64"} {
+					assert.Contains(t, string(rendered), ",dk_upgrader-"+platform+suffix+",data.tar.gz", "%s %s %s", lang, version, platform)
+				}
+			case "2.19.2":
+				assert.Contains(t, string(rendered), "/datakit-v2/installer-linux-amd64-2.19.2)")
+				assert.NotContains(t, string(rendered), "-offline-windows-amd64-")
+				assert.Contains(t, string(rendered), "--download-only")
+			case "2.20.0":
+				assert.Contains(t, string(rendered), "datakit-offline-windows-amd64-2.20.0.zip")
+			}
+		}
+	}
 }

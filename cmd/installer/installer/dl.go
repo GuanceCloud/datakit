@@ -32,10 +32,9 @@ func (args *InstallerArgs) DownloadFiles(to string) error {
 	if args.Proxy != "" {
 		u, err := url.Parse(args.Proxy)
 		if err != nil {
-			return err
+			return errors.New("invalid HTTP proxy configuration")
 		}
 		cliopt.ProxyURL = u
-		l.Infof("set proxy to %s ok", args.Proxy)
 	}
 
 	cli := httpcli.Cli(cliopt)
@@ -66,7 +65,7 @@ func (args *InstallerArgs) DownloadFiles(to string) error {
 	// Authenticate all required packages before replacing any installed file.
 	for i := range packages {
 		pkg := &packages[i]
-		cp.Infof("Downloading and verifying %s => %s\n", pkg.url, pkg.to)
+		cp.Infof("Downloading and verifying %s => %s\n", dl.DisplayURL(pkg.url), pkg.to)
 		var err error
 		pkg.file, err = dl.FetchVerified(cli, pkg.url, pkg.identity)
 		var statusErr *dl.HTTPStatusError
@@ -81,7 +80,7 @@ func (args *InstallerArgs) DownloadFiles(to string) error {
 		}
 		defer pkg.file.Close() //nolint:errcheck
 	}
-	cp.Infof("Downloading %s => %s\n", args.DistDataURL, to)
+	cp.Infof("Downloading %s => %s\n", dl.DisplayURL(args.DistDataURL), to)
 	if err := dl.DownloadResources(cli, args.DistDataURL, to, "data", true, args.FlagDownloadOnly); err != nil {
 		return err
 	}
@@ -122,13 +121,11 @@ func (args *InstallerArgs) DownloadFiles(to string) error {
 
 	if args.IPDBType != "" {
 		cp.Printf("\n")
-		baseURL := "https://" + args.DataKitBaseURL
-		if args.DistBaseURL != "" {
-			baseURL = "https://" + args.DistBaseURL
+		base, err := args.artifactBaseURL()
+		if err != nil {
+			return err
 		}
-
-		l.Debugf("get ipdb from %s", baseURL)
-		if _, err := cmds.InstallIPDB(baseURL, args.IPDBType); err != nil {
+		if _, err := cmds.InstallIPDB(base.String(), args.IPDBType); err != nil {
 			l.Warnf("install IPDB %s failed error: %s, please try later.", args.IPDBType, err.Error())
 			time.Sleep(1 * time.Second)
 		} else {

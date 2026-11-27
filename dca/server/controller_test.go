@@ -64,15 +64,17 @@ func TestForwardDatakitLogMessagesForwardsAndReportsErrors(t *testing.T) {
 			errCh <- forwardDatakitLogMessages(frontServerConn, datakitServerConn, ws.GetDatakitLogTailAction, done)
 		}()
 
-		payload := []byte("line-1")
+		payload := []byte("line-1 token=tkn_12c6private")
 		msg := ws.WebsocketMessage{
 			Action: ws.GetDatakitLogTailAction,
 			Data:   &ws.DCAResponse{Success: true, Code: 200, Content: &payload},
 		}
 		require.NoError(t, datakitClientConn.WriteMessage(websocket.TextMessage, msg.Bytes()))
+		payload = []byte("continuationf153\n")
+		require.NoError(t, datakitClientConn.WriteMessage(websocket.TextMessage, msg.Bytes()))
 		_, body, err := frontClientConn.ReadMessage()
 		require.NoError(t, err)
-		require.Equal(t, payload, body)
+		require.Equal(t, "line-1 token=******\n", string(body))
 		close(done)
 		require.NoError(t, <-errCh)
 	})

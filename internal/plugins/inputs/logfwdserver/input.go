@@ -12,6 +12,7 @@ package logfwdserver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"time"
@@ -22,9 +23,11 @@ import (
 	"github.com/GuanceCloud/cliutils/point"
 	"github.com/GuanceCloud/pipeline-go/lang"
 	gws "github.com/gobwas/ws"
+
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/goroutine"
 	dkio "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/logtail"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/logtail/jsonfields"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/ntp"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/pipeline"
@@ -93,13 +96,14 @@ func (ipt *Input) Terminate() {
 }
 
 type logMessage struct {
-	Source       string                 `json:"source"`
-	StorageIndex string                 `json:"storage_index"`
-	JSONAsFields bool                   `json:"json_as_fields"`
-	Pipeline     string                 `json:"pipeline"`
-	Tags         map[string]string      `json:"tags"`
-	Fields       map[string]interface{} `json:"fields"`
-	Log          string                 `json:"log"`
+	Source           string                 `json:"source"`
+	OutputCategories logtail.Outputs        `json:"output_categories,omitempty"`
+	StorageIndex     string                 `json:"storage_index"`
+	JSONAsFields     bool                   `json:"json_as_fields"`
+	Pipeline         string                 `json:"pipeline"`
+	Tags             map[string]string      `json:"tags"`
+	Fields           map[string]interface{} `json:"fields"`
+	Log              string                 `json:"log"`
 }
 
 func (ipt *Input) initializeServer() bool {
@@ -158,7 +162,6 @@ func (ipt *Input) setupConnectionHandler() {
 }
 
 func (ipt *Input) processLogMessage(msg logMessage) error {
-	feedName := ipt.buildFeedName(msg.Source, msg.StorageIndex)
 	tags := ipt.mergeTags(msg.Tags)
 
 	conversion := jsonfields.Conversion{}
@@ -170,19 +173,22 @@ func (ipt *Input) processLogMessage(msg logMessage) error {
 		return nil
 	}
 
-	err := ipt.feeder.Feed(point.Logging, points,
-		dkio.WithStorageIndex(msg.StorageIndex),
-		dkio.WithSource(feedName),
-		dkio.WithPipelineOption(&lang.LogOption{
-			ScriptMap: map[string]string{msg.Source: msg.Pipeline},
-		}),
-	)
-	if err != nil {
-		log.Error("failed to feed log message: %v", err)
-		return err
-	}
-
-	return nil
+	return msg.OutputCategories.Feed(points, func(category point.Category, batch []*point.Point) error {
+		storageIndex := ""
+		if category == point.Logging {
+			storageIndex = msg.StorageIndex
+		}
+		if err := ipt.feeder.Feed(category, batch,
+			dkio.WithStorageIndex(storageIndex),
+			dkio.WithSource(ipt.buildFeedName(msg.Source, storageIndex)),
+			dkio.WithPipelineOption(&lang.LogOption{
+				ScriptMap: map[string]string{msg.Source: msg.Pipeline},
+			}),
+		); err != nil {
+			return fmt.Errorf("feed log message to %s: %w", category, err)
+		}
+		return nil
+	})
 }
 
 func (ipt *Input) buildFeedName(source, storageIndex string) string {

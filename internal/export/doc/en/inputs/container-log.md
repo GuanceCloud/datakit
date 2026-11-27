@@ -46,6 +46,7 @@ If you want to customize the collection configuration, it can be done through ad
     "service" : "<your-service>",
     "pipeline": "<your-pipeline.p>",
     "storage_index": "<your-storage-index>",
+    "output_categories": ["logging"],
     "json_as_fields": false,
     "remove_ansi_escape_codes": false,
     "from_beginning"          : false,
@@ -67,6 +68,7 @@ Field explanations:
 | `path`                          | string                    | The configuration file path. If collecting logs from container internal files, it should be set as the path of the volume, which is accessible from outside the container. The default is not required when collecting `stdout/stderr`.                                                        |
 | `multiline_match`               | regular expression string | The pattern used for recognizing the first line of a [multiline log match](logging.md#multiline), e.g., `"multiline_match":"^\\d{4}"` indicates that the first line starts with four digits. In regular expression rules, `\d` represents a digit, and the preceding `\` is used for escaping. |
 | `pipeline`                      | string                    | The Pipeline script for processing the logs. The default value is the script name that matches the log source (`<source>.p`).                                                                                                                                                                  |
+| `output_categories` | string array | Defaults to `["logging"]`. Select `["security_logging"]` or both categories. Only `logging` uses the storage index. |
 | `storage_index`                 | string                    | Index name for log storage.                                                                                                                                                                                                                                                                    |
 | `json_as_fields`                | true/false                | Convert a JSON root object into log fields. Defaults to `false`. See [JSON Fields Mode](logging.md#json-as-fields).                                                                                                                                                                             |
 | `remove_ansi_escape_codes`      | true/false                | Enable ANSI codes removal.                                                                                                                                                                                                                                                                     |
@@ -74,6 +76,8 @@ Field explanations:
 | `from_beginning_threshold_size` | int                       | When a file is discovered, if the file size is less than this value, start reading from the beginning of the file, in bytes, default 20MB                                                                                                                                                      |
 | `character_encoding`            | string                    | The character encoding. If the encoding is incorrect, the data may not be viewable. Supported values are `utf-8`, `utf-16le`, `utf-16le`, `gbk`, `gb18030`, or an empty string. The default is empty.                                                                                          |
 | `tags`                          | key/value pairs           | Additional tags to be added. If there are duplicate keys, the value in this configuration will take precedence.                                                                                                                                                                                |
+
+If the container starts before its configuration is available, eligible stdout logs go to `logging`. A new rule applies to subsequent writes.
 
 `json_as_fields` currently works only in JSON log configurations supplied through container environment variables or Pod annotations/labels. ClusterLoggingConfig CRD does not support it yet.
 

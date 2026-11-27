@@ -8,6 +8,8 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -36,7 +38,7 @@ func startTestManager(t *testing.T) {
 	})
 }
 
-func replaceManagerState(t *testing.T, register chan *Client, unregister chan *Client, clients map[string]*Client, websocketConns map[string]chan *websocket.Conn) {
+func replaceManagerState(t *testing.T, register chan *Client, unregister chan *Client, clients map[string]*Client, websocketConns map[string]*pendingWebsocketConn) {
 	t.Helper()
 
 	oldRegister := Manager.Register
@@ -58,27 +60,29 @@ func replaceManagerState(t *testing.T, register chan *Client, unregister chan *C
 }
 
 func TestClientManagerWebsocketConnChannels(t *testing.T) {
-	manager := &ClientManager{WebsocketConns: map[string]chan *websocket.Conn{}}
-	ch := manager.initWebsocketConnChan("conn-chan")
+	parent := &Client{ID: "parent"}
+	manager := &ClientManager{Clients: map[string]*Client{parent.ID: parent}, WebsocketConns: map[string]*pendingWebsocketConn{}}
+	ch := manager.initWebsocketConnChan("conn-chan", parent)
 
 	serverConn, clientConn := newTestWebsocketPair(t)
 	defer serverConn.Close() //nolint:errcheck
 	defer clientConn.Close() //nolint:errcheck
 
-	require.NoError(t, manager.addWebsocketConnChan("conn-chan", serverConn))
+	require.NoError(t, manager.addWebsocketConnChan("conn-chan", serverConn, agentIdentity{}))
 	require.Same(t, serverConn, <-ch)
 
 	manager.deleteWebsocketConnChan("conn-chan")
 	_, ok := manager.WebsocketConns["conn-chan"]
 	require.False(t, ok)
 
-	require.Error(t, manager.addWebsocketConnChan("missing", serverConn))
+	require.Error(t, manager.addWebsocketConnChan("missing", serverConn, agentIdentity{}))
 	manager.deleteWebsocketConnChan("missing")
 }
 
-func TestClientManagerRejectsWebsocketConnWhenChannelIsFull(t *testing.T) {
-	manager := &ClientManager{WebsocketConns: map[string]chan *websocket.Conn{}}
-	ch := manager.initWebsocketConnChan("conn-chan")
+func TestClientManagerRejectsReusedWebsocketTicket(t *testing.T) {
+	parent := &Client{ID: "parent"}
+	manager := &ClientManager{Clients: map[string]*Client{parent.ID: parent}, WebsocketConns: map[string]*pendingWebsocketConn{}}
+	ch := manager.initWebsocketConnChan("conn-chan", parent)
 
 	firstServerConn, firstClientConn := newTestWebsocketPair(t)
 	defer firstServerConn.Close() //nolint:errcheck
@@ -87,9 +91,9 @@ func TestClientManagerRejectsWebsocketConnWhenChannelIsFull(t *testing.T) {
 	defer secondServerConn.Close() //nolint:errcheck
 	defer secondClientConn.Close() //nolint:errcheck
 
-	require.NoError(t, manager.addWebsocketConnChan("conn-chan", firstServerConn))
-	require.Error(t, manager.addWebsocketConnChan("conn-chan", secondServerConn))
+	require.NoError(t, manager.addWebsocketConnChan("conn-chan", firstServerConn, agentIdentity{}))
 	require.Same(t, firstServerConn, <-ch)
+	require.Error(t, manager.addWebsocketConnChan("conn-chan", secondServerConn, agentIdentity{}))
 }
 
 func TestClientManagerAction(t *testing.T) {
@@ -122,39 +126,23 @@ func TestClientManagerAction(t *testing.T) {
 	require.Nil(t, resp)
 }
 
-func TestDealNewWebsocketConnection(t *testing.T) {
-	replaceManagerState(t, Manager.Register, Manager.Unregister, Manager.Clients, map[string]chan *websocket.Conn{})
-
-	ch := Manager.initWebsocketConnChan("new-conn")
+func TestClosingPendingWebsocketTicketClosesUnusedConnection(t *testing.T) {
+	parent := &Client{ID: "parent"}
+	manager := &ClientManager{Clients: map[string]*Client{parent.ID: parent}, WebsocketConns: map[string]*pendingWebsocketConn{}}
+	manager.initWebsocketConnChan("new-conn", parent)
 	serverConn, clientConn := newTestWebsocketPair(t)
-	defer serverConn.Close() //nolint:errcheck
 	defer clientConn.Close() //nolint:errcheck
-
-	require.NoError(t, dealNewWebsocketConnection(serverConn, "new-conn"))
-	require.Same(t, serverConn, <-ch)
-
-	queuedServerConn, queuedClientConn := newTestWebsocketPair(t)
-	defer queuedServerConn.Close() //nolint:errcheck
-	defer queuedClientConn.Close() //nolint:errcheck
-	require.NoError(t, dealNewWebsocketConnection(queuedServerConn, "new-conn"))
-
-	fullServerConn, fullClientConn := newTestWebsocketPair(t)
-	defer fullClientConn.Close() //nolint:errcheck
-	require.Error(t, dealNewWebsocketConnection(fullServerConn, "new-conn"))
-	require.Error(t, fullServerConn.WriteMessage(websocket.TextMessage, []byte("closed")))
-	require.Same(t, queuedServerConn, <-ch)
-
-	rejectedServerConn, rejectedClientConn := newTestWebsocketPair(t)
-	defer rejectedClientConn.Close() //nolint:errcheck
-	require.Error(t, dealNewWebsocketConnection(rejectedServerConn, "missing"))
-	require.Error(t, rejectedServerConn.WriteMessage(websocket.TextMessage, []byte("closed")))
+	require.NoError(t, manager.addWebsocketConnChan("new-conn", serverConn, agentIdentity{}))
+	manager.deleteWebsocketConnChan("new-conn")
+	require.Error(t, serverConn.WriteMessage(websocket.TextMessage, []byte("closed")))
 }
 
 func TestGetNewWebsocketConn(t *testing.T) {
-	replaceManagerState(t, Manager.Register, Manager.Unregister, map[string]*Client{}, map[string]chan *websocket.Conn{})
+	replaceManagerState(t, Manager.Register, Manager.Unregister, map[string]*Client{}, map[string]*pendingWebsocketConn{})
 
 	dk := newTestDataKit("new-ws")
 	client := newTestClientForRequest()
+	client.ID = dk.ConnID
 	client.DataKit = dk
 	Manager.Clients[dk.ConnID] = client
 
@@ -169,10 +157,10 @@ func TestGetNewWebsocketConn(t *testing.T) {
 
 		serverConn, clientConn := newTestWebsocketPair(t)
 		clientSideConn = clientConn
-		Manager.addWebsocketConnChan(data.Query.Get(ws.HeaderNewWebSocketConnectionID), serverConn)
+		require.NoError(t, Manager.addWebsocketConnChan(data.Query.Get(ws.HeaderNewWebSocketConnectionID), serverConn, agentIdentity{}))
 	}()
 
-	conn, err := getNewWebsocketConn(dk, ws.GetDatakitLogTailAction)
+	conn, err := getNewWebsocketConn(context.Background(), dk, ws.GetDatakitLogTailAction, nil)
 	require.NoError(t, err)
 	require.NotNil(t, conn)
 	require.NoError(t, conn.Close())
@@ -180,8 +168,53 @@ func TestGetNewWebsocketConn(t *testing.T) {
 		require.NoError(t, clientSideConn.Close())
 	}
 
-	_, err = getNewWebsocketConn(newTestDataKit("missing-client"), ws.GetDatakitLogTailAction)
+	_, err = getNewWebsocketConn(context.Background(), newTestDataKit("missing-client"), ws.GetDatakitLogTailAction, nil)
 	require.Error(t, err)
+}
+
+func TestActiveLogConnectionsCloseWhenParentRetires(t *testing.T) {
+	for _, replace := range []bool{false, true} {
+		name := "exit"
+		if replace {
+			name = "replacement"
+		}
+		t.Run(name, func(t *testing.T) {
+			withTestDatakitDB(t)
+			main, _ := newTestWebsocketPair(t)
+			dk := newTestDataKit("host")
+			owner := &Client{ID: dk.ConnID, DataKit: dk, Socket: main, Close: make(chan interface{})}
+			replaceManagerState(t, make(chan *Client, 1), make(chan *Client, 1),
+				map[string]*Client{owner.ID: owner}, map[string]*pendingWebsocketConn{})
+
+			front, browser := newTestWebsocketPair(t)
+			upstreamTail, agentTail := newTestWebsocketPair(t)
+			upstreamDownload, agentDownload := newTestWebsocketPair(t)
+			_, err := owner.takeLogConnection(upstreamTail, front)
+			require.NoError(t, err)
+			_, err = owner.takeLogConnection(upstreamDownload, nil)
+			require.NoError(t, err)
+
+			if replace {
+				otherWorkspace := *dk
+				otherWorkspace.WorkspaceUUID = "new-workspace"
+				require.True(t, Manager.registerClient(&Client{
+					ID: owner.ID, DataKit: &otherWorkspace, replacementFor: owner,
+				}))
+			} else {
+				owner.Exit()
+			}
+
+			for _, conn := range []*websocket.Conn{browser, agentTail, agentDownload} {
+				require.NoError(t, conn.SetReadDeadline(time.Now().Add(time.Second)))
+				_, _, err := conn.ReadMessage()
+				require.Error(t, err)
+				var netErr net.Error
+				if errors.As(err, &netErr) {
+					require.False(t, netErr.Timeout(), "connection was not closed")
+				}
+			}
+		})
+	}
 }
 
 func TestClientReadAndWrite(t *testing.T) {
@@ -304,7 +337,7 @@ func TestClientReceiveMessageBranches(t *testing.T) {
 
 func TestClientManagerStartRegisterAndUnregister(t *testing.T) {
 	db := withTestDatakitDB(t)
-	replaceManagerState(t, make(chan *Client, 10), make(chan *Client, 10), map[string]*Client{}, map[string]chan *websocket.Conn{})
+	replaceManagerState(t, make(chan *Client, 10), make(chan *Client, 10), map[string]*Client{}, map[string]*pendingWebsocketConn{})
 
 	startTestManager(t)
 
@@ -410,7 +443,7 @@ func TestRegisterSkipsExitedClient(t *testing.T) {
 func TestExitMarksSessionExited(t *testing.T) {
 	unregister := make(chan *Client, 1)
 	replaceManagerState(t, make(chan *Client, 4), unregister,
-		map[string]*Client{}, map[string]chan *websocket.Conn{})
+		map[string]*Client{}, map[string]*pendingWebsocketConn{})
 
 	serverConn, clientConn := newTestWebsocketPair(t)
 	defer clientConn.Close() //nolint:errcheck
@@ -457,7 +490,7 @@ func TestWebsocketHandlerRejectsBadDatakitHeader(t *testing.T) {
 }
 
 func TestWebsocketHandlerRejectsWhenRegisterQueueIsFull(t *testing.T) {
-	replaceManagerState(t, make(chan *Client, 1), make(chan *Client, 1), map[string]*Client{}, map[string]chan *websocket.Conn{})
+	replaceManagerState(t, make(chan *Client, 1), make(chan *Client, 1), map[string]*Client{}, map[string]*pendingWebsocketConn{})
 	Manager.Register <- &Client{}
 
 	gin.SetMode(gin.TestMode)
@@ -473,7 +506,7 @@ func TestWebsocketHandlerRejectsWhenRegisterQueueIsFull(t *testing.T) {
 }
 
 func TestWebsocketHandlerUpgradeFailureAfterValidHeader(t *testing.T) {
-	replaceManagerState(t, make(chan *Client, 1), make(chan *Client, 1), map[string]*Client{}, map[string]chan *websocket.Conn{})
+	replaceManagerState(t, make(chan *Client, 1), make(chan *Client, 1), map[string]*Client{}, map[string]*pendingWebsocketConn{})
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
@@ -489,7 +522,7 @@ func TestWebsocketHandlerUpgradeFailureAfterValidHeader(t *testing.T) {
 
 func TestWebsocketHandlerAcceptsDatakitAndNewConnection(t *testing.T) {
 	db := withTestDatakitDB(t)
-	replaceManagerState(t, make(chan *Client, 1), make(chan *Client, 1), map[string]*Client{}, map[string]chan *websocket.Conn{"extra-conn": make(chan *websocket.Conn, 1)})
+	replaceManagerState(t, make(chan *Client, 1), make(chan *Client, 1), map[string]*Client{}, map[string]*pendingWebsocketConn{})
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
@@ -507,12 +540,18 @@ func TestWebsocketHandlerAcceptsDatakitAndNewConnection(t *testing.T) {
 	require.Equal(t, dk.ConnID, registered.ID)
 	require.Equal(t, ws.StatusRunning, registered.DataKit.Status)
 	require.NoError(t, db.Insert(registered.DataKit))
-	require.NoError(t, clientConn.Close())
+	defer clientConn.Close() //nolint:errcheck
+	Manager.Lock()
+	Manager.Clients[registered.ID] = registered
+	Manager.Unlock()
+	ch := Manager.initWebsocketConnChan("extra-conn", registered)
+	defer Manager.deleteWebsocketConnChan("extra-conn")
 
 	header = http.Header{}
 	header.Set(ws.HeaderNewWebSocketConnectionID, "extra-conn")
 	extraConn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/ws", header)
 	require.NoError(t, err)
-	require.NotNil(t, <-Manager.WebsocketConns["extra-conn"])
+	serverExtraConn := <-ch
+	require.NoError(t, serverExtraConn.Close())
 	require.NoError(t, extraConn.Close())
 }

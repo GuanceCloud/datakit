@@ -120,16 +120,22 @@ func TestUpgraderServiceFailures(t *T.T) {
 
 func TestUpgradeScriptFailureWithSpacesInPath(t *T.T) {
 	useCommandService(t, &commandService{installed: true, running: true})
+	t.Setenv("DK_DATAWAY", "https://dataway.example?token=fixture-dataway-token")
 	ext := ".sh"
+	body := "echo \"$DK_DATAWAY\" >&2\nexit 7\n"
 	if runtime.GOOS == "windows" {
 		ext = ".ps1"
+		body = "Write-Output $env:DK_DATAWAY\nexit 7\n"
 	}
 	dir := filepath.Join(t.TempDir(), "script directory with spaces")
 	require.NoError(t, os.MkdirAll(dir, 0o755))
 	script := filepath.Join(dir, "installer"+ext)
-	require.NoError(t, os.WriteFile(script, []byte("exit 7\n"), 0o644))
+	require.NoError(t, os.WriteFile(script, []byte(body), 0o644))
 	u := &upgraderImpl{c: &MainConfig{}}
-	require.ErrorContains(t, u.doUpgrade(script, ""), "exit abnormal")
+	err := u.doUpgrade(script, "")
+	require.ErrorContains(t, err, "exit abnormal")
+	require.ErrorContains(t, err, "https://dataway.example?token=******")
+	require.NotContains(t, err.Error(), "fixture-dataway-token")
 }
 
 func TestUpgraderKeepsAlreadyRunningDatakit(t *T.T) {

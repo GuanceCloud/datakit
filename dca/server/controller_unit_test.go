@@ -362,7 +362,7 @@ func TestLogHandlersRejectMissingDatakit(t *testing.T) {
 
 func TestDatakitLogDownloadHandlerStreamsBinary(t *testing.T) {
 	db := withTestDatakitDB(t)
-	replaceManagerState(t, Manager.Register, Manager.Unregister, map[string]*Client{}, map[string]chan *websocket.Conn{})
+	replaceManagerState(t, Manager.Register, Manager.Unregister, map[string]*Client{}, map[string]*pendingWebsocketConn{})
 
 	dk := newTestDataKit("download-log")
 	require.NoError(t, db.Insert(dk))
@@ -372,6 +372,7 @@ func TestDatakitLogDownloadHandlerStreamsBinary(t *testing.T) {
 
 	client := newTestClientForRequest()
 	client.DataKit = dk
+	client.ID = dk.ConnID
 	Manager.Clients[dk.ConnID] = client
 
 	done := make(chan struct{})
@@ -382,7 +383,7 @@ func TestDatakitLogDownloadHandlerStreamsBinary(t *testing.T) {
 		data := msg.Data.(*ActionData)
 		serverConn, clientConn := newTestWebsocketPair(t)
 		defer clientConn.Close() //nolint:errcheck
-		Manager.addWebsocketConnChan(data.Query.Get(ws.HeaderNewWebSocketConnectionID), serverConn)
+		require.NoError(t, Manager.addWebsocketConnChan(data.Query.Get(ws.HeaderNewWebSocketConnectionID), serverConn, agentIdentity{}))
 
 		_, body, err := clientConn.ReadMessage()
 		require.NoError(t, err)
@@ -442,7 +443,7 @@ func TestDatakitLogDownloadHandlerReportsDownstreamErrors(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			db := withTestDatakitDB(t)
-			replaceManagerState(t, Manager.Register, Manager.Unregister, map[string]*Client{}, map[string]chan *websocket.Conn{})
+			replaceManagerState(t, Manager.Register, Manager.Unregister, map[string]*Client{}, map[string]*pendingWebsocketConn{})
 
 			dk := newTestDataKit("download-error-" + strings.ReplaceAll(tc.name, " ", "-"))
 			require.NoError(t, db.Insert(dk))
@@ -452,6 +453,7 @@ func TestDatakitLogDownloadHandlerReportsDownstreamErrors(t *testing.T) {
 
 			client := newTestClientForRequest()
 			client.DataKit = dk
+			client.ID = dk.ConnID
 			Manager.Clients[dk.ConnID] = client
 
 			serverConn, clientConn := newTestWebsocketPair(t)
@@ -465,7 +467,7 @@ func TestDatakitLogDownloadHandlerReportsDownstreamErrors(t *testing.T) {
 					return
 				}
 				data := msg.Data.(*ActionData)
-				Manager.addWebsocketConnChan(data.Query.Get(ws.HeaderNewWebSocketConnectionID), serverConn)
+				require.NoError(t, Manager.addWebsocketConnChan(data.Query.Get(ws.HeaderNewWebSocketConnectionID), serverConn, agentIdentity{}))
 				if _, _, err := clientConn.ReadMessage(); err != nil {
 					result <- err
 					return
@@ -586,7 +588,7 @@ func TestDatakitLogDownloadHandlerRejectsUnavailableDatakitConnection(t *testing
 
 func TestWebsocketLogHandlerForwardsTailMessage(t *testing.T) {
 	db := withTestDatakitDB(t)
-	replaceManagerState(t, Manager.Register, Manager.Unregister, map[string]*Client{}, map[string]chan *websocket.Conn{})
+	replaceManagerState(t, Manager.Register, Manager.Unregister, map[string]*Client{}, map[string]*pendingWebsocketConn{})
 
 	dk := newTestDataKit("tail-log")
 	require.NoError(t, db.Insert(dk))
@@ -596,6 +598,7 @@ func TestWebsocketLogHandlerForwardsTailMessage(t *testing.T) {
 
 	client := newTestClientForRequest()
 	client.DataKit = dk
+	client.ID = dk.ConnID
 	Manager.Clients[dk.ConnID] = client
 
 	datakitSide := make(chan *websocket.Conn, 1)
@@ -605,7 +608,7 @@ func TestWebsocketLogHandlerForwardsTailMessage(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &msg))
 		data := msg.Data.(*ActionData)
 		serverConn, clientConn := newTestWebsocketPair(t)
-		Manager.addWebsocketConnChan(data.Query.Get(ws.HeaderNewWebSocketConnectionID), serverConn)
+		require.NoError(t, Manager.addWebsocketConnChan(data.Query.Get(ws.HeaderNewWebSocketConnectionID), serverConn, agentIdentity{}))
 		datakitSide <- clientConn
 	}()
 
@@ -631,7 +634,7 @@ func TestWebsocketLogHandlerForwardsTailMessage(t *testing.T) {
 	require.NoError(t, json.Unmarshal(body, &request))
 	require.Equal(t, ws.GetDatakitLogTailAction, request.Action)
 
-	payload := []byte("tail-line")
+	payload := []byte("tail-line\n")
 	require.NoError(t, clientConn.WriteMessage(websocket.TextMessage, (&ws.WebsocketMessage{
 		Action: ws.GetDatakitLogTailAction,
 		Data:   &ws.DCAResponse{Success: true, Code: 200, Content: &payload},
@@ -647,7 +650,7 @@ func TestWebsocketLogHandlerForwardsTailMessage(t *testing.T) {
 
 func TestWebsocketLogHandlerReturnsActionErrorsToFront(t *testing.T) {
 	db := withTestDatakitDB(t)
-	replaceManagerState(t, Manager.Register, Manager.Unregister, map[string]*Client{}, map[string]chan *websocket.Conn{})
+	replaceManagerState(t, Manager.Register, Manager.Unregister, map[string]*Client{}, map[string]*pendingWebsocketConn{})
 
 	dk := newTestDataKit("tail-error")
 	require.NoError(t, db.Insert(dk))
@@ -657,6 +660,7 @@ func TestWebsocketLogHandlerReturnsActionErrorsToFront(t *testing.T) {
 
 	client := newTestClientForRequest()
 	client.DataKit = dk
+	client.ID = dk.ConnID
 	Manager.Clients[dk.ConnID] = client
 
 	datakitSide := make(chan *websocket.Conn, 1)
@@ -666,7 +670,7 @@ func TestWebsocketLogHandlerReturnsActionErrorsToFront(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &msg))
 		data := msg.Data.(*ActionData)
 		serverConn, clientConn := newTestWebsocketPair(t)
-		Manager.addWebsocketConnChan(data.Query.Get(ws.HeaderNewWebSocketConnectionID), serverConn)
+		require.NoError(t, Manager.addWebsocketConnChan(data.Query.Get(ws.HeaderNewWebSocketConnectionID), serverConn, agentIdentity{}))
 		datakitSide <- clientConn
 	}()
 
@@ -707,7 +711,7 @@ func TestWebsocketLogHandlerDownstreamConnectionFailures(t *testing.T) {
 	require.Len(t, rows, 1)
 
 	t.Run("missing datakit client", func(t *testing.T) {
-		replaceManagerState(t, Manager.Register, Manager.Unregister, map[string]*Client{}, map[string]chan *websocket.Conn{})
+		replaceManagerState(t, Manager.Register, Manager.Unregister, map[string]*Client{}, map[string]*pendingWebsocketConn{})
 
 		router := gin.New()
 		router.GET("/api/datakit/ws/log", websocketLogHandler)
@@ -729,10 +733,11 @@ func TestWebsocketLogHandlerDownstreamConnectionFailures(t *testing.T) {
 	})
 
 	t.Run("downstream write failed", func(t *testing.T) {
-		replaceManagerState(t, Manager.Register, Manager.Unregister, map[string]*Client{}, map[string]chan *websocket.Conn{})
+		replaceManagerState(t, Manager.Register, Manager.Unregister, map[string]*Client{}, map[string]*pendingWebsocketConn{})
 
 		client := newTestClientForRequest()
 		client.DataKit = dk
+		client.ID = dk.ConnID
 		Manager.Clients[dk.ConnID] = client
 
 		datakitSide := make(chan *websocket.Conn, 1)
@@ -742,7 +747,7 @@ func TestWebsocketLogHandlerDownstreamConnectionFailures(t *testing.T) {
 			require.NoError(t, json.Unmarshal(raw, &msg))
 			data := msg.Data.(*ActionData)
 			serverConn, clientConn := newTestWebsocketPair(t)
-			Manager.addWebsocketConnChan(data.Query.Get(ws.HeaderNewWebSocketConnectionID), serverConn)
+			require.NoError(t, Manager.addWebsocketConnChan(data.Query.Get(ws.HeaderNewWebSocketConnectionID), serverConn, agentIdentity{}))
 			_ = clientConn.Close()
 			datakitSide <- clientConn
 		}()

@@ -24,6 +24,8 @@ monitor   :
 
 ## 配置 {#config}
 
+文件和 Socket 日志通过 `output_categories` 选择写入类别，默认 `["logging"]`，也可单选 `security_logging` 或同时指定两者。仅 `logging` 使用 `storage_index`。
+
 <!-- markdownlint-disable MD046 -->
 === "主机部署"
 

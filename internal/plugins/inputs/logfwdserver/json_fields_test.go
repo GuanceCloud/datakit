@@ -20,6 +20,7 @@ import (
 )
 
 type capturedLogfwdFeed struct {
+	category     point.Category
 	points       []*point.Point
 	storageIndex string
 	feedSource   string
@@ -30,7 +31,7 @@ type logfwdCaptureFeeder struct {
 }
 
 func (f *logfwdCaptureFeeder) Feed(
-	_ point.Category,
+	category point.Category,
 	points []*point.Point,
 	opts ...dkio.FeedOption,
 ) error {
@@ -41,6 +42,7 @@ func (f *logfwdCaptureFeeder) Feed(
 		}
 	}
 	f.feeds = append(f.feeds, capturedLogfwdFeed{
+		category:     category,
 		points:       points,
 		storageIndex: feedData.GetStorageIndex(),
 		feedSource:   feedData.GetFeedSource(),

@@ -18,7 +18,6 @@ import (
 	"github.com/GuanceCloud/cliutils/logger"
 	"github.com/GuanceCloud/cliutils/metrics"
 	"github.com/gin-gonic/gin"
-	"github.com/gorilla/websocket"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/goroutine"
 )
 
@@ -34,6 +33,7 @@ type ServerOptions struct {
 	DocURL                   string // Optional documentation root for private deployments.
 	OpenAPIURL               string // Deprecated: rejected to avoid silently using the former Guance API Key scheme.
 	OpenAPIToken             string // Deployment-owned OpenAPI administrator credential.
+	AgentCredentialsFile     string // Agent token digests and their registered node identities.
 	DatakitAIXBaseURL        string
 	StaticBaseURL            string
 	ConsoleAPIProxy          string
@@ -53,7 +53,7 @@ var Manager = ClientManager{
 	Register:       make(chan *Client, clientQueueSize),
 	Unregister:     make(chan *Client, clientQueueSize),
 	Clients:        make(map[string]*Client),
-	WebsocketConns: make(map[string]chan *websocket.Conn),
+	WebsocketConns: make(map[string]*pendingWebsocketConn),
 }
 
 const clientQueueSize = 2048

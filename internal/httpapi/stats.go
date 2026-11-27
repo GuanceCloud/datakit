@@ -99,6 +99,7 @@ type Stats struct {
 
 	COSendPts uint64 `json:"CO_send_pts"`
 	ESendPts  uint64 `json:"E_send_pts"`
+	SLSendPts uint64 `json:"SL_send_pts"`
 	LSendPts  uint64 `json:"L_send_pts"`
 	MSendPts  uint64 `json:"M_send_pts"`
 	NSendPts  uint64 `json:"N_chan_pts"`
@@ -110,6 +111,7 @@ type Stats struct {
 
 	COFailPts uint64 `json:"CO_fail_pts"`
 	EFailPts  uint64 `json:"E_fail_pts"`
+	SLFailPts uint64 `json:"SL_fail_pts"`
 	LFailPts  uint64 `json:"L_fail_pts"`
 	MFailPts  uint64 `json:"M_fail_pts"`
 	NFailPts  uint64 `json:"N_fail_pts"`
@@ -286,6 +288,23 @@ func GetStats() (*DatakitStats, error) {
 
 		if name == "datakit_cpu_usage" && len(pts) == 1 {
 			stats.DatakitRuntimeInfo.CPUUsage = fmt.Sprintf("%.2f", pts[0].GetGauge().GetValue())
+			continue
+		}
+
+		if name == "datakit_io_security_logging_upload_points_total" {
+			for _, pt := range pts {
+				for _, label := range pt.GetLabel() {
+					if label.GetName() != "result" {
+						continue
+					}
+					switch label.GetValue() {
+					case "accepted":
+						stats.IOStats.SLSendPts = uint64(pt.GetCounter().GetValue())
+					case "failed":
+						stats.IOStats.SLFailPts = uint64(pt.GetCounter().GetValue())
+					}
+				}
+			}
 			continue
 		}
 

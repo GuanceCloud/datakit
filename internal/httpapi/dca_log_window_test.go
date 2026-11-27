@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	ws "gitlab.jiagouyun.com/cloudcare-tools/datakit/dca/websocket"
 )
 
 func testLogFile(t *testing.T, text string) *os.File {
@@ -109,7 +111,7 @@ func TestLogPageBoundsReadsAndHandlesEmptyOrPartialFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !page.Limited || len(page.Text) > int(maxLogPageBytes) || !page.HasMore {
+	if !page.Limited || len(page.Text) > ws.MaxLogPageBytes || !page.HasMore {
 		t.Fatal("page read limit not applied")
 	}
 	if err := file.Truncate(1); err != nil {

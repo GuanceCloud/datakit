@@ -448,8 +448,9 @@ func (ipt *Input) Run() {
 func (ipt *Input) setup() {
 	log = logger.SLogger(inputName)
 
-	ipt.pause = atomic.Bool{}
-	ipt.semStop = cliutils.NewSem()
+	if ipt.semStop == nil {
+		ipt.semStop = cliutils.NewSem()
+	}
 	defTags = ipt.Tags
 }
 

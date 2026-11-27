@@ -30,6 +30,7 @@ func (d *KVs) Setup(category point.Category, pt *point.Point) {
 		point.DialTesting,
 		point.Network,
 		point.KeyEvent,
+		point.SecurityLogging,
 		point.RUM:
 
 		// set measurement name as tag `source'

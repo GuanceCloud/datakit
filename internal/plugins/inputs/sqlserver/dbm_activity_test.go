@@ -58,7 +58,8 @@ func TestCollectDbmActivityBlocking(t *testing.T) {
 	ipt.db = db
 	ipt.MajorVersion = 2019
 	ipt.Dbm.Activity.Enabled = true
-	ipt.feeder = dkio.NewMockedFeeder()
+	feeder := dkio.NewMockedFeeder()
+	ipt.feeder = feeder
 	ipt.dbmColumnsCache["sys.dm_exec_requests"] = expectedDbmActivityColumns
 
 	query, err := ipt.buildActivityQueryWithColumns(context.Background(), ipt.Dbm.Activity.DmExecSessionsRowLimit)
@@ -74,6 +75,7 @@ func TestCollectDbmActivityBlocking(t *testing.T) {
 		AddRow(70, "SELECT 7", -3, "suspended").
 		AddRow(80, "SELECT 8", -4, "suspended").
 		AddRow(90, "SELECT 9", -5, "suspended")
+	mock.ExpectQuery(regexp.QuoteMeta(dbmConnectionQuery)).WillReturnRows(sqlmock.NewRows([]string{"connections"}))
 	mock.ExpectQuery(regexp.QuoteMeta(query)).WillReturnRows(active)
 	idle := sqlmock.NewRows([]string{
 		"now", "user_name", "last_request_start_time", "id", "database_name", "session_status",
@@ -82,12 +84,25 @@ func TestCollectDbmActivityBlocking(t *testing.T) {
 	}).AddRow("2026-10-27T10:00:00Z", "user", time.Date(2026, 10, 27, 9, 0, 0, 0, time.UTC),
 		10, "testdb", "sleeping", "UPDATE users SET name = 'test'", nil, nil, "server", nil, nil, nil, nil, true, nil)
 	mock.ExpectQuery(regexp.QuoteMeta(ipt.buildIdleBlockingSessionsQuery([]int64{10}))).WillReturnRows(idle)
-	mock.ExpectQuery(regexp.QuoteMeta(dbmConnectionQuery)).WillReturnRows(sqlmock.NewRows([]string{"connections"}))
 
 	pts, err := ipt.collectDbmActivity(time.Second, time.Now())
 	require.NoError(t, err)
 	require.NoError(t, mock.ExpectationsWereMet())
 	require.Len(t, pts, 9)
+	sessionPoints, err := feeder.AnyPoints(time.Second)
+	require.NoError(t, err)
+	want := map[string]int64{}
+	for _, pt := range pts {
+		want[pt.GetTag("database_name")]++
+	}
+	got := map[string]int64{}
+	for _, pt := range sessionPoints {
+		require.Equal(t, metricNameSQLServerDbmSession, pt.Name())
+		count, ok := pt.Get("session_group_count").(int64)
+		require.True(t, ok)
+		got[pt.GetTag("database_name")] += count
+	}
+	require.Equal(t, want, got)
 	for _, pt := range pts {
 		fields := pt.Fields()
 		sid := fields.Get("session_id").Raw().(int64)
@@ -107,6 +122,37 @@ func TestCollectDbmActivityBlocking(t *testing.T) {
 			assert.NotEmpty(t, fields.Get("exec_id").GetS())
 		}
 	}
+}
+
+func TestCollectConnectionsWithoutActivity(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close() //nolint:errcheck
+	ipt := defaultInput()
+	ipt.db = db
+	ipt.MajorVersion = 2019
+	ipt.Dbm.Activity.Enabled = true
+	feeder := dkio.NewMockedFeeder()
+	ipt.feeder = feeder
+	ipt.dbmColumnsCache["sys.dm_exec_requests"] = expectedDbmActivityColumns
+	query, err := ipt.buildActivityQueryWithColumns(context.Background(), ipt.Dbm.Activity.DmExecSessionsRowLimit)
+	require.NoError(t, err)
+	mock.ExpectQuery(regexp.QuoteMeta(dbmConnectionQuery)).WillReturnRows(
+		sqlmock.NewRows([]string{"database_name", "user_name", "status", "connections"}).
+			AddRow("master", "app", "sleeping", 10).
+			AddRow("orders", "app", "sleeping", 3))
+	mock.ExpectQuery(regexp.QuoteMeta(query)).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	activity, err := ipt.collectDbmActivity(time.Second, time.Now())
+	require.NoError(t, err)
+	require.Empty(t, activity)
+	require.NoError(t, mock.ExpectationsWereMet())
+	pts, err := feeder.AnyPoints(time.Second)
+	require.NoError(t, err)
+	require.Len(t, pts, 2)
+	assert.Equal(t, metricNameSQLServerDbmConnection, pts[0].Name())
+	assert.Equal(t, "master", pts[0].GetTag("database_name"))
+	assert.Equal(t, int64(10), pts[0].Get("connection_count"))
 }
 
 func TestDbmActivityExecutionID(t *testing.T) {

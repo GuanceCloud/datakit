@@ -2,6 +2,37 @@
 
 <!-- cspell:ignore upgrader undercounted unsampled uninstallation tablespaces -->
 
+## 2.20.0(2026/11/27) {#cl-2.20.0}
+
+This release adds security log ingestion, slot-based EdgeFlow routing, and complete offline installation bundles. It also fixes container collection and leader election issues.
+
+### New Features {#cl-2.20.0-new}
+
+- Added the `security_logging` category and `/v1/write/security_logging` endpoint. File, socket, and container logs default to regular logs and can use security logs or both categories (#3400, #3426)
+- logfwd can route security logs by rule. Upgrade DataKit to 2.20.0 before enabling this feature. If you distribute rules through `ClusterLoggingConfig`, also update the CRD and upgrade to Datakit-Operator v1.10.1 (#3427)
+- DataKit can discover EdgeFlow slots through a single stable address and send tail-sampling traffic and writes with a shard key directly to the slot owner. This option is disabled by default (#3429)
+- Added cumulative disk read and write byte counts for containers running on containerd (#3295)
+- `zabbix_exporter` can read metadata from PostgreSQL and authenticate with the Zabbix 7.x API (#3391)
+- SQL Server now reports database status, recovery mode, and space usage for data and log files. Connection counts also include sessions when no active queries are found (#3399)
+- DCA can authenticate Agent connections and bind them to a workspace. Before enabling authentication, upgrade DCA to 0.6.0, then update DataKit in containers and `dk_upgrader` on hosts. Verify that each node can connect over WSS (#3402)
+- Added offline ZIP bundles by platform and version. One download includes the installer, DataKit, Upgrader, and the required signature files (#3432)
+
+### Bug Fixes {#cl-2.20.0-fix}
+
+- Fixed election-enabled inputs running on followers after a Git configuration reload. `promsd` also resumes scraping unchanged targets when the node regains leadership (#3430)
+- Fixed `kubernetesprometheus` failing to start cluster-level collection when global election was disabled (#3431)
+- Fixed Docker network traffic counters reporting zero and DataKit failing to locate some container log files when running in a Pod (#3334)
+- Fixed an OpenTelemetry shutdown error in gRPC-only mode and a startup attempt after worker configuration failed (#3417)
+- Fixed token exposure in installer output, logs, and diagnostic files. Fixed `dk_upgrader` downloads from mirror URLs containing query parameters (#3397)
+
+### Compatibility Adjustments {#cl-2.20.0-brk}
+
+- Beacon security findings moved from `E::event` to `SL::beacon_security`. Update queries and alerts. Senders must provide `time_unix_nano` and a string `event_id` attribute (#3398)
+- Go profiling through Kubernetes Pod discovery now uploads a raw snapshot on the first capture. See the [migration guide](../integrations/profile-go.md#kubernetes-large-heap) if you use legacy emergency triggers or rely on `profiling_metrics` from these captures (#3389)
+- The container multiline environment mapping now evaluates source globs in order. An invalid glob causes the whole mapping to be ignored. Use TOML for literal source names (#3381)
+
+---
+
 ## 2.19.2(2026/11/19) {#cl-2.19.2}
 
 This release includes the following fixes and compatibility change.

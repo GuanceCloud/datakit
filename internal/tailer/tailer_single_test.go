@@ -8,6 +8,7 @@ package tailer
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -36,7 +37,7 @@ func TestNewTailerSingle(t *testing.T) {
 	assert.Equal(t, "test-source", single.config.source)
 	assert.NotNil(t, single.log)
 	assert.NotNil(t, single.extraTags)
-	assert.NotNil(t, single.updateChan)
+	assert.NotNil(t, single.updates.pending)
 }
 
 // TestSingleRun 测试 Single 的运行
@@ -45,6 +46,7 @@ func TestSingleRun(t *testing.T) {
 	tmpFile, err := os.CreateTemp("", "test-*.log")
 	require.NoError(t, err)
 	defer os.Remove(tmpFile.Name())
+	require.NoError(t, tmpFile.Close())
 
 	opts := []Option{
 		WithSource("test-source"),
@@ -57,16 +59,18 @@ func TestSingleRun(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 
-	// 运行 tailer
+	runCtx := single.PrepareRun(ctx)
+	done := make(chan struct{})
 	go func() {
-		single.Run(ctx)
+		defer close(done)
+		single.Run(runCtx)
 	}()
 
-	// 等待上下文超时
-	<-ctx.Done()
-
-	// 验证 tailer 已停止
-	assert.NotNil(t, single.cancelFunc)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("tailer did not stop")
+	}
 }
 
 // TestSingleClose 测试 Single 的关闭
@@ -130,6 +134,24 @@ func TestSingleCloseReadsToEOF(t *testing.T) {
 }
 
 // TestSingleUpdateOptions 测试更新选项
+func TestSingleFlushesMultilineOnOptionsUpdate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.log")
+	require.NoError(t, os.WriteFile(path, []byte("BEGIN first\ncontinued\n"), 0o600))
+	feeder := dkio.NewMockedFeeder()
+	single, err := NewTailerSingle(path, WithSource("old"), WithFromBeginning(true), WithFeeder(feeder),
+		EnableMultiline(true), WithMultilinePattern("^BEGIN "))
+	require.NoError(t, err)
+	defer single.closeFile()
+	require.NoError(t, single.readOnce())
+
+	single.handleConfigUpdate([]Option{WithSource("new"), WithFeeder(feeder)})
+	points, err := feeder.NPoints(1, time.Second)
+	require.NoError(t, err)
+	require.Len(t, points, 1)
+	require.Equal(t, "old", points[0].Name())
+	require.Contains(t, points[0].Get("message"), "continued")
+}
+
 func TestSingleUpdateOptions(t *testing.T) {
 	// 创建临时文件
 	tmpFile, err := os.CreateTemp("", "test-*.log")
@@ -152,10 +174,14 @@ func TestSingleUpdateOptions(t *testing.T) {
 		WithMaxMultilineLength(2048),
 	}
 
+	single.UpdateOptions([]Option{WithSource("superseded")})
 	single.UpdateOptions(newOpts)
-
-	// 验证更新选项已发送到通道
-	assert.NotNil(t, single.updateChan)
+	select {
+	case pending := <-single.updates.pending:
+		require.Equal(t, "updated-source", buildConfig(pending).source)
+	default:
+		t.Fatal("latest options were not queued")
+	}
 
 	// 注意：UpdateOptions 只是发送到通道，不会立即更新配置
 	// 实际的配置更新需要在 Run 方法中处理

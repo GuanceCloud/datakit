@@ -359,13 +359,14 @@ production_mac: deps
 ip2isp:
 	$(call build_ip2isp)
 
-build_dca_web:
+.PHONY: dca_web_deps build_dca_web
+dca_web_deps:
+	cd dca && npm ci --registry=http://registry.npmmirror.com --disturl=http://npmmirror.com/dist --unsafe-perm
+	cd dca/web && npm ci --registry=http://registry.npmmirror.com --disturl=http://npmmirror.com/dist --unsafe-perm
+
+build_dca_web: dca_web_deps
 	mkdir -p $(DIST_DIR)
-	cd dca && npm ci --registry=http://registry.npmmirror.com --disturl=http://npmmirror.com/dist --unsafe-perm && \
-	cd web && npm ci --registry=http://registry.npmmirror.com --disturl=http://npmmirror.com/dist --unsafe-perm && \
-	cp src/config/config.${BRAND}.ts src/config.ts && \
-	npm run build \
-  cd ../..
+	cd dca/web && cp src/config/config.$(BRAND).ts src/config.ts && npm run build
 
 build_dca: deps build_dca_web
 	@echo "===== building $(BRAND).dca ====="

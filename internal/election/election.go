@@ -11,9 +11,8 @@ import (
 	"fmt"
 	"io"
 
-	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/goroutine"
-
 	"github.com/GuanceCloud/cliutils/logger"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/goroutine"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs"
 )
 
@@ -26,8 +25,14 @@ var (
 	log            = logger.DefaultSLogger("dk-election")
 	CurrentElected = "<checking...>"
 
-	chStatus = make(chan ElectionStatus) // blocking
+	currentElection *leaderElection // Set at startup before Git sync and HTTP reloads start.
+	chStatus        = make(chan statusRequest)
 )
+
+type statusRequest struct {
+	status ElectionStatus
+	done   chan struct{}
+}
 
 type Puller interface {
 	Election(namespace, id string, reqBody io.Reader) ([]byte, error)
@@ -44,7 +49,8 @@ func SetLog() {
 
 func Start(opts ...ElectionOption) {
 	instance := prepareElection(opts...)
-	if instance == nil {
+	currentElection = instance
+	if instance == nil || instance.status == StatusBanned {
 		return
 	}
 	g := goroutine.G("election")
@@ -73,10 +79,10 @@ func prepareElection(opts ...ElectionOption) *leaderElection {
 		return nil
 	}
 
-	instance := newLeaderElection(&opt, inputs.GetElectionInputs())
+	instance := newLeaderElection(&opt, inputs.PrepareElectionInputs())
 	// Send the initial pause before the caller starts inputs, including when
 	// the name whitelist rejects this node below.
-	instance.pausePlugins()
+	instance.setPluginsRunning(false)
 
 	isBanned := len(opt.nodeWhitelist) != 0
 	for _, v := range opt.nodeWhitelist {
@@ -89,7 +95,8 @@ func prepareElection(opts ...ElectionOption) *leaderElection {
 		status := StatusBanned
 		electionStatusVec.WithLabelValues(CurrentElected, opt.id, opt.namespace, status.String()).Set(float64(status))
 		log.Info("node is not whitelisted.")
-		return nil
+		instance.status = status
+		return instance
 	}
 
 	log.Infof("election provider=%s namespace=%q id=%q", opt.provider, opt.namespace, opt.id)
@@ -97,9 +104,26 @@ func prepareElection(opts ...ElectionOption) *leaderElection {
 	return instance
 }
 
+// DetachInputs revokes leadership while the old collectors can still handle Pause.
+func DetachInputs() {
+	if currentElection != nil {
+		currentElection.detachPlugins()
+	}
+}
+
+// ReloadInputs applies the current leadership before the new collectors start.
+func ReloadInputs() error {
+	if currentElection != nil {
+		return currentElection.replacePlugins(inputs.PrepareElectionInputs())
+	}
+	return nil
+}
+
 func SetStatus(s ElectionStatus) error {
+	req := statusRequest{status: s, done: make(chan struct{})}
 	select {
-	case chStatus <- s:
+	case chStatus <- req:
+		<-req.done
 		return nil
 	default:
 		return fmt.Errorf("busy or election not enabled")

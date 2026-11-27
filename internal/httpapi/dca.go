@@ -515,7 +515,7 @@ func startDCA(hs *httpServerConf) {
 
 		dk := getDatakitData()
 		dk.Config = config.Cfg.DCARegistrationConfig()
-		if client, err := ws.NewClient(
+		if client, err := ws.NewAgentClient(
 			ws.WithWebsocketAddress(hs.dcaConfig.WebsocketServer),
 			ws.WithLogger(l),
 			ws.WithDataKit(dk),

@@ -35,7 +35,7 @@ func newHandoffServer(t *testing.T) (*DB, func(*ws.DataKit, bool) *handoffPeer) 
 	t.Helper()
 	db := withTestDatakitDB(t)
 	replaceManagerState(t, make(chan *Client, 2048), make(chan *Client, 2048),
-		map[string]*Client{}, map[string]chan *websocket.Conn{})
+		map[string]*Client{}, map[string]*pendingWebsocketConn{})
 	startTestManager(t)
 	gin.SetMode(gin.TestMode)
 	router := gin.New()

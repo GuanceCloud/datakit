@@ -11,8 +11,10 @@ import (
 
 	"github.com/GuanceCloud/cliutils/point"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs/opentelemetry"
 )
 
 func Test_exportMetaInfo(t *testing.T) {
@@ -758,7 +760,8 @@ func (*mockInputDemo) SampleMeasurement() []inputs.Measurement {
 		&mockDemoMetric{},
 		&mockDemoMetric2{},
 		&mockDemoObj{},
-		&mockDemoLog{},
+		&mockDemoLog{category: point.Logging},
+		&mockDemoLog{category: point.SecurityLogging},
 		&mockDemoMetric0Field{},
 		&mockDemoMetric0Tag{},
 	}
@@ -768,7 +771,7 @@ type (
 	mockDemoMetric       struct{}
 	mockDemoMetric2      struct{}
 	mockDemoObj          struct{}
-	mockDemoLog          struct{}
+	mockDemoLog          struct{ category point.Category }
 	mockDemoMetric0Field struct{}
 	mockDemoMetric0Tag   struct{}
 )
@@ -910,7 +913,7 @@ func (m *mockDemoObj) Info() *inputs.MeasurementInfo {
 func (m *mockDemoLog) Info() *inputs.MeasurementInfo {
 	return &inputs.MeasurementInfo{
 		Name: "demo-log",
-		Cat:  point.Logging,
+		Cat:  m.category,
 		Desc: "这是一个日志的 demo(**务必加上每个指标集的描述**)",
 		Tags: map[string]interface{}{
 			"tag_a": &inputs.TagInfo{Desc: "示例 tag A"},
@@ -1052,5 +1055,41 @@ func (*mockError02Measurement) Info() *inputs.MeasurementInfo {
 		Fields: map[string]interface{}{
 			"message": &inputs.FieldInfo{DataType: inputs.String, Unit: inputs.UnknownUnit, Desc: "Summary of all host information"},
 		},
+	}
+}
+
+func TestSecurityLoggingExportMetadata(t *testing.T) {
+	data, err := doExportMetaInfo(map[string]inputs.Creator{
+		"mockDemo": func() inputs.Input { return &mockInputDemo{} },
+	})
+	require.NoError(t, err)
+	var out outputMetaInfo
+	require.NoError(t, json.Unmarshal(data, &out))
+	require.Equal(t, "mockDemo", out.SLMetaInfo["demo-log"].From)
+	require.Equal(t, "mockDemo", out.LMetaInfo["demo-log"].From)
+}
+
+func TestBeaconSecurityExportMetadata(t *testing.T) {
+	data, err := doExportMetaInfo(map[string]inputs.Creator{
+		"opentelemetry": func() inputs.Input { return &opentelemetry.Input{} },
+	})
+	require.NoError(t, err)
+	var out map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(data, &out))
+	var sl map[string]metaInfoMeasurementJSON
+	require.NoError(t, json.Unmarshal(out["security_logging"], &sl))
+	m := sl["beacon_security"]
+	require.Equal(t, "opentelemetry", m.From)
+	for _, tag := range []string{"source", "service", "service_namespace", "env", "service_version", "runtime_id", "runtime_language", "runtime_implementation", "rule", "event_name", "attack_evidence_status", "event_class", "tenant_id", "action", "target_type", "outcome", "status", "severity"} {
+		require.Contains(t, m.Tags, tag)
+		require.NotContains(t, m.Fields, tag)
+	}
+	require.NotContains(t, m.Tags, "message")
+	require.Equal(t, "int", m.Fields["fingerprint_version"].(map[string]any)["data_type"])
+	for _, field := range []string{"message", "event_id", "actor", "ip", "target", "span_id", "attack_evidence", "request", "sink", "instance_id", "observed_at", "precision", "finding_id", "occurrence_id", "trace_id", "attack_evidence_reason"} {
+		require.Equal(t, "string", m.Fields[field].(map[string]any)["data_type"], field)
+	}
+	for _, field := range []string{"evidence_sampled", "collection_complete"} {
+		require.Equal(t, "bool", m.Fields[field].(map[string]any)["data_type"], field)
 	}
 }

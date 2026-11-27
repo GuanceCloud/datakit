@@ -87,6 +87,12 @@ spec:
                         type: boolean
                       path:
                         type: string
+                      output_categories:
+                        type: array
+                        minItems: 1
+                        items:
+                          type: string
+                          enum: ["logging", "security_logging"]
                       storage_index:
                         type: string
                       service:
@@ -116,7 +122,7 @@ spec:
       - logging
 ```
 
-应用 CRD：
+应用 CRD。已安装旧版定义的集群也需执行此步骤才能使用 `output_categories`。
 
 ```bash
 kubectl apply -f clusterloggingconfig-crd.yaml
@@ -150,6 +156,7 @@ spec:
     - source: "nginx-access"
       type: "file"
       service: "nginx-logging"
+      output_categories: ["logging", "security_logging"]
       path: "/var/log/nginx/access.log"
       pipeline: "nginx-access.p"
       tags:
@@ -210,6 +217,7 @@ selector:
 | `path`                          | string            | 条件必填 | 日志文件路径（支持 glob 模式），type=file 时必填                                                                     | `"/var/log/nginx/*.log"`                       |
 | `multiline_match`               | string            | 否       | 多行日志起始行的正则表达式                                                                                           | `"^\\d{4}-\\d{2}-\\d{2}"`                      |
 | `pipeline`                      | string            | 否       | 日志解析管道配置文件名称                                                                                             | `"nginx-access.p"`                             |
+| `output_categories` | string[] | 否 | 日志写入类别，默认 `["logging"]`。通过 Datakit-Operator 下发给 logfwd 时，需按 [logfwd 配置说明](logfwd.md#config-1-86-0-log-configs) 升级相关组件。 | `["logging", "security_logging"]` |
 | `storage_index`                 | string            | 否       | 日志存储的索引名称                                                                                                   | `"app-logs"`                                   |
 | `remove_ansi_escape_codes`      | boolean           | 否       | 是否删除日志数据的颜色字符                                                                                           | `false`                                        |
 | `from_beginning`                | boolean           | 否       | 是否从文件首部采集日志                                                                                               | `false`                                        |

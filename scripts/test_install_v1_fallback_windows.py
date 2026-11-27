@@ -1,6 +1,7 @@
 """Offline routing tests. Set POWERSHELL to pwsh or powershell.exe."""
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -17,6 +18,7 @@ class WindowsFallbackTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             script = TEMPLATE.read_text().split('$x = [Environment]::GetEnvironmentVariable("DK_HOSTNAME")', 1)[0]
+            script = re.sub(r'{{range \.ArtifactPublicKeys}}.*?{{end}}', '', script, flags=re.S)
             script = script.replace('$domain = @(', '''
 function remove-host { param($filename, $hostname) }
 function Add-Content { param($Path, $Value, [switch]$Force) Write-Output "HOSTMAP:$Value" }
@@ -30,9 +32,9 @@ function Set-ExecutionPolicy {}
 function Import-Module {}
 function Start-BitsTransfer {
     param($Source, $Destination, $ErrorAction, $ProxyUsage, $ProxyList)
-    Write-Output "DOWNLOAD_PROXY:$ProxyUsage|$ProxyList"
     Set-Content -Path $env:TEST_DOWNLOAD_URL -Value $Source
-    if ($env:TEST_DOWNLOAD_FAIL -eq '1') { throw 'download failed' }
+    if ($env:TEST_DOWNLOAD_FAIL -eq '1') { throw "download failed $ProxyList $Source" }
+    Write-Output "DOWNLOAD_PROXY:$ProxyUsage|$ProxyList"
     if ($env:TEST_EMPTY -eq '1') {
         Set-Content -Path $Destination -Value '' -NoNewline
     } else {
@@ -41,7 +43,8 @@ function Start-BitsTransfer {
 }
 '''
             child = '''
-Write-Output "CHILD:$env:DK_INSTALLER_BASE_URL|$env:DK_DATAWAY|$env:DK_UPGRADE"
+Set-Content $env:TEST_CHILD_STATE "$env:DK_INSTALLER_BASE_URL|$env:DK_DATAWAY|$env:DK_UPGRADE"
+Write-Output "CHILD:$env:DK_INSTALLER_BASE_URL|$env:DK_DATAWAY|$env:DK_UPGRADE|$env:DK_GIT_URL"
 if ($env:TEST_THROW -eq '1') { throw 'installation failed' }
 if ($env:TEST_WRITE_ERROR -eq '1') { Write-Error 'installation failed'; Write-Output 'must not reach cleanup' }
 if ($env:TEST_NATIVE_FAIL -eq '1') {
@@ -56,12 +59,14 @@ if ($env:TEST_NATIVE_FAIL -eq '1') {
             env = {k: v for k, v in os.environ.items()
                    if not k.startswith('DK_') and not k.lower().endswith('_proxy')}
             env.update(TEMP=str(root), TEST_OS_MAJOR='6', TEST_CHILD_EXIT='0',
-                       TEST_DOWNLOAD_URL=str(root / 'url'), TEST_CHILD_SCRIPT=str(root / 'child.ps1'))
+                       TEST_CHILD_STATE=str(root / 'child-state'), TEST_DOWNLOAD_URL=str(root / 'url'), TEST_CHILD_SCRIPT=str(root / 'child.ps1'))
             env.update(variables)
             result = subprocess.run([POWERSHELL, '-NoProfile', '-File', str(root / 'test.ps1')],
                                     env=env, capture_output=True, text=True)
             url = (root / 'url').read_text(encoding='utf-8-sig').strip() if (root / 'url').exists() else ''
             self.assertEqual(list(root.glob('dk-v1-*')), [], result.stderr)
+            if 'TEST_EXPECT_CHILD' in variables:
+                self.assertEqual((root / 'child-state').read_text(encoding='utf-8-sig').strip(), variables['TEST_EXPECT_CHILD'])
             return result, url
 
     def test_disabled(self):
@@ -80,11 +85,21 @@ if ($env:TEST_NATIVE_FAIL -eq '1') {
         for upgrade in ('', '0', '1'):
             result, url = self.run_script(DK_ALLOW_V1_FALLBACK='1', DK_UPGRADE=upgrade,
                 DK_INSTALLER_BASE_URL='https://mirror.example/nested/datakit-v2/',
-                DK_DATAWAY='https://dataway.example?token=test')
+                DK_DATAWAY='https://dataway.example?token=test',
+                TEST_EXPECT_CHILD='https://mirror.example/nested/datakit|https://dataway.example?token=test|' + upgrade)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(url, 'https://mirror.example/nested/datakit/install.ps1')
-            self.assertIn('CHILD:https://mirror.example/nested/datakit|https://dataway.example?token=test|' + upgrade, result.stdout)
+            self.assertNotIn('token=test', result.stdout + result.stderr)
             self.assertNotIn('CONTINUE', result.stdout)
+
+    def test_mirror_token(self):
+        base = 'https://mirror.example/datakit-v2?token=fixture-download-token'
+        for failure, status in [('0', 0), ('1', 1)]:
+            result, url = self.run_script(DK_INSTALLER_BASE_URL=base, DK_ALLOW_V1_FALLBACK='1',
+                                          TEST_DOWNLOAD_FAIL=failure)
+            self.assertEqual(result.returncode, status)
+            self.assertEqual(url, 'https://mirror.example/datakit/install.ps1?token=fixture-download-token')
+            self.assertNotIn('fixture-download-token', result.stdout + result.stderr)
 
     def test_default_source_and_child_exit(self):
         for status in ('0', '7'):
@@ -92,6 +107,13 @@ if ($env:TEST_NATIVE_FAIL -eq '1') {
             self.assertEqual(result.returncode, int(status), result.stderr)
             self.assertEqual(url, 'https://release.example/datakit/install.ps1')
             self.assertNotIn('CONTINUE', result.stdout)
+            self.assertIn('CHILD:', result.stdout)
+
+    def test_private_git_url(self):
+        result, _ = self.run_script(DK_ALLOW_V1_FALLBACK='1', TEST_CHILD_EXIT='7',
+                                    DK_GIT_URL='https://git.example/config?token=fixture-git-token')
+        self.assertEqual(result.returncode, 7)
+        self.assertNotIn('fixture-git-token', result.stdout + result.stderr)
 
     def test_native_failure(self):
         result, _ = self.run_script(DK_ALLOW_V1_FALLBACK='1', TEST_NATIVE_FAIL='1')
@@ -119,6 +141,13 @@ if ($env:TEST_NATIVE_FAIL -eq '1') {
             result, _ = self.run_script(DK_ALLOW_V1_FALLBACK='1', **variables)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(expected, result.stdout)
+
+    def test_proxy_credentials(self):
+        proxy = 'http://fixture-user:fixture-password@proxy.example'
+        result, _ = self.run_script(DK_ALLOW_V1_FALLBACK='1', HTTPS_PROXY=proxy, TEST_DOWNLOAD_FAIL='1')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('Download from configured source failed', result.stdout + result.stderr)
+        self.assertNotIn('fixture-password', result.stdout + result.stderr)
 
     def test_nginx_proxy(self):
         result, _ = self.run_script(DK_ALLOW_V1_FALLBACK='1',

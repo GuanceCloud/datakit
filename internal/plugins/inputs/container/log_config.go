@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/container/runtime"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/logtail"
 )
 
 type containerLogInfo struct {
@@ -57,6 +58,7 @@ type logConfig struct {
 	Type                       string            `json:"type"`
 	Path                       string            `json:"path"`
 	Source                     string            `json:"source"`
+	OutputCategories           logtail.Outputs   `json:"output_categories,omitempty"`
 	StorageIndex               string            `json:"storage_index"`
 	JSONAsFields               bool              `json:"json_as_fields"`
 	Service                    string            `json:"service"`
@@ -94,20 +96,31 @@ func newLogConfigs(defaults *loggingDefaults, info *containerLogInfo, str string
 		}
 	}
 
+	available := configs[:0]
+	for _, cfg := range configs {
+		if cfg == nil {
+			return nil, false, fmt.Errorf("log config entries cannot be null")
+		}
+		if !cfg.Disable {
+			cfg.fillDefaultStdout(info)
+			if cfg.Type == info.runtime && cfg.Path == "" {
+				continue // Some runtimes do not expose a stdout log file.
+			}
+		}
+		available = append(available, cfg)
+	}
+
+	configs = deduplicateLogConfigsByPath(available)
 	for _, cfg := range configs {
 		if cfg.Disable {
 			continue
 		}
-
-		cfg.fillDefaultStdout(info)
-
 		if cfg.Path == "" {
-			continue
+			return nil, false, fmt.Errorf("log config has no file path")
 		}
 
 		if err := cfg.setVolumePath(info); err != nil {
-			l.Warnf("resolve host path failed: container=%s path=%s mergedDir=%s err=%v", info.containerName, cfg.Path, info.mergedDir, err)
-			continue
+			return nil, false, fmt.Errorf("resolve host log path: %w", err)
 		}
 
 		cfg.fillDefaultSource(info)
@@ -120,8 +133,6 @@ func newLogConfigs(defaults *loggingDefaults, info *containerLogInfo, str string
 		cfg.setExtraSourceMap(defaults)
 		cfg.setSourceMultilineMap(defaults)
 	}
-
-	configs = deduplicateLogConfigsByPath(configs)
 
 	return configs, useDefaultStdoutConfigs, nil
 }
@@ -203,8 +214,8 @@ func (cfg *logConfig) fillDefaultStdout(info *containerLogInfo) {
 }
 
 func (cfg *logConfig) setVolumePath(info *containerLogInfo) error {
-	// skip stdout
-	if cfg.Type == info.runtime {
+	// The runtime-provided stdout path is already on the host.
+	if cfg.Type == info.runtime && cfg.Path == info.logPath {
 		return nil
 	}
 
@@ -226,14 +237,32 @@ func (cfg *logConfig) setVolumePath(info *containerLogInfo) error {
 
 	cfg.insideDir = destinationPath
 	cfg.hostDir = sourcePath
-	cfg.hostFilePath, _ = runtime.ResolveToSourcePath(destinationPath, sourcePath, cfg.Path)
+	hostPath, ok := runtime.ResolveToSourcePath(destinationPath, sourcePath, cfg.Path)
+	if !ok {
+		return fmt.Errorf("resolve log path within mount failed")
+	}
+	cfg.hostFilePath = hostPath
 
 	l.Infof("use volMount destination=%s, source=%s for mapped path=%s", cfg.insideDir, cfg.hostDir, cfg.hostFilePath)
 	return nil
 }
 
+// insideFilepath recovers the container path from the file opened by the tailer.
+func (cfg *logConfig) insideFilepath(file string) string {
+	hostPath := trimLogsFromRootfs(file)
+	insidePath, ok := runtime.ReverseResolveFromSourcePath(hostPath, cfg.insideDir, cfg.hostDir)
+	if ok && insidePath != hostPath {
+		return insidePath
+	}
+	return ""
+}
+
 func resolveHostPathFromMergedDir(mergedDir, insidePath string) (string, error) {
-	stat, err := os.Stat(mergedDir)
+	if mergedDir == "" {
+		return "", fmt.Errorf("runtime did not provide a rootfs base directory")
+	}
+	// Validate from DataKit's mount namespace, but return a path in the host namespace.
+	stat, err := os.Stat(joinLogsAtRootfs(mergedDir))
 	if err != nil || !stat.IsDir() {
 		return "", fmt.Errorf("rootfs base directory not found: %s", mergedDir)
 	}
@@ -317,22 +346,19 @@ func (cfg *logConfig) setExtraSourceMap(defaults *loggingDefaults) {
 }
 
 func (cfg *logConfig) setSourceMultilineMap(defaults *loggingDefaults) {
-	if defaults.sourceMultilineMap == nil {
-		return
+	mult, exact := defaults.sourceMultilineMap[cfg.Source]
+	if !exact && cfg.Multiline == "" && defaults.enableMultiline {
+		for _, rule := range defaults.sourceMultilineRules {
+			if rule.pattern != "" && rule.matcher.Match(cfg.Source) {
+				mult = rule.pattern
+				break
+			}
+		}
 	}
-	mult := defaults.sourceMultilineMap[cfg.Source]
 	if mult != "" {
 		l.Infof("replaced multiline '%s' with '%s' to source %s", cfg.Multiline, mult, cfg.Source)
 		cfg.multilinePattern = mult
 		cfg.autoMultiline = false
 		cfg.extraPatterns = nil
 	}
-}
-
-func isAllDisable(configs []*logConfig) bool {
-	disable := true
-	for _, config := range configs {
-		disable = disable && config.Disable
-	}
-	return disable
 }

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sync"
 	"time"
 
 	"github.com/GuanceCloud/cliutils"
@@ -34,7 +35,8 @@ var (
 	_ inputs.InputV2   = &Input{}
 	_ inputs.HTTPInput = &Input{}
 
-	log = logger.DefaultSLogger(inputName)
+	log        = logger.DefaultSLogger(inputName)
+	initLogger = sync.OnceFunc(func() { log = logger.SLogger(inputName) })
 )
 
 type Input struct {
@@ -106,7 +108,7 @@ func (*Input) SampleMeasurement() []inputs.Measurement {
 }
 
 func (ipt *Input) setup() *Input {
-	log = logger.SLogger(inputName)
+	initLogger()
 	if ipt.securityContext == nil {
 		ipt.securityContext = newSecurityContextProcessor()
 	}
@@ -143,13 +145,11 @@ func (ipt *Input) RegHTTPHandler() {
 	}
 
 	var err error
-	var wkpool *workerpool.WorkerPool
-	if ipt.WPConfig != nil {
-		if wkpool, err = workerpool.NewWorkerPool(ipt.WPConfig, log); err != nil {
+	if ipt.HTTPConfig != nil && ipt.WPConfig != nil {
+		wkpool, err := workerpool.NewWorkerPool(ipt.WPConfig, log)
+		if err != nil {
 			log.Errorf("new worker-pool failed: %s", err.Error())
-		}
-
-		if err = wkpool.Start(); err != nil {
+		} else if err = wkpool.Start(); err != nil {
 			log.Errorf("start worker-pool failed: %s", err.Error())
 		} else {
 			ipt.workerPool = wkpool
@@ -255,7 +255,7 @@ func (ipt *Input) RegHTTPHandler() {
 
 		httpapi.RegHTTPHandler("POST", ipt.HTTPConfig.TraceAPI,
 			httpapi.CheckExpectedHeaders(
-				workerpool.HTTPWrapper(httpStatusRespFunc, wkpool,
+				workerpool.HTTPWrapper(httpStatusRespFunc, ipt.workerPool,
 					httpapi.HTTPStorageWrapper(storage.HTTP_KEY,
 						httpStatusRespFunc,
 						localCache,
@@ -299,7 +299,6 @@ func (ipt *Input) Run() {
 			log.Info("opentelemetry return")
 			return
 		case <-ticker.C:
-			ipt.retrySecurityContextInventories()
 			ipt.securityContextProcessor().prune()
 			if ipt.TracingMetricEnable {
 				ipt.gatherMetrics()
@@ -331,6 +330,9 @@ func (ipt *Input) exit() {
 func (ipt *Input) Terminate() {
 	if ipt.semStop != nil {
 		ipt.semStop.Close()
+	}
+	if ipt.HTTPConfig == nil {
+		return
 	}
 
 	httpapi.RemoveHTTPRoute("POST", ipt.HTTPConfig.TraceAPI)

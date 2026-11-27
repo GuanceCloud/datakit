@@ -241,8 +241,7 @@ Kubernetes 部署下，DataKit 可以按 namespace、Pod label 和容器自动�
 ```toml
 [[inputs.profile]]
   endpoints = ["/profiling/v1/input"]
-  kubernetes_max_concurrency = 2
-  kubernetes_delta_cache_mb = 32
+  kubernetes_max_concurrency = 1
 
 [[inputs.profile.kubernetes]]
   node_local = true
@@ -256,18 +255,14 @@ Kubernetes 部署下，DataKit 可以按 namespace、Pod label 和容器自动�
   scheduled_types = ["heap", "goroutine"]
   trigger_types = ["cpu", "heap", "goroutine"]
   profile_duration = "30s"
-  emergency_duration = "10s"
   request_timeout = "45s"
 
   monitor_interval = "10s"
   trigger_window = "1m"
   cooldown = "10m"
-  max_concurrency = 2
-  max_profile_fields = 1000000
+  max_concurrency = 1
   cpu_usage_base_limit = 80
   mem_usage_base_limit = 80
-  cpu_emergency_base_limit = 95
-  mem_emergency_base_limit = 95
 
 [inputs.profile.kubernetes.tags]
   team = "database"
@@ -276,7 +271,7 @@ Kubernetes 部署下，DataKit 可以按 namespace、Pod label 和容器自动�
   "app.kubernetes.io/component" = "component"
 ```
 
-百分比阈值使用容器 limit 作为分母：CPU 使用量来自 kubelet `usageNanoCores`，内存使用量来自 `workingSetBytes`。容器没有相应 limit 时，百分比阈值不会生效，可改用 `cpu_usage_millicores`、`mem_usage_bytes` 绝对值。普通阈值采用滑动窗口判定：最近 `trigger_window` 时间内的超阈值采样点数达到 `trigger_window / monitor_interval` 时触发，瞬时回落不会重置窗口，kubelet 数据短暂不可用也不会清空已有记录；紧急阈值立即触发；同一目标在 `cooldown` 内不会重复触发。
+百分比阈值使用容器 limit 作为分母：CPU 使用量来自 kubelet `usageNanoCores`，内存使用量来自 `workingSetBytes`。容器没有相应 limit 时，百分比阈值不会生效，可改用 `cpu_usage_millicores`、`mem_usage_bytes` 绝对值。普通阈值采用滑动窗口判定：最近 `trigger_window` 时间内的超阈值采样点数达到 `trigger_window / monitor_interval` 时触发，瞬时回落不会重置窗口，kubelet 数据短暂不可用也不会清空已有记录；同一目标在 `cooldown` 内不会重复触发。
 
 各目标按自身 `monitor_interval` 的到期时间采样，多条规则的周期无需互相整除。一次监控轮次批量请求本节点 kubelet，超时取最短监控周期与 10s 中的较小值，并随采集器退出取消。慢请求和缺失数据不会补造采样点；窗口内有效超阈值点不足时，普通触发会推迟。
 
@@ -284,48 +279,41 @@ Kubernetes 部署下，DataKit 可以按 namespace、Pod label 和容器自动�
 
 DataKit 会自动附加 `cluster_name_k8s`、`namespace`、`pod_name`、`pod_uid`、`node_name`、`container_name`、`workload_kind`、`workload_name` 及触发上下文标签。`service`、`env`、`version` 的优先级依次为显式字段、annotation 映射、label 映射、规则 `tags`、标准应用标签及默认推导。映射使用 `pod_label_as_tags`、`pod_annotation_as_tags`。现有上传协议以逗号分隔标签，无法安全表示的标签会被丢弃：标签名不得包含逗号、冒号或换行，标签值不得包含逗号或换行；标签值中的冒号允许保留。Pod 身份标签不能被映射覆盖。
 
-### 资源限制与目标状态 {#kubernetes-limits}
+### 原始快照与资源限制 {#kubernetes-limits}
 
-- `kubernetes_max_concurrency` 位于 `inputs.profile`，默认 2，限制该采集器所有 Kubernetes 规则合计的在途采集数；每条规则的 `max_concurrency` 作为第二层限制。该额度不包含静态 `go` 拉取或其他 Profile 采集器实例。
-- `kubernetes_delta_cache_mb` 位于 `inputs.profile`，默认 32 MiB，限制共享差量基线缓存。缓存接管未解析的 Protobuf 缓冲区，按缓冲区容量计费，并计入每项固定开销；空间不足时淘汰最久未使用的基线。目标下一次采集只重建已淘汰的基线，再下一次才产生差量；目标删除后立即释放对应缓存。
-- 自动发现只接受 Protobuf pprof。HTTP 响应受 `body_size_limit_mb` 限制，解压后受该限制与 8 MiB 中较小者约束。解压字节数与解析后的 Go 对象内存不是同一概念。
-- `max_profile_fields` 位于每条 `inputs.profile.kubernetes` 规则中，默认 1,000,000；省略或设为 0 使用默认值，不表示无限制。允许的正值范围为 1～8,388,608，负值或超过上界会导致配置校验失败。预算累计嵌套字段和 packed 数值的编码字节数，并非样本数。提高该值只影响当前规则，不绕过其他资源保护。
-- 解析前按对象、引用数组、数值、字符串及标签容器估算分配规模，预算固定为每份 64 MiB；解析后差分工作规模检查也使用独立的 64 MiB 估算预算。共享函数、位置、映射及符号数据不沿每条调用栈重复计费；样本引用和会被差分键复制的标签按使用次数计费。超限数据不会上传。
-- 64 MiB 是资源估算预算，32 MiB 是基线缓存预算，二者均不是进程 RSS 上限。一次差量采集会同时处理前后两份快照，并产生合并、序列化和队列缓冲；多个在途采集会叠加，还需为上传队列和 informer 缓存预留内存。增加字段预算或并发前，应测量实际业务的内存峰值和 CPU 开销。
-- 启用 `generate_metrics` 时会同时生成汇总指标，每个采集器实例最多并发执行 2 个指标提取任务，该限制独立于网络上传 worker 数量。
-- 同一 Pod UID、容器和 endpoint 的暂时 NotReady 会暂停采集并保留互斥、冷却和退避状态；删除、UID/IP 或匹配规则变化会取消旧任务并释放基线。同一 endpoint 的新任务需等旧任务退出。
-- 内部指标 `datakit_profile_kubernetes_skipped_total` 的 `reason` 标签区分 `delta_cache_evicted`、`delta_cache_limit`、`invalid_tag`、`ambiguous_port` 等跳过原因。
+Kubernetes 自动发现原样上传抓取到的 pprof，不在 DataKit 构造完整调用栈对象图，不做跨次差分，也不生成独立的 `profiling_metrics` 或 `metrics.json`。该行为不受 `generate_metrics` 控制；SDK 推送和静态 `go` 拉取继续使用原有配置和语义。采集成功、失败、耗时等采集器自监控继续保留。
 
-### 大型 heap 的配置与验证 {#kubernetes-large-heap}
+| 类型 | 上传文件 | 含义 |
+| --- | --- | --- |
+| CPU | `cpu.pprof` | 请求时长内的 CPU profile |
+| Goroutine | `goroutines.pprof` | 当前快照 |
+| Heap | `heap.pprof` | `inuse_*` 为当前存活堆，`alloc_*` 为进程累计分配 |
+| Mutex / Block | `mutex.pprof` / `block.pprof` | 累计快照，需要中心支持对应原始文件 |
 
-合法 heap 超过默认字段预算时，可在对应规则中尝试 `max_profile_fields = 2000000`，并按下述步骤验证。该值不是通用推荐值，仍受解压大小及内存估算限制。
+首次采集及 Pod 重建后的首次采集立即上传，无需等待差分基线。原始 heap 的累计分配不能解释为采集间隔内新增分配，多个累计快照不能直接相加。中心需要支持原始快照；上线前验证展示结果及旧 delta 与新快照并存的查询行为。
 
-首次灰度可采用以下配置。请替换 namespace、selector 和端口为实际值；不要额外创建命中同一 endpoint 的重复规则。确认已有完整配置后修改对应选项即可。
+- `kubernetes_max_concurrency` 和每条规则的 `max_concurrency` 默认均为 1；前者限制本 input 所有规则的总在途采集数，后者限制单规则。静态 Go pull 及其他 input 实例不在此额度内。
+- HTTP 响应和 multipart 上传继续受 `body_size_limit_mb` 限制，默认 32 MiB。封装元数据也计入上传大小。
+- 使用固定的 64 KiB 缓冲流式检查 gzip 完整性、Protobuf framing 及读取量；解压后限制为 `body_size_limit_mb` 与 16 MiB 的较小者，不保存完整解压副本，不解析符号引用。完整语义校验由中心解析器负责。
+- 不再保留差分基线、字段数预算或对象图分配估算。传输、队列编码、multipart、上传以及 informer 仍会使用内存；上述大小限制不是 DataKit RSS 上限。
+- 同 UID、容器及 endpoint 的短暂 NotReady 暂停采集，保留互斥、冷却和退避。删除、UID/IP 或匹配规则变化时取消旧任务；同 endpoint 的新任务等待旧任务结束。
+
+### 大型 heap 验证与配置迁移 {#kubernetes-large-heap}
+
+如果旧版出现 `profile exceeds parsing budget` 错误，升级后请按以下步骤移除旧预算配置。
+
+- 删除旧配置中的 `max_profile_fields`、`kubernetes_delta_cache_mb`。为迁移保留这两个字段的读取，非零正值会给出弃用提示并忽略，不会放开字节上限；负值仍报错。
+- 删除 `emergency_duration`、`cpu_emergency_*`、`mem_emergency_*`，改用普通 CPU/内存阈值和 `profile_duration`。配置非零旧值会明确报错，避免静默改变触发行为。
+- 依赖 Kubernetes 来源 `profiling_metrics` 的看板或告警需要迁移；CPU/内存异常触发仍读取 kubelet 数据，不依赖这些派生指标。
+
+单节点或少量目标灰度时，保持采集并发 1，并设置上传并发 1：
 
 ```toml
-[[inputs.profile]]
-  kubernetes_max_concurrency = 1
-  kubernetes_delta_cache_mb = 32
-
-[[inputs.profile.kubernetes]]
-  namespaces = ["middleware"]
-  selector = "app=guancedb"
-  port = "pprof"
-  interval = "10m"
-  scheduled_types = ["heap"]
-  max_concurrency = 1
-  max_profile_fields = 2000000
+[inputs.profile.io_config]
+  upload_workers = 1
 ```
 
-验证步骤：
-
-1. 先在单节点或少量目标部署，确认 Pod 发现和预算配置生效。heap 第一轮只建立差量基线，第二轮才会产生上传数据；基线被淘汰或重启后需重新建立。
-2. 观察 `datakit_profile_kubernetes_collections_total` 的 `status`、`datakit_profile_kubernetes_skipped_total` 的缓存淘汰原因，以及实际上传数据。检查 DataKit 容器 RSS、内存 limit、CPU 和采集耗时，再扩大目标范围或恢复并发。
-3. 成功解析的 DEBUG 日志包含完整 `consumed`、`decoded_bytes` 和 `estimated_bytes`。解析前预检提前拒绝时，日志中的 `consumed` 和估算量只是截至停止扫描的值，不代表整份 profile 的完整用量。收集间隔内前后两份原始 heap，才能验证实际差分和观察预算变化。
-
-`profile exceeds parsing budget` 表示字段预算超限；`decompressed profile exceeds` 表示解压大小超限；`profile exceeds parsed memory budget` 表示解析前对象规模估算超限；`profile exceeds expanded sample budget` 表示解析后的差分工作规模超限。后三种情况不能仅靠增大 `max_profile_fields` 解决，应结合日志和内存实测评估。
-
-heap 的 `alloc_objects`、`alloc_space` 表示两次采集间的新增分配，`inuse` 保留当前值。
+上传并发影响该 input 的全部来源。观察 `datakit_profile_kubernetes_collections_total` 的状态、实际上传文件、容器 RSS、内存 limit、CPU、耗时和队列积压；确认首次异常即可上传及 Pod 重建后仍有效，再扩大范围。超出读取量、损坏或不完整的文件仍拒绝并记录原因。
 
 ### 部署与安全要求 {#kubernetes-security}
 

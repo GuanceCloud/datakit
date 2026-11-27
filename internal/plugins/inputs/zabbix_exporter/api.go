@@ -12,22 +12,29 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 type ZabbixAPI struct {
-	server   string
-	user, pw string
+	server        string
+	user, pw      string
+	useModernAuth bool
 
-	token string
+	tokenMu sync.Mutex
+	token   string
 	// todo 增加时间限制，比如5秒才能请求一次。
 }
 
 func (za *ZabbixAPI) getToken() {
+	userParam := "user"
+	if za.useModernAuth {
+		userParam = "username"
+	}
 	authPayload := map[string]interface{}{
 		"jsonrpc": "2.0",
 		"method":  "user.login",
 		"params": map[string]interface{}{
-			"user":     za.user,
+			userParam:  za.user,
 			"password": za.pw,
 		},
 		"id": 1,
@@ -51,7 +58,6 @@ func (za *ZabbixAPI) getToken() {
 		log.Errorf("Error reading auth response body: %v", err)
 		return
 	}
-	log.Infof("get auth body is %s", string(authBody))
 	var authResult struct {
 		JSONRPC string      `json:"jsonrpc"`
 		Result  string      `json:"result"`
@@ -69,8 +75,9 @@ func (za *ZabbixAPI) getToken() {
 		log.Errorf("Auth error: %v", authResult.Error)
 		return
 	}
-	log.Infof("zabix server token is %s", authResult.Result)
+	za.tokenMu.Lock()
 	za.token = authResult.Result
+	za.tokenMu.Unlock()
 }
 
 type ItemResponse struct {
@@ -87,6 +94,10 @@ type ItemResponse struct {
 }
 
 func (za *ZabbixAPI) getItemByID(itemID int64) *ItemC {
+	za.tokenMu.Lock()
+	token := za.token
+	za.tokenMu.Unlock()
+
 	// Prepare the request payload
 	payload := map[string]interface{}{
 		"jsonrpc": "2.0",
@@ -95,17 +106,27 @@ func (za *ZabbixAPI) getItemByID(itemID int64) *ItemC {
 			"output":  []string{"itemid", "type", "name", "key_", "hostid", "units"},
 			"itemids": strconv.FormatInt(itemID, 10),
 		},
-		"id":   1,
-		"auth": "", // Auth token will be added after the first request for login
+		"id": 1,
 	}
-	payload["auth"] = za.token
+	if !za.useModernAuth {
+		payload["auth"] = token
+	}
 	itemData, err := json.Marshal(payload)
 	if err != nil {
 		log.Errorf("Error marshaling item payload: %v", err)
 		return nil
 	}
 
-	itemResp, err := http.Post(za.server, "application/json-rpc", strings.NewReader(string(itemData)))
+	req, err := http.NewRequest(http.MethodPost, za.server, strings.NewReader(string(itemData)))
+	if err != nil {
+		log.Errorf("Error creating item request: %v", err)
+		return nil
+	}
+	req.Header.Set("Content-Type", "application/json-rpc")
+	if za.useModernAuth {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	itemResp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		log.Errorf("Error sending item request: %v", err)
 		return nil

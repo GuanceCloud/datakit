@@ -19,6 +19,7 @@ require (
 	github.com/c-bata/go-prompt v0.2.5
 	github.com/cihub/seelog v0.0.0-20170130134532-f561c5e57575
 	github.com/containerd/cgroups/v3 v3.0.1
+	github.com/containerd/containerd/api v1.7.19
 	github.com/cortexproject/cortex v1.9.1-0.20210722081137-485474c9afb2
 	github.com/dgraph-io/ristretto v0.2.0
 	github.com/didip/tollbooth/v6 v6.1.2
@@ -365,7 +366,7 @@ require (
 )
 
 require (
-	github.com/GuanceCloud/cliutils v1.1.22-0.20261117062740-45bd4e52191f
+	github.com/GuanceCloud/cliutils v1.1.22-0.20261120023225-caca8ad97b12
 	github.com/VictoriaMetrics/easyproto v0.1.4 // indirect
 	github.com/andybalholm/brotli v1.0.4
 	github.com/avvmoto/buf-readerat v0.0.0-20171115124131-a17c8cb89270 // indirect

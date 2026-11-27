@@ -7,7 +7,6 @@ package opentelemetry
 
 import (
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,7 +18,7 @@ func TestSecurityContextObjectIdentityUsesV2ResourceMetadata(t *testing.T) {
 	record := securityContextLogRecord(t, securityContextSBOMSource, body)
 	resourceLogs := securityContextResourceLogs(record)
 	parsed, err := parseSecurityContextRecord(resourceLogs.Resource, resourceLogs.ScopeLogs[0], record,
-		securityContextSBOMSource, time.Now())
+		securityContextSBOMSource)
 	require.NoError(t, err)
 
 	identity, err := securityContextIdentityFromRecord(parsed)

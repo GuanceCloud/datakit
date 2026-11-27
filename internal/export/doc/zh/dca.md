@@ -303,6 +303,28 @@ JSON
 
 HTTP 401 表示凭证无效，400 表示参数或空间选择不合法，404 表示所选空间内资源不存在，409 表示幂等冲突，503 表示任务队列不可用。配置文件冲突等逐台错误记录在任务结果中。任务查询不返回配置正文或接口凭证。
 
+## Agent 接入鉴权 {#agent-auth}
+
+DCA 服务端设置 `DCA_AGENT_CREDENTIALS_FILE` 后，Agent 的主连接、重连和日志子连接都需要有效凭证。文件是 JSON 数组，每项包含以下字段。
+
+| 字段 | 含义 |
+| --- | --- |
+| `workspace_uuid` | 该 Agent 所属的工作空间 UUID。 |
+| `conn_id` | 该 Agent 的管理 ID，使用现有节点的 64 位小写十六进制 `conn_id` 可沿用原来的管理 ID。宿主机可从 DataKit 的本地 `/v1/dca/info` 获取。 |
+| `previous_conn_id` | 可选。切换接入地址时，同一节点在该工作空间内需要迁移的另一条兼容模式记录 ID，格式同 `conn_id`。鉴权接入成功后，DCA 会清理该记录。 |
+| `token_sha256` | Agent token 文本的 SHA-256 十六进制摘要，计算时去掉首尾空白。 |
+
+为每个 Agent 单独生成 32 字节随机值，编码为 64 位十六进制文本后保存到仅该进程可读的文件。通过 `DK_DCA_AGENT_TOKEN_FILE` 指定文件路径。容器部署给 DataKit 进程设置该变量，宿主机部署给 `dk_upgrader` 服务设置。Agent 使用 `wss://` 并校验服务端证书，私有 CA 需要先加入客户端系统信任库。反向代理需要保留 WebSocket 升级和 `Authorization` 请求头，并限制后端端口的访问范围。
+
+1. 先部署 DCA 0.6.0 或更高版本，暂时不设置 `DCA_AGENT_CREDENTIALS_FILE`。通过网络策略限制兼容阶段入口的可达范围。
+2. 更新容器 DataKit 和宿主机 `dk_upgrader`，将 Agent 接入地址切到最终使用的 `wss://` 地址。宿主机用 DataKit 1.94.6 搭配新升级器验证过，变更 DCA 接入地址时按 DataKit 配置变更流程生效。
+3. 在 WSS 接入成功后记录节点 ID 并签发凭证。地址变化可能产生新的 ID。若要保留切换前的管理 ID，把原 ID 填入 `conn_id`，把本次以 WSS 接入时看到的 ID 填入 `previous_conn_id`。若采用 WSS 接入后的 ID，可把仍留在同一工作空间的旧记录 ID 填入 `previous_conn_id`。
+4. 配置客户端凭证，先在使用相同代理配置的环境启用鉴权，验证重连、实时日志和下载。全部 Agent 就绪后，在目标 DCA 设置 `DCA_AGENT_CREDENTIALS_FILE` 并重启。检查节点重连、日志操作及节点列表。兼容阶段可能同时显示两个 ID，首次鉴权登记成功后只保留 `conn_id` 对应的节点记录。
+
+服务端启动时读取凭证文件。轮换时可暂时给同一工作空间和管理 ID 保留两个摘要，两条记录的 `previous_conn_id` 需一致。待 Agent 切换完成后，移除旧摘要并重启服务端。工作空间变更需要重新签发绑定到新工作空间的凭证。主连接退出或被替换时，DCA 会关闭该会话已有的实时日志和下载子连接。
+
+Agent 主连接单条入站消息最大 64 MiB。实时日志首屏的上限为 24 MiB 加 32 KiB，覆盖 4 MiB 日志窗口经 JSON 转义后的大小及行偏移。后续实时日志和下载分块的单条消息上限为 1 MiB。
+
 ## DataKit 客户端配置 {#config}
 
 <!-- markdownlint-disable MD046 -->
@@ -386,7 +408,7 @@ DCA 开启和安装以后，您可在浏览器输入 DCA web 服务地址进行�
 
 ### 采集器配置管理 {#view-inputs-conf}
 
-在 DCA 中查看普通 DataKit 主配置时，生效的 DataWay 配置中的 token 显示为 `******`。更换 DataWay 地址时，请填写对应的 token。
+在 DCA 中查看普通 DataKit 主配置时，生效的 DataWay 配置中的 token 显示前 8 位和后 4 位，中间固定为六个星号，例如 `tkn_12c6******f153`。短 token（最多 12 位）显示为 `******`。更换 DataWay 地址时，请填写对应的 token。
 
 远程连接到 DataKit 以后，点击「采集器配置」，即可查看已经配置的采集器列表和 Sample 列表（当前 DataKit 支持配置的所有 Sample 文件）。
 

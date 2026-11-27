@@ -76,6 +76,14 @@ DataKit 端仅负责配置加载、数据点筛选、打包和发送，实际的
 
 当 `use_local_config = false` 时，配置将通过 Dataway 动态拉取。
 
+### EdgeFlow 集群投递 {#edgeflow-slot-routing}
+
+将 `[dataway].urls` 设为一个稳定的 EdgeFlow Service 或 VIP 地址（带工作空间 token），并设置 `edgeflow_slot_routing = true`；容器部署也可设置 `ENV_DATAWAY_EDGEFLOW_SLOT_ROUTING=true`。此功能默认关闭。若单独配置了一个 `[aggregator].endpoints` 地址，尾采样使用该地址发现拓扑。多地址列表沿用原有投递方式。
+
+DataKit 按请求头中的分片键将尾采样和带键的 `/v1/write/*` 发给通过健康探测的槽位属主。无键写入、配置和拉取请求使用种子地址。直连传输失败时，同一请求立即通过种子重发。拓扑版本变化时异步刷新，后台刷新间隔 `edgeflow_topology_refresh` 默认为 `"30s"`，节点探测超时 `edgeflow_probe_timeout` 默认为 `"1s"`。
+
+EdgeFlow 1.1.0 连续切换多个拓扑版本时，同一条在途 trace 的 span 可能落到不同节点，导致下游缺少部分 span。扩容验收时应核对下游收到的 span，HTTP 200 只表示请求已被接收。
+
 ## 聚合配置 {#aggr-config}
 
 ### 顶层字段 {#aggr-top-level}

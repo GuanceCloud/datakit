@@ -11,10 +11,9 @@ import (
 )
 
 type Measurement struct {
-	name     string
-	tags     map[string]string
-	fields   map[string]interface{}
-	election bool
+	name   string
+	tags   map[string]string
+	fields map[string]interface{}
 }
 
 func (m *Measurement) Point() *point.Point {
@@ -455,6 +454,12 @@ var DatabaseFilesMeasurementInfo = &inputs.MeasurementInfo{
 	DescZh: "从数据库文件元数据采集的 SQL Server 数据库文件指标。",
 	Cat:    point.Metric,
 	Fields: map[string]interface{}{
+		"space_used": &inputs.FieldInfo{
+			DataType: inputs.Int,
+			Type:     inputs.Gauge,
+			Unit:     inputs.SizeKB,
+			Desc:     "Used space in the database file, when available.",
+		},
 		"size": &inputs.FieldInfo{
 			DataType: inputs.Int,
 			Type:     inputs.Gauge,

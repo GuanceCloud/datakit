@@ -6,6 +6,7 @@
 package sqlserver
 
 import (
+	"errors"
 	"net"
 	"net/url"
 	"regexp"
@@ -24,6 +25,187 @@ import (
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/config"
 	dkio "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io"
 )
+
+func TestDatabaseFileSpaceUsed(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close() //nolint:errcheck
+	ipt := defaultInput()
+	ipt.db = db
+	ipt.Database = "reporting"
+	ipt.ptsTime = time.Unix(1700000000, 123)
+	ipt.timeoutDuration = time.Second
+	rows := sqlmock.NewRows([]string{"file_id", "file_type_code", "size", "space_used"}).
+		AddRow(1, 0, 100, 30).
+		AddRow(2, 1, 80, 0).
+		AddRow(3, 0, 20, nil)
+	mock.ExpectQuery(`(?i)use \[reporting\];.*FILEPROPERTY\(name, 'SpaceUsed'\).*from sys\.database_files`).
+		WillReturnRows(rows)
+	require.NoError(t, ipt.getDatabaseFilesMetrics())
+	require.NoError(t, mock.ExpectationsWereMet())
+	require.Len(t, ipt.collectCache, 3)
+	for _, pt := range ipt.collectCache {
+		assert.Equal(t, ipt.ptsTime, pt.Time())
+	}
+	assert.Equal(t, int64(800), ipt.collectCache[0].Get("size"))
+	assert.Equal(t, int64(240), ipt.collectCache[0].Get("space_used"))
+	assert.Equal(t, "1", ipt.collectCache[1].GetTag("file_type_code"))
+	assert.Equal(t, int64(0), ipt.collectCache[1].Get("space_used"))
+	assert.Equal(t, int64(160), ipt.collectCache[2].Get("size"))
+	assert.Nil(t, ipt.collectCache[2].Get("space_used"))
+}
+
+func TestDatabaseFilesFiltered(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close() //nolint:errcheck
+
+	ipt := defaultInput()
+	ipt.db = db
+	ipt.Database = "reporting"
+	ipt.dbFilterMap["reporting"] = struct{}{}
+
+	require.NoError(t, ipt.getDatabaseFilesMetrics())
+	require.Empty(t, ipt.collectCache)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestDatabaseFilesAutodiscovery(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close() //nolint:errcheck
+
+	ipt := defaultInput()
+	ipt.db = db
+	ipt.Database = "master"
+	ipt.DatabaseAutodiscovery = true
+	ipt.dbFilterMap["excluded"] = struct{}{}
+	ipt.ptsTime = time.Unix(1700000000, 123)
+	ipt.timeoutDuration = time.Second
+
+	mock.ExpectQuery(regexp.QuoteMeta(sqlServerDiscoverDatabases)).WillReturnRows(
+		sqlmock.NewRows([]string{"database_name"}).AddRow("master").AddRow("excluded").AddRow("unavailable").AddRow("sales]2026"),
+	)
+	mock.ExpectQuery(`(?i)use \[master\];.*from sys\.database_files`).WillReturnRows(
+		sqlmock.NewRows([]string{"file_id", "file_type_code", "size", "space_used"}).AddRow(1, 0, 100, 30),
+	)
+	mock.ExpectQuery(`(?i)use \[unavailable\];.*from sys\.database_files`).
+		WillReturnError(errors.New("database is no longer accessible"))
+	mock.ExpectQuery(`(?i)use \[sales\]\]2026\];.*from sys\.database_files`).WillReturnRows(
+		sqlmock.NewRows([]string{"file_id", "file_type_code", "size", "space_used"}).AddRow(2, 1, 80, 15),
+	)
+
+	require.NoError(t, ipt.getDatabaseFilesMetrics())
+	require.NoError(t, mock.ExpectationsWereMet())
+	require.Len(t, ipt.collectCache, 2)
+	assert.Equal(t, "master", ipt.collectCache[0].GetTag("database_name"))
+	assert.Equal(t, "sales]2026", ipt.collectCache[1].GetTag("database_name"))
+	assert.Equal(t, int64(120), ipt.collectCache[1].Get("space_used"))
+	for _, pt := range ipt.collectCache {
+		assert.Equal(t, ipt.ptsTime, pt.Time())
+	}
+}
+
+func TestDatabaseFilesAutodiscoveryInterval(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close() //nolint:errcheck
+
+	ipt := defaultInput()
+	ipt.db = db
+	ipt.DatabaseAutodiscovery = true
+	ipt.DatabaseAutodiscoveryInterval = 60
+	ipt.timeoutDuration = time.Second
+
+	for _, round := range []struct {
+		database string
+		elapsed  time.Duration
+		refresh  bool
+	}{
+		{database: "master", refresh: true},
+		{database: "master", elapsed: 30 * time.Second},
+		{database: "reporting", elapsed: time.Minute, refresh: true},
+	} {
+		if round.elapsed > 0 {
+			ipt.lastDatabaseDiscovery = time.Now().Add(-round.elapsed)
+		}
+		if round.refresh {
+			mock.ExpectQuery(regexp.QuoteMeta(sqlServerDiscoverDatabases)).
+				WillReturnRows(sqlmock.NewRows([]string{"database_name"}).AddRow(round.database))
+		}
+		mock.ExpectQuery(regexp.QuoteMeta("use [" + round.database + "];")).
+			WillReturnRows(sqlmock.NewRows([]string{"file_id", "size"}).AddRow(1, 100))
+
+		ipt.collectCache = nil
+		require.NoError(t, ipt.getDatabaseFilesMetrics())
+		require.NoError(t, mock.ExpectationsWereMet())
+		require.Len(t, ipt.collectCache, 1)
+		assert.Equal(t, round.database, ipt.collectCache[0].GetTag("database_name"))
+	}
+}
+
+func TestDatabaseFilesAutodiscoveryTimeout(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close() //nolint:errcheck
+
+	ipt := defaultInput()
+	ipt.db = db
+	ipt.DatabaseAutodiscovery = true
+	ipt.timeoutDuration = 300 * time.Millisecond
+
+	mock.ExpectQuery(regexp.QuoteMeta(sqlServerDiscoverDatabases)).WillDelayFor(125 * time.Millisecond).
+		WillReturnRows(sqlmock.NewRows([]string{"database_name"}).AddRow("master").AddRow("slow").AddRow("skipped"))
+	mock.ExpectQuery(`(?i)use \[master\];.*from sys\.database_files`).
+		WillReturnRows(sqlmock.NewRows([]string{"file_id", "size"}).AddRow(1, 100))
+	mock.ExpectQuery(`(?i)use \[slow\];.*from sys\.database_files`).WillDelayFor(250 * time.Millisecond).
+		WillReturnRows(sqlmock.NewRows([]string{"file_id", "size"}).AddRow(1, 100))
+
+	require.NoError(t, ipt.getDatabaseFilesMetrics())
+	require.NoError(t, mock.ExpectationsWereMet())
+	require.Len(t, ipt.collectCache, 1)
+	assert.Equal(t, "master", ipt.collectCache[0].GetTag("database_name"))
+}
+
+func TestCollectDatabaseStats(t *testing.T) {
+	const measurement = "sqlserver_database_stats"
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close() //nolint:errcheck
+	ipt := defaultInput()
+	ipt.db = db
+	ipt.timeoutDuration = time.Second
+	ipt.ptsTime = time.Unix(1700000000, 123)
+	ipt.dbFilterMap["excluded"] = struct{}{}
+	rows := sqlmock.NewRows([]string{
+		"measurement", "database_name", "database_status", "recovery_model", "user_access",
+		"database_state", "is_sync_with_backup", "is_read_only", "is_in_standby",
+	}).
+		AddRow(measurement, "excluded", "ONLINE", "SIMPLE", 0, 0, 0, 0, 0).
+		AddRow(measurement, "reporting", "ONLINE", "FULL", 2, 0, 1, 1, 0).
+		AddRow(measurement, "archive", "OFFLINE", nil, nil, 6, nil, nil, nil)
+	mock.ExpectQuery(regexp.QuoteMeta(sqlServerDatabaseStats)).WillReturnRows(rows)
+	ipt.handRow(measurement, query[measurement], false)
+	require.NoError(t, mock.ExpectationsWereMet())
+	require.Len(t, ipt.collectCache, 2)
+	for _, pt := range ipt.collectCache {
+		assert.Equal(t, ipt.ptsTime, pt.Time())
+	}
+	online := ipt.collectCache[0]
+	assert.Equal(t, measurement, online.Name())
+	assert.Equal(t, "reporting", online.GetTag("database_name"))
+	assert.Equal(t, "FULL", online.GetTag("recovery_model"))
+	assert.Equal(t, int64(2), online.Get("user_access"))
+	assert.Equal(t, int64(1), online.Get("is_sync_with_backup"))
+	assert.Equal(t, int64(1), online.Get("is_read_only"))
+	assert.Equal(t, int64(0), online.Get("is_in_standby"))
+	offline := ipt.collectCache[1]
+	assert.Equal(t, "OFFLINE", offline.GetTag("database_status"))
+	assert.Equal(t, int64(6), offline.Get("database_state"))
+	assert.Nil(t, offline.Get("user_access"))
+	assert.Nil(t, offline.Get("is_sync_with_backup"))
+	assert.Nil(t, offline.Get("is_read_only"))
+}
 
 func TestPerformanceCounterRates(t *testing.T) {
 	for _, tc := range []struct {

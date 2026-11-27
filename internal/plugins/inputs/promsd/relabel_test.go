@@ -347,7 +347,7 @@ func TestBuildScrapersWithoutRelabelPreservesLegacyBehavior(t *testing.T) {
 		server.URL+"/legacy?debug=true&module=from-label&module=from-config-1&module=from-config-2",
 		scrapers[0].targetURL())
 
-	require.NoError(t, scrapers[0].scrape(time.Now().UnixNano()))
+	require.NoError(t, scrapers[0].scrape(t.Context(), time.Now().UnixNano()))
 	request := <-requestCh
 	assert.Equal(t, "/legacy", request.path)
 	assert.Equal(t, []string{"from-label", "from-config-1", "from-config-2"}, request.query["module"])

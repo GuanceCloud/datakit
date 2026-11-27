@@ -7,6 +7,7 @@ package promsd
 
 import (
 	"bytes"
+	"context"
 	"net"
 	"net/url"
 	"os"
@@ -17,7 +18,7 @@ import (
 
 type scraper interface {
 	targetURL() string
-	scrape(timestamp int64) error
+	scrape(ctx context.Context, timestamp int64) error
 	isTerminated() bool
 	markAsTerminated()
 }
@@ -86,10 +87,9 @@ func (p *promScraper) markAsTerminated() {
 	p.terminated.Store(true)
 }
 
-func (p *promScraper) scrape(defaultTimestamp int64) error {
+func (p *promScraper) scrape(ctx context.Context, defaultTimestamp int64) error {
 	p.pm.SetTimestamp(defaultTimestamp)
-	err := p.pm.ScrapeURL(p.urlstr)
-	return err
+	return p.pm.ScrapeURLWithContext(ctx, p.urlstr)
 }
 
 func buildPromOptionsWithAuth(auth *Auth) ([]promscrape.Option, error) {

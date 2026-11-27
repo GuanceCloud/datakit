@@ -7,10 +7,15 @@ package opentelemetry
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +24,7 @@ import (
 	common "github.com/GuanceCloud/tracing-protos/opentelemetry-gen-go/common/v1"
 	logs "github.com/GuanceCloud/tracing-protos/opentelemetry-gen-go/logs/v1"
 	resource "github.com/GuanceCloud/tracing-protos/opentelemetry-gen-go/resource/v1"
+	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -35,15 +41,39 @@ const (
 	securityContextTestObserved = "2026-10-28T08:00:00Z"
 )
 
+type securityContextTestBatch struct {
+	securityContextBatch
+	objects              []*point.Point
+	completedInventories []securityContextInventoryKey
+}
+
+func (ipt *Input) parseLogBatch(records []*logs.ResourceLogs, remoteIP string) securityContextTestBatch {
+	var batch securityContextTestBatch
+	batch.securityContextBatch = ipt.walkLogBatch(records, remoteIP, func(pt *point.Point, key securityContextInventoryKey) bool {
+		batch.objects = append(batch.objects, pt)
+		batch.completedInventories = append(batch.completedInventories, key)
+		return false
+	})
+	return batch
+}
+
+func (p *securityContextProcessor) acknowledgeTestInventory(key securityContextInventoryKey) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	assembly := p.assemblies[key]
+	p.ackInventoryLocked(key, assembly.observedAt, assembly.mergedDigest)
+}
+
 func TestSecurityContextCacheLimit(t *testing.T) {
 	assert.Equal(t, 100*1024*1024, securityContextMaxCacheSize)
 }
 
 func TestSecurityContextLogRouting(t *testing.T) {
 	ipt := defaultInput()
+	finding := securityContextLogRecord(t, securityContextSource, securityContextFinding())
 	request := []*logs.ResourceLogs{securityContextResourceLogs(
 		ordinaryLogRecord("ordinary"),
-		securityContextLogRecord(t, securityContextSource, securityContextFinding()),
+		finding,
 		securityContextLogRecord(t, securityContextSBOMSource, securityContextInventory(
 			securityContextTestObserved, []any{securityContextDependency("org.example:library", "1.0.0")})),
 	)}
@@ -59,9 +89,11 @@ func TestSecurityContextLogRouting(t *testing.T) {
 	assert.Equal(t, "ordinary", loggingPoints[0].Get("message"))
 
 	event := batch.events[0]
-	assert.Equal(t, securityContextEventName, event.Name())
-	assert.Equal(t, "occurrence-1", event.GetTag(securityContextTagEventID))
-	assert.Equal(t, "info", event.GetTag(securityContextTagStatus))
+	assert.Equal(t, "beacon_security", event.Name())
+	assert.Equal(t, "occurrence-1", event.Get("occurrence_id"))
+	assert.Nil(t, event.Get("request"))
+	assert.Equal(t, finding.Body.GetStringValue(), event.Get("message"))
+	assert.Equal(t, "beacon_security", event.GetTag("source"))
 	assert.Equal(t, "sql_injection", event.GetTag(securityContextTagRule))
 	assert.Equal(t, securityContextTestInstance, event.GetTag(securityContextTagRuntimeID))
 
@@ -73,8 +105,91 @@ func TestSecurityContextLogRouting(t *testing.T) {
 	assert.EqualValues(t, 1, object.Get(securityContextObjectFieldComponents))
 	assert.NotEmpty(t, object.Get(securityContextObjectFieldDependencies))
 
-	ipt.securityContext.ackInventories(batch.completedInventories)
+	ipt.securityContext.acknowledgeTestInventory(batch.completedInventories[0])
 	assert.Empty(t, ipt.securityContext.assemblies)
+}
+
+func TestBeaconSecurityLogFields(t *testing.T) {
+	body := securityContextFinding()
+	body["precision"] = "exact"
+	body["truncated"] = true
+	body["evidence_sample_reason"] = "sampled"
+	body["truncation_reason"] = "limit"
+	body["request"] = map[string]any{"method": "GET", "route": "/测试/\"quoted\"", "status_code": 200}
+	body["trace_flags"] = 0
+	body["span_id"] = "2222222222222222"
+	record := securityContextLogRecord(t, securityContextSource, body)
+	// Preserve key order, number spelling, escapes and a long string without truncation.
+	raw := `{"run":{"padding":"` + strings.Repeat(" ", 512<<10) + `","id":9007199254740993,"n":1.00e+02},` +
+		strings.Replace(record.Body.GetStringValue()[1:], "sql_injection", `sql\u005finjection`, 1)
+	record.Body = stringValue(raw)
+	resourceLogs := securityContextResourceLogs(record)
+	resourceLogs.Resource.Attributes = append(resourceLogs.Resource.Attributes, stringKeyValue("deployment.environment", "legacy"))
+	ipt := defaultInput()
+	batch := ipt.parseLogBatch([]*logs.ResourceLogs{resourceLogs}, "")
+	require.Zero(t, batch.rejected)
+	require.Len(t, batch.events, 1)
+	pt := batch.events[0]
+	assert.Equal(t, "beacon_security", pt.Name())
+	require.Equal(t, raw, pt.Get("message"))
+	for _, key := range []string{"attack_evidence", "request", "sink"} {
+		want, err := json.Marshal(body[key])
+		require.NoError(t, err)
+		require.IsType(t, "", pt.Get(key))
+		assert.JSONEq(t, string(want), pt.Get(key).(string), key)
+		assert.Empty(t, pt.GetTag(key), key)
+	}
+	assert.Nil(t, pt.Get("beacon_security_json"))
+	for key, value := range map[string]string{
+		"event_class": "security_finding", "tenant_id": "default", "action": "sql_injection", "target_type": "finding", "outcome": "unknown", "status": "info", "severity": "informational",
+		"source": "beacon_security", "event_name": "beacon.security.finding",
+		"service": "checkout", "service_namespace": "shop", "service_version": "1.2.3",
+		"env": "prod", "rule": "sql_injection", "attack_evidence_status": "unknown",
+		"runtime_id": securityContextTestInstance, "runtime_language": "java",
+		"runtime_implementation": "OpenJDK Runtime Environment",
+	} {
+		assert.Equal(t, value, pt.GetTag(key), key)
+	}
+	for key, value := range map[string]any{
+		"event_id": "occurrence-1", "actor": "", "ip": "", "target": securityContextTestFinding,
+		"finding_id": securityContextTestFinding, "occurrence_id": "occurrence-1",
+		"instance_id": securityContextTestInstance, "observed_at": securityContextTestObserved,
+		"fingerprint_version": int64(1), "precision": "exact",
+		"trace_id": body["trace_id"], "trace_flags": int64(0),
+		"span_id": body["span_id"], "attack_evidence_reason": "analysis_unavailable",
+		"collection_complete": true, "evidence_sampled": true,
+	} {
+		assert.Equal(t, value, pt.Get(key), key)
+		assert.Empty(t, pt.GetTag(key), key)
+	}
+
+	resourceLogs.Resource.Attributes = []*common.KeyValue{stringKeyValue("deployment.environment", "legacy")}
+	batch = ipt.parseLogBatch([]*logs.ResourceLogs{resourceLogs}, "")
+	require.Len(t, batch.events, 1)
+	assert.Equal(t, "legacy", batch.events[0].GetTag("env"))
+	resourceLogs.Resource = nil
+	batch = ipt.parseLogBatch([]*logs.ResourceLogs{resourceLogs}, "")
+	require.Len(t, batch.events, 1)
+	for _, key := range []string{"env", "service", "service_version", "service_namespace", "runtime_language", "runtime_implementation"} {
+		assert.Nil(t, batch.events[0].Get(key), key)
+	}
+	assert.Equal(t, securityContextTestInstance, batch.events[0].GetTag("runtime_id"))
+}
+
+func TestBeaconFindingOccurrences(t *testing.T) {
+	body := securityContextFinding()
+	first := securityContextLogRecord(t, securityContextSource, body)
+	body["occurrence_id"] = "occurrence-2"
+	second := securityContextLogRecord(t, securityContextSource, body)
+	ipt := &Input{}
+	batch := ipt.parseLogBatch([]*logs.ResourceLogs{securityContextResourceLogs(first, second)}, "")
+	assert.Nil(t, ipt.securityContext, "findings do not need SBOM state")
+	require.Zero(t, batch.rejected)
+	require.Len(t, batch.events, 2)
+	for i, id := range []string{"occurrence-1", "occurrence-2"} {
+		require.Equal(t, securityContextTestFinding, batch.events[i].Get("finding_id"))
+		require.Equal(t, id, batch.events[i].Get("occurrence_id"))
+	}
 }
 
 func TestSecurityContextRejectsRecognizedInvalidRecordsWithoutLoggingFallback(t *testing.T) {
@@ -188,7 +303,7 @@ func TestSecurityContextDeliveredInventoryReplayAndOrdering(t *testing.T) {
 
 	first := ipt.parseLogBatch(latestResource, "")
 	require.Len(t, first.objects, 1)
-	ipt.securityContext.ackInventories(first.completedInventories)
+	ipt.securityContext.acknowledgeTestInventory(first.completedInventories[0])
 
 	replay := ipt.parseLogBatch(latestResource, "")
 	assert.Zero(t, replay.rejected)
@@ -217,33 +332,7 @@ func TestSecurityContextAcceptsCompleteEmptyInventory(t *testing.T) {
 	assert.EqualValues(t, 0, batch.objects[0].Get(securityContextObjectFieldComponents))
 }
 
-func TestSecurityContextInventoryAcknowledgedOnlyAfterSuccessfulFeed(t *testing.T) {
-	ipt := defaultInput()
-	feeder := &categoryCaptureFeeder{
-		points:       make(map[point.Category][]*point.Point),
-		failCategory: point.CustomObject,
-	}
-	ipt.feeder = feeder
-	record := securityContextLogRecord(t, securityContextSBOMSource,
-		securityContextInventory(securityContextTestObserved,
-			[]any{securityContextDependency("first", "1")}))
-	resourceLogs := []*logs.ResourceLogs{securityContextResourceLogs(record)}
-
-	rejected, _, feedErr := ipt.feedLogBatch(resourceLogs, "", time.Now())
-	assert.Zero(t, rejected)
-	require.Error(t, feedErr)
-	require.Len(t, ipt.securityContext.assemblies, 1)
-
-	feeder.failCategory = point.UnknownCategory
-	ipt.retrySecurityContextInventories()
-	assert.Empty(t, ipt.securityContext.assemblies)
-	assert.Len(t, feeder.points[point.CustomObject], 1)
-
-	ipt.retrySecurityContextInventories()
-	assert.Len(t, feeder.points[point.CustomObject], 1)
-}
-
-func TestSecurityContextSenderReplayAfterFeedFailure(t *testing.T) {
+func TestSecurityContextInventoryRetryAfterFeedFailure(t *testing.T) {
 	ipt := defaultInput()
 	feeder := &categoryCaptureFeeder{
 		points:       make(map[point.Category][]*point.Point),
@@ -253,22 +342,23 @@ func TestSecurityContextSenderReplayAfterFeedFailure(t *testing.T) {
 	resourceLogs := []*logs.ResourceLogs{securityContextResourceLogs(
 		securityContextLogRecord(t, securityContextSBOMSource,
 			securityContextInventory(securityContextTestObserved,
-				[]any{securityContextDependency("library", "1")})),
+				[]any{securityContextDependency("first", "1")})),
 	)}
 
-	_, _, firstErr := ipt.feedLogBatch(resourceLogs, "", time.Now())
-	require.Error(t, firstErr)
+	rejected, _, feedErr := ipt.feedLogBatch(resourceLogs, "", time.Now())
+	assert.Zero(t, rejected)
+	require.Error(t, feedErr)
 	require.Len(t, ipt.securityContext.assemblies, 1)
 
 	feeder.failCategory = point.UnknownCategory
-	rejected, _, replayErr := ipt.feedLogBatch(resourceLogs, "", time.Now())
+	rejected, _, feedErr = ipt.feedLogBatch(resourceLogs, "", time.Now())
 	assert.Zero(t, rejected)
-	require.NoError(t, replayErr)
-	assert.Empty(t, ipt.securityContext.assemblies)
+	require.NoError(t, feedErr)
+	require.Empty(t, ipt.securityContext.assemblies)
 	assert.Len(t, feeder.points[point.CustomObject], 1)
 }
 
-func TestSecurityContextSameObjectInventoriesFeedInObservedOrder(t *testing.T) {
+func TestSecurityContextSameObjectInventoriesBothFeed(t *testing.T) {
 	ipt := defaultInput()
 	feeder := &categoryCaptureFeeder{points: make(map[point.Category][]*point.Point)}
 	ipt.feeder = feeder
@@ -284,11 +374,8 @@ func TestSecurityContextSameObjectInventoriesFeedInObservedOrder(t *testing.T) {
 	rejected, _, feedErr := ipt.feedLogBatch(resourceLogs, "", time.Now())
 	assert.Zero(t, rejected)
 	require.NoError(t, feedErr)
-	require.Len(t, feeder.points[point.CustomObject], 1)
-	assert.Equal(t, older, feeder.points[point.CustomObject][0].Get(securityContextFieldObservedAt))
-
-	ipt.retrySecurityContextInventories()
 	require.Len(t, feeder.points[point.CustomObject], 2)
+	assert.Equal(t, older, feeder.points[point.CustomObject][0].Get(securityContextFieldObservedAt))
 	assert.Equal(t, newer, feeder.points[point.CustomObject][1].Get(securityContextFieldObservedAt))
 }
 
@@ -296,7 +383,7 @@ func TestSecurityContextMixedBatchReplayDoesNotResendAcknowledgedInventory(t *te
 	ipt := defaultInput()
 	feeder := &categoryCaptureFeeder{
 		points:       make(map[point.Category][]*point.Point),
-		failCategory: point.KeyEvent,
+		failCategory: point.SecurityLogging,
 	}
 	ipt.feeder = feeder
 	resourceLogs := []*logs.ResourceLogs{securityContextResourceLogs(
@@ -316,29 +403,51 @@ func TestSecurityContextMixedBatchReplayDoesNotResendAcknowledgedInventory(t *te
 }
 
 func TestSecurityContextTransportReportsRejectsAndFeedFailures(t *testing.T) {
+	validBody := securityContextFinding()
+	validBody["stack"] = []string{"frame"}
+	validFinding := securityContextLogRecord(t, securityContextSource, validBody)
+	mixed := func(t *testing.T) []*logs.ResourceLogs {
+		t.Helper()
+		invalidBody := securityContextFinding()
+		invalidBody["schema_version"] = securityContextSchemaVersion + 1
+		return []*logs.ResourceLogs{securityContextResourceLogs(
+			ordinaryLogRecord("ordinary"),
+			validFinding,
+			securityContextLogRecord(t, securityContextSBOMSource, securityContextInventory(securityContextTestObserved, []any{})),
+			securityContextLogRecord(t, securityContextSource, invalidBody),
+		)}
+	}
+	checkPoints := func(t *testing.T, feeder *categoryCaptureFeeder) {
+		t.Helper()
+		require.Len(t, feeder.points, 3)
+		require.Len(t, feeder.points[point.Logging], 1)
+		require.Len(t, feeder.points[point.CustomObject], 1)
+		require.Len(t, feeder.points[point.SecurityLogging], 1)
+		finding := feeder.points[point.SecurityLogging][0]
+		assert.Equal(t, validFinding.Body.GetStringValue(), finding.Get("message"))
+		assert.Equal(t, "occurrence-1", finding.Get("occurrence_id"))
+		assert.JSONEq(t, `{"function":"java.sql.Statement.execute","role":"sql_template"}`, finding.Get("sink").(string))
+		assert.Equal(t, feeder.points[point.CustomObject][0].GetTag("runtime_id"), finding.GetTag("runtime_id"))
+	}
+
 	t.Run("grpc partial success", func(t *testing.T) {
 		ipt := defaultInput()
 		feeder := &categoryCaptureFeeder{points: make(map[point.Category][]*point.Point)}
 		ipt.feeder = feeder
-		valid := securityContextLogRecord(t, securityContextSource, securityContextFinding())
-		invalidBody := securityContextFinding()
-		invalidBody["schema_version"] = securityContextSchemaVersion + 1
-		invalid := securityContextLogRecord(t, securityContextSource, invalidBody)
-
 		server := &LogsServiceServer{input: ipt}
 		response, err := server.Export(t.Context(), &collectorlogs.ExportLogsServiceRequest{
-			ResourceLogs: []*logs.ResourceLogs{securityContextResourceLogs(valid, invalid)},
+			ResourceLogs: mixed(t),
 		})
 		require.NoError(t, err)
 		assert.EqualValues(t, 1, response.GetPartialSuccess().GetRejectedLogRecords())
-		assert.Len(t, feeder.points[point.KeyEvent], 1)
+		checkPoints(t, feeder)
 	})
 
 	t.Run("grpc feed failure", func(t *testing.T) {
 		ipt := defaultInput()
 		ipt.feeder = &categoryCaptureFeeder{
 			points:       make(map[point.Category][]*point.Point),
-			failCategory: point.KeyEvent,
+			failCategory: point.SecurityLogging,
 		}
 		server := &LogsServiceServer{input: ipt}
 		response, err := server.Export(t.Context(), &collectorlogs.ExportLogsServiceRequest{
@@ -350,18 +459,32 @@ func TestSecurityContextTransportReportsRejectsAndFeedFailures(t *testing.T) {
 		assert.Equal(t, codes.Unavailable, status.Code(err))
 	})
 
+	t.Run("http feed failure", func(t *testing.T) {
+		ipt := defaultInput()
+		ipt.feeder = &categoryCaptureFeeder{points: make(map[point.Category][]*point.Point), failCategory: point.SecurityLogging}
+		getCount := func(state string) float64 {
+			var metric dto.Metric
+			require.NoError(t, securityContextPoints.WithLabelValues("security_logging", state).Write(&metric))
+			return metric.GetCounter().GetValue()
+		}
+		generated, failed, sent := getCount("generated"), getCount("feed_error"), getCount("sent")
+		payload, err := proto.Marshal(&collectorlogs.ExportLogsServiceRequest{ResourceLogs: mixed(t)})
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/otel/v1/logs", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/x-protobuf")
+		resp := httptest.NewRecorder()
+		(&httpConfig{input: ipt}).handleOTELLogging(resp, req)
+		require.Equal(t, http.StatusServiceUnavailable, resp.Code)
+		require.Equal(t, generated+1, getCount("generated"))
+		require.Equal(t, failed+1, getCount("feed_error"))
+		require.Equal(t, sent, getCount("sent"))
+	})
+
 	t.Run("http partial success", func(t *testing.T) {
 		ipt := defaultInput()
 		feeder := &categoryCaptureFeeder{points: make(map[point.Category][]*point.Point)}
 		ipt.feeder = feeder
-		invalidBody := securityContextFinding()
-		invalidBody["schema_version"] = securityContextSchemaVersion + 1
-		payload, err := proto.Marshal(&collectorlogs.ExportLogsServiceRequest{ResourceLogs: []*logs.ResourceLogs{
-			securityContextResourceLogs(
-				securityContextLogRecord(t, securityContextSource, securityContextFinding()),
-				securityContextLogRecord(t, securityContextSource, invalidBody),
-			),
-		}})
+		payload, err := proto.Marshal(&collectorlogs.ExportLogsServiceRequest{ResourceLogs: mixed(t)})
 		require.NoError(t, err)
 		req := httptest.NewRequest(http.MethodPost, "/otel/v1/logs", bytes.NewReader(payload))
 		req.Header.Set("Content-Type", "application/x-protobuf")
@@ -373,6 +496,7 @@ func TestSecurityContextTransportReportsRejectsAndFeedFailures(t *testing.T) {
 		var result collectorlogs.ExportLogsServiceResponse
 		require.NoError(t, proto.Unmarshal(resp.Body.Bytes(), &result))
 		assert.EqualValues(t, 1, result.GetPartialSuccess().GetRejectedLogRecords())
+		checkPoints(t, feeder)
 	})
 }
 
@@ -466,15 +590,28 @@ func securityContextResourceLogs(records ...*logs.LogRecord) *logs.ResourceLogs 
 
 func securityContextLogRecord(t *testing.T, source string, body map[string]any) *logs.LogRecord {
 	t.Helper()
-	encoded, err := json.Marshal(body)
+	stamp, err := time.Parse(time.RFC3339Nano, body["observed_at"].(string))
+	require.NoError(t, err)
+	wire := cloneSecurityContextDocument(body)
+	delete(wire, "observed_at")
+	delete(wire, "occurrence_id")
+	eventID, _ := body["occurrence_id"].(string)
+	if source == securityContextSBOMSource {
+		part, _ := body["part_index"].(int)
+		identity, err := json.Marshal([]string{source, body["event_name"].(string), body["instance_id"].(string), body["observed_at"].(string), strconv.Itoa(part)})
+		require.NoError(t, err)
+		eventID = fmt.Sprintf("inventory-%x", sha256.Sum256(identity))
+	}
+	encoded, err := json.Marshal(wire)
 	require.NoError(t, err)
 	eventName, _ := body["event_name"].(string)
 	return &logs.LogRecord{
-		TimeUnixNano: uint64(time.Date(2026, 10, 28, 8, 0, 0, 0, time.UTC).UnixNano()),
+		TimeUnixNano: uint64(stamp.UnixNano()),
 		Body:         stringValue(string(encoded)),
 		Attributes: []*common.KeyValue{
 			stringKeyValue("source", source),
 			stringKeyValue("event.name", eventName),
+			stringKeyValue("event_id", eventID),
 		},
 		EventName: eventName,
 	}
@@ -506,3 +643,93 @@ func (f *categoryCaptureFeeder) Feed(category point.Category, points []*point.Po
 }
 
 func (*categoryCaptureFeeder) FeedLastError(string, ...dkmetrics.LastErrorOption) {}
+
+func TestSecurityContextRetryOnlyCompletingPart(t *testing.T) {
+	ipt := defaultInput()
+	feeder := &categoryCaptureFeeder{points: make(map[point.Category][]*point.Point)}
+	ipt.feeder = feeder
+	send := func(part int) error {
+		body := securityContextInventoryPart(securityContextTestObserved, part, 2,
+			[]any{securityContextDependency([]string{"first", "second"}[part], "1")})
+		rejected, _, err := ipt.feedLogBatch([]*logs.ResourceLogs{securityContextResourceLogs(
+			securityContextLogRecord(t, securityContextSBOMSource, body))}, "", time.Now())
+		require.Zero(t, rejected)
+		return err
+	}
+	require.NoError(t, send(0))
+	feeder.failCategory = point.CustomObject
+	require.Error(t, send(1))
+	feeder.failCategory = point.UnknownCategory
+	require.NoError(t, send(1))
+	require.Len(t, feeder.points[point.CustomObject], 1)
+	pt := feeder.points[point.CustomObject][0]
+	require.EqualValues(t, 2, pt.Get(securityContextObjectFieldComponents))
+	require.Contains(t, pt.Get(securityContextObjectFieldDependencies), "first")
+	require.Contains(t, pt.Get(securityContextObjectFieldDependencies), "second")
+	require.NoError(t, send(0))
+	require.NoError(t, send(1))
+	require.Len(t, feeder.points[point.CustomObject], 1)
+}
+
+func TestSecurityContextNewThenOldInBatchAndReplay(t *testing.T) {
+	ipt := defaultInput()
+	feeder := &categoryCaptureFeeder{points: make(map[point.Category][]*point.Point)}
+	ipt.feeder = feeder
+	record := func(stamp string) *logs.LogRecord {
+		return securityContextLogRecord(t, securityContextSBOMSource, securityContextInventory(stamp, []any{}))
+	}
+	newer := record("2026-10-28T08:01:00Z")
+	older := record("2026-10-28T08:00:00Z")
+	for _, records := range [][]*logs.LogRecord{{newer, older}, {newer}} {
+		rejected, _, err := ipt.feedLogBatch([]*logs.ResourceLogs{securityContextResourceLogs(records...)}, "", time.Now())
+		require.NoError(t, err)
+		require.Zero(t, rejected)
+		require.Len(t, feeder.points[point.CustomObject], 1)
+		require.Equal(t, "2026-10-28T08:01:00Z", feeder.points[point.CustomObject][0].Get(securityContextFieldObservedAt))
+	}
+}
+
+type blockingInventoryFeeder struct {
+	categoryCaptureFeeder
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (f *blockingInventoryFeeder) Feed(cat point.Category, pts []*point.Point, opts ...dkio.FeedOption) error {
+	f.once.Do(func() {
+		close(f.entered)
+		<-f.release
+	})
+	return f.categoryCaptureFeeder.Feed(cat, pts, opts...)
+}
+
+func TestSecurityContextOldRequestDuringNewerFeed(t *testing.T) {
+	ipt := defaultInput()
+	feeder := &blockingInventoryFeeder{
+		categoryCaptureFeeder: categoryCaptureFeeder{points: make(map[point.Category][]*point.Point)},
+		entered:               make(chan struct{}), release: make(chan struct{}),
+	}
+	ipt.feeder = feeder
+	feed := func(stamp string) func() error {
+		body := securityContextInventory(stamp, []any{})
+		records := []*logs.ResourceLogs{securityContextResourceLogs(securityContextLogRecord(t, securityContextSBOMSource, body))}
+		return func() error {
+			_, _, err := ipt.feedLogBatch(records, "", time.Now())
+			return err
+		}
+	}
+	newer := feed("2026-10-28T08:01:00Z")
+	older := feed("2026-10-28T08:00:00Z")
+	done := make(chan error, 2)
+	go func() { done <- newer() }()
+	<-feeder.entered
+	started := make(chan struct{})
+	go func() { close(started); done <- older() }()
+	<-started
+	close(feeder.release)
+	require.NoError(t, <-done)
+	require.NoError(t, <-done)
+	require.NoError(t, newer())
+	require.Len(t, feeder.points[point.CustomObject], 1)
+}

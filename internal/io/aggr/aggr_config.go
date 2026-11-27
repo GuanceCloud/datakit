@@ -77,6 +77,7 @@ func (ag *Aggregator) newCustomEndpoint(rawURL string) (*endpoint.EndPoint, erro
 		endpoint.WithAPIs(apis),
 		endpoint.WithHTTPTimeout(ag.configuredHTTPTimeout()),
 		endpoint.WithProxy(ag.DW.HTTPProxy),
+		endpoint.WithEdgeFlowRouting(ag.DW.EdgeFlowSlotRouting && len(ag.Endpoints) == 1, ag.DW.EdgeFlowTopologyRefresh, ag.DW.EdgeFlowProbeTimeout),
 		endpoint.WithInsecureSkipVerify(ag.DW.InsecureSkipVerify),
 		endpoint.WithHTTPTrace(ag.DW.EnableHTTPTrace),
 		endpoint.WithMaxHTTPIdleConnectionPerHost(ag.DW.MaxIdleConnsPerHost),

@@ -214,7 +214,7 @@ func (ipt *Input) Resume() error {
 
 func newPauseVar() *atomic.Bool {
 	b := &atomic.Bool{}
-	b.Store(true)
+	b.Store(config.Cfg.Election.Enable)
 	return b
 }
 

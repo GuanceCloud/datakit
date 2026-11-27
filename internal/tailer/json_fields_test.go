@@ -15,10 +15,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	dkio "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/logtail"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/metrics"
 )
 
 type capturedJSONFeed struct {
+	category     point.Category
 	points       []*point.Point
 	storageIndex string
 	feedSource   string
@@ -37,7 +39,7 @@ func newJSONTestFile(t *testing.T) string {
 	return path
 }
 
-func (f *jsonCaptureFeeder) Feed(_ point.Category, points []*point.Point, opts ...dkio.FeedOption) error {
+func (f *jsonCaptureFeeder) Feed(cat point.Category, points []*point.Point, opts ...dkio.FeedOption) error {
 	feedData := dkio.GetFeedData()
 	for _, opt := range opts {
 		if opt != nil {
@@ -46,6 +48,7 @@ func (f *jsonCaptureFeeder) Feed(_ point.Category, points []*point.Point, opts .
 	}
 
 	f.feeds = append(f.feeds, capturedJSONFeed{
+		category:     cat,
 		points:       points,
 		storageIndex: feedData.GetStorageIndex(),
 		feedSource:   feedData.GetFeedSource(),
@@ -143,4 +146,79 @@ func TestSocketJSONAsFields(t *testing.T) {
 	assert.Nil(t, first.Get("storage_index"))
 	assert.Nil(t, first.Get("message"))
 	assert.Equal(t, "plain text", feeder.feeds[0].points[1].Get("message"))
+}
+
+func TestLogOutputCategories(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		outputs logtail.Outputs
+		cats    []point.Category
+	}{
+		{"default", logtail.LoggingOnly, []point.Category{point.Logging}},
+		{"security", logtail.SecurityOnly, []point.Category{point.SecurityLogging}},
+		{"both", logtail.Both, []point.Category{point.Logging, point.SecurityLogging}},
+	} {
+		for _, input := range []string{"logging", "socketLog"} {
+			t.Run(tc.name+"/"+input, func(t *testing.T) {
+				capture := &jsonCaptureFeeder{}
+				opts := []Option{WithSource("audit"), WithStorageIndex("archive"), WithOutputs(tc.outputs), WithFeeder(capture)}
+				if input == "logging" {
+					single, err := NewTailerSingle(newJSONTestFile(t), opts...)
+					require.NoError(t, err)
+					defer single.file.Close() //nolint:errcheck
+					single.feedToIO([][]byte{[]byte("audit record")})
+				} else {
+					sk, err := NewSocketLogging(opts...)
+					require.NoError(t, err)
+					sk.feed([][]byte{[]byte("audit record")})
+				}
+				require.Len(t, capture.feeds, len(tc.cats))
+				for i, cat := range tc.cats {
+					feed := capture.feeds[i]
+					require.Equal(t, cat, feed.category)
+					require.Len(t, feed.points, 1)
+					pt := feed.points[0]
+					require.Equal(t, "audit record", pt.Get("message"))
+					name := dkio.FeedSource(input, "audit")
+					if cat == point.Logging {
+						require.Equal(t, "archive", feed.storageIndex)
+						name = dkio.FeedSource(name, "archive")
+						pt.Set("message", "changed by logging pipeline")
+					} else {
+						require.Empty(t, feed.storageIndex)
+					}
+					require.Equal(t, name, feed.feedSource)
+					require.Equal(t, capture.feeds[0].points[0].Time(), pt.Time())
+				}
+			})
+		}
+	}
+}
+
+func TestFileLogOutputCategoryChange(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.log")
+	file, err := os.Create(path)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, file.Close()) }()
+	_, err = file.WriteString("startup\n")
+	require.NoError(t, err)
+
+	capture := &jsonCaptureFeeder{}
+	opts := []Option{WithSource("audit"), WithFromBeginning(true), WithFeeder(capture)}
+	single, err := NewTailerSingle(path, opts...)
+	require.NoError(t, err)
+	defer single.closeFile()
+	require.NoError(t, single.readOnce())
+	single.handleConfigUpdate(append(opts, WithOutputs(logtail.SecurityOnly)))
+	_, err = file.WriteString("after config\n")
+	require.NoError(t, err)
+	require.NoError(t, single.readOnce())
+
+	require.Len(t, capture.feeds, 2)
+	require.Equal(t, point.Logging, capture.feeds[0].category)
+	require.Len(t, capture.feeds[0].points, 1)
+	require.Equal(t, "startup", capture.feeds[0].points[0].Get("message"))
+	require.Equal(t, point.SecurityLogging, capture.feeds[1].category)
+	require.Len(t, capture.feeds[1].points, 1)
+	require.Equal(t, "after config", capture.feeds[1].points[0].Get("message"))
 }

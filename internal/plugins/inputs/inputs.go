@@ -45,17 +45,21 @@ var (
 	l              = logger.DefaultSLogger("inputs")
 )
 
-func GetElectionInputs() map[string][]ElectionInput {
-	res := make(map[string][]ElectionInput)
+func PrepareElectionInputs() []ElectionInput {
+	mtx.Lock()
+	defer mtx.Unlock()
+	envs := sync.OnceValue(getEnvs)
+	var res []ElectionInput
 	for k, arr := range AllInputsInfo {
 		for _, x := range arr {
 			if y, ok := x.Input.(ElectionInput); ok {
+				x.applyEnv(envs)
 				if !y.ElectionEnabled() {
 					l.Infof("skip election disabled input: %s", k)
 					continue
 				}
 				l.Infof("find election inputs %s", k)
-				res[k] = append(res[k], y)
+				res = append(res, y)
 			}
 		}
 	}
@@ -209,6 +213,15 @@ type InputInfo struct {
 	Input        Input
 	ParsedConfig string
 	ConfKey      string // refer to kv config key
+	envOnce      sync.Once
+}
+
+// Election registration and startup must use the same configuration. Some
+// collectors append settings in ReadEnv, so apply it only once per instance.
+func (ii *InputInfo) applyEnv(envs func() map[string]string) {
+	if inp, ok := ii.Input.(ReadEnv); ok && datakit.Docker {
+		ii.envOnce.Do(func() { inp.ReadEnv(envs()) })
+	}
 }
 
 func (ii *InputInfo) Run() {
@@ -513,9 +526,7 @@ func RunInput(name string, ii *InputInfo) {
 		return
 	}
 
-	if inp, ok := ii.Input.(ReadEnv); ok && datakit.Docker {
-		inp.ReadEnv(getEnvs())
-	}
+	ii.applyEnv(getEnvs)
 
 	if inp, ok := ii.Input.(HTTPInput); ok {
 		inp.RegHTTPHandler()

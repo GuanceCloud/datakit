@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 )
 
@@ -311,7 +310,7 @@ func TestStartReturnsTLSRunError(t *testing.T) {
 	Manager.Register = make(chan *Client, 1)
 	Manager.Unregister = make(chan *Client, 1)
 	Manager.Clients = map[string]*Client{}
-	Manager.WebsocketConns = map[string]chan *websocket.Conn{}
+	Manager.WebsocketConns = map[string]*pendingWebsocketConn{}
 	err := Start(&ServerOptions{
 		HTTPPort:                 "0",
 		PromListen:               "127.0.0.1:0",

@@ -43,7 +43,7 @@ func (sd *ConsulSD) SetLogger(logger *logger.Logger) { sd.logger = logger }
 
 func (sd *ConsulSD) StartScraperProducer(ctx context.Context, cfg *ScrapeConfig, opts []promscrape.Option, out chan<- scraper) {
 	sd.logger.Infof("consul_sd: starting service discovery for %s", sd.Server)
-	sd.setup()
+	sd.setup(ctx)
 
 	ticker := time.NewTicker(sd.RefreshInterval)
 	defer ticker.Stop()
@@ -184,7 +184,7 @@ func (sd *ConsulSD) getServiceTargets(client *api.Client, service string) ([]con
 	return targets, nil
 }
 
-func (sd *ConsulSD) setup() {
+func (sd *ConsulSD) setup(ctx context.Context) {
 	sd.clientConfig = api.DefaultConfig()
 	sd.clientConfig.Address = sd.Server
 	sd.clientConfig.PathPrefix = sd.PathPrefix
@@ -206,10 +206,10 @@ func (sd *ConsulSD) setup() {
 		}
 	}
 
-	sd.queryOptions = &api.QueryOptions{
+	sd.queryOptions = (&api.QueryOptions{
 		AllowStale: sd.AllowStale,
 		Filter:     sd.Filter,
-	}
+	}).WithContext(ctx)
 }
 
 func (sd *ConsulSD) targetsChanged(newTargets []consulSDTarget) bool {

@@ -6,6 +6,7 @@
 package cmds
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
+	ws "gitlab.jiagouyun.com/cloudcare-tools/datakit/dca/websocket"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/config"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/sensitive"
@@ -28,8 +32,17 @@ func TestBugreport_collectGitRepos(t *testing.T) {
 	defer os.RemoveAll(tmpDir)
 
 	// Create a test Git repo config file
-	testConfContent := `token=tkn_123456
-password="secret"`
+	testConfContent := `[[inputs.example]]
+token = """
+fixture-first
+fixture-second"""
+password="secret"
+# endpoint = "https://example.invalid?token=fixture-old,fixture-tail&site=east"
+script = '''get https://example.invalid?token=fixture-script,fixture-tail
+next command'''
+fragment = "https://example.invalid?token=fixture-head,fixture-tail#section"
+endpoints = ["https://example.invalid/path?token=fixture-left,fixture-right&site=west"]
+`
 	testConfPath := filepath.Join(tmpDir, "test.conf")
 	if err = os.WriteFile(testConfPath, []byte(testConfContent), 0o644); err != nil {
 		t.Fatalf("Failed to write test config: %v", err)
@@ -75,9 +88,14 @@ password="secret"`
 	}
 
 	contentStr := string(content)
-	if strings.Contains(contentStr, "tkn_123456") {
-		t.Errorf("Token should be sanitized, but found: %s", contentStr)
-	}
+	require.NotContains(t, contentStr, "fixture-")
+	require.Contains(t, contentStr, "https://example.invalid/path?token=******&site=west")
+	require.Contains(t, contentStr, "https://example.invalid?token=******&site=east")
+	require.Contains(t, contentStr, "https://example.invalid?token=******#section")
+	require.Contains(t, contentStr, "next command")
+	original, err := os.ReadFile(testConfPath)
+	require.NoError(t, err)
+	require.Equal(t, testConfContent, string(original))
 
 	if strings.Contains(contentStr, "secret") {
 		t.Errorf("Password should be sanitized, but found: %s", contentStr)
@@ -153,48 +171,90 @@ func TestBugreport_collectLog_externals(t *testing.T) {
 	}
 }
 
-func TestBugreport_escapeString(t *testing.T) {
-	info := &datakitInfo{}
-
-	tests := []struct {
-		name     string
-		input    string
-		kinds    []string
-		expected string
-	}{
-		{
-			name:     "dataway token",
-			input:    "token=tkn_123456",
-			kinds:    []string{"dataway"},
-			expected: "token=******",
-		},
-		{
-			name:     "password",
-			input:    "password=\"secret\"",
-			kinds:    []string{"password"},
-			expected: "password = \"******\"",
-		},
-		{
-			name:     "uri",
-			input:    "https://user:pass@example.com",
-			kinds:    []string{"uri"},
-			expected: "https://user:******@example.com",
-		},
-		{
-			name:     "multiple kinds",
-			input:    "token=tkn_123456 password=\"secret\" https://user:pass@example.com",
-			kinds:    []string{"dataway", "password", "uri"},
-			expected: "token=****** password = \"******\" https://user:******@example.com",
-		},
+func TestBugreportWorkspaceEndpoints(t *testing.T) {
+	const token = "tkn_12c6abcd01234567890123456789f153"
+	const preview = "tkn_12c6******f153"
+	const endpoint = "https://example.invalid?site=local&token=" + token
+	endpoints := endpoint + ",https://other.invalid?token=" + token
+	for _, name := range []string{"ENV_DATAWAY", "ENV_AGGREGATOR_ENDPOINTS"} {
+		t.Setenv(name, endpoints)
 	}
+	info := &datakitInfo{tmpDir: t.TempDir()}
+	require.NoError(t, info.collectInfo())
+	envs, err := os.ReadFile(filepath.Join(info.tmpDir, "basic", "info"))
+	require.NoError(t, err)
+	for _, name := range []string{"ENV_DATAWAY", "ENV_AGGREGATOR_ENDPOINTS"} {
+		require.Contains(t, string(envs), name+"="+strings.ReplaceAll(endpoints, token, preview))
+	}
+	require.NotContains(t, string(envs), token)
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := info.escapeString(tt.input, tt.kinds)
-			if result != tt.expected {
-				t.Errorf("escapeString(%q, %v) = %q, want %q", tt.input, tt.kinds, result, tt.expected)
-			}
-		})
+	src := filepath.Join(t.TempDir(), "pull_config.json")
+	dst := filepath.Join(t.TempDir(), "pull_config.json")
+	data, err := json.Marshal(map[string]any{"SiteURL": endpoint, "UpdateTime": 123})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(src, data, 0o600))
+	require.NoError(t, copyPipelinePullConfig(src, dst))
+	copied, err := os.ReadFile(dst)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"SiteURL":"https://example.invalid?site=local&token=tkn_12c6******f153","UpdateTime":123}`, string(copied))
+}
+
+func TestBugreportMainConfigCopy(t *testing.T) {
+	oldDir, oldMain := datakit.ConfdDir, datakit.MainConfPath
+	t.Cleanup(func() { datakit.ConfdDir, datakit.MainConfPath = oldDir, oldMain })
+	datakit.ConfdDir = t.TempDir()
+	datakit.MainConfPath = filepath.Join(datakit.ConfdDir, datakit.StrDefaultConfFile)
+
+	const token = "tkn_12c6abcd01234567890123456789f153"
+	const conf = `[dataway]
+urls = [
+  'https://a.invalid?%74oken=` + token + `&site=west',
+  "https://b.invalid?to\u006ben=` + token + `&site=east",
+]
+[git_repos]
+password = "private-password"
+`
+	require.NoError(t, os.WriteFile(datakit.MainConfPath, []byte(conf), 0o600))
+	info := &datakitInfo{tmpDir: t.TempDir()}
+	require.NoError(t, info.collectConfig())
+	data, err := os.ReadFile(filepath.Join(info.tmpDir, "config", "datakit.conf.copy"))
+	require.NoError(t, err)
+	require.Contains(t, string(data), "https://a.invalid?%74oken=******&site=west")
+	require.Contains(t, string(data), "https://b.invalid?token=******&site=east")
+	require.Contains(t, string(data), `password = "******"`)
+	require.NotContains(t, string(data), token)
+	require.NotContains(t, string(data), "private-password")
+	original, err := os.ReadFile(datakit.MainConfPath)
+	require.NoError(t, err)
+	require.Equal(t, conf, string(original))
+
+	// A malformed main config must not fall back to a raw copy.
+	require.NoError(t, os.WriteFile(datakit.MainConfPath, []byte(conf+"["), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(datakit.ConfdDir, "cpu.conf"), []byte("[[inputs.cpu]]\ntoken = '''sample\ncredential'''"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(datakit.ConfdDir, "bad.conf"), []byte("token = '''unterminated"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(datakit.ConfdDir, "large.conf"), []byte("#"+strings.Repeat("x", ws.MaxCollectorConfigSize)), 0o600))
+	info.tmpDir = t.TempDir()
+	require.NoError(t, info.collectConfig())
+	require.NoFileExists(t, filepath.Join(info.tmpDir, "config", "bad.conf.copy"))
+	require.NoFileExists(t, filepath.Join(info.tmpDir, "config", "large.conf.copy"))
+	require.NoFileExists(t, filepath.Join(info.tmpDir, "config", "datakit.conf.copy"))
+	data, err = os.ReadFile(filepath.Join(info.tmpDir, "config", "cpu.conf.copy"))
+	require.NoError(t, err)
+	require.Contains(t, string(data), "******")
+	require.NotContains(t, string(data), "sample")
+	require.NotContains(t, string(data), "credential")
+}
+
+func TestBugreportInvalidMainConfig(t *testing.T) {
+	oldDir, oldMain := datakit.ConfdDir, datakit.MainConfPath
+	t.Cleanup(func() { datakit.ConfdDir, datakit.MainConfPath = oldDir, oldMain })
+	datakit.ConfdDir = t.TempDir()
+	datakit.MainConfPath = filepath.Join(datakit.ConfdDir, datakit.StrDefaultConfFile)
+	for _, content := range []string{"enable_pprof = true\nenable_pprof = false", `enable_pprof = "wrong type"`} {
+		require.NoError(t, os.WriteFile(datakit.MainConfPath, []byte(content), 0o600))
+		info := &datakitInfo{tmpDir: t.TempDir()}
+		require.NoError(t, info.collectConfig())
+		require.NoFileExists(t, filepath.Join(info.tmpDir, "config", "datakit.conf.copy"))
 	}
 }
 

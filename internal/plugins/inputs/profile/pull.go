@@ -51,18 +51,14 @@ type GoProfiler struct {
 	KeyFile            string `toml:"tls_key"`
 	InsecureSkipVerify bool   `toml:"insecure_skip_verify"`
 
-	url              *url.URL
-	interval         time.Duration
-	duration         time.Duration
-	timeout          time.Duration
-	tags             map[string]string
-	client           *http.Client
-	deltas           map[string]*pprofile.Profile
-	deltaCache       *profileDeltaCache
-	deltaClosed      bool
-	validateResponse bool
-	maxProfileFields int
-	input            *Input
+	url      *url.URL
+	interval time.Duration
+	duration time.Duration
+	timeout  time.Duration
+	tags     map[string]string
+	client   *http.Client
+	deltas   map[string]*pprofile.Profile
+	input    *Input
 }
 
 type profileData struct {
@@ -395,57 +391,29 @@ func (g *GoProfiler) pullProfileItem(
 		return nil, fmt.Errorf("pull profile data error: %w", err)
 	}
 	endTime := time.Now()
-	var current *pprofile.Profile
-	var decoded []byte
-	if g.validateResponse {
-		current, decoded, err = parseBoundedProfile(buf.Bytes(), g.input.GetBodySizeLimit(), g.maxProfileFields)
-		if err != nil {
-			return nil, err
-		}
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
 	if len(item.deltaValues) > 0 {
-		curProf := current
-		if curProf == nil {
-			curProf, err = pprofile.ParseData(buf.Bytes())
-			if err != nil {
-				return nil, fmt.Errorf("parse prof error:%w", err)
-			}
+		curProf, err := pprofile.ParseData(buf.Bytes())
+		if err != nil {
+			return nil, fmt.Errorf("parse prof error:%w", err)
 		}
 
-		var prevProf *pprofile.Profile
-		if g.deltaCache != nil {
-			previous := g.deltaCache.exchange(g, profileType, decoded)
-			if previous != nil {
-				prevProf, err = pprofile.ParseUncompressed(previous)
-				if err != nil {
-					return nil, fmt.Errorf("invalid cached profile")
-				}
-			}
-		} else {
-			prevProf = g.deltas[profileType]
-			g.deltas[profileType] = curProf
-		}
+		prevProf := g.deltas[profileType]
+		g.deltas[profileType] = curProf
 
 		// ignore first profile
 		if prevProf == nil {
 			return nil, nil
 		}
 
-		// Kubernetes retains independent wire bytes, so both parsed inputs are
-		// disposable. Static pull retains curProf as its next baseline.
-		merge := pprofile.Merge
-		if g.deltaCache != nil {
-			merge = pprofile.MergeOwned
-		}
 		startTime = time.UnixMicro(prevProf.TimeNanos / 1000)
 		endTime = time.UnixMicro(curProf.TimeNanos / 1000)
 		timestamp := curProf.TimeNanos
 		durationNanos := curProf.TimeNanos - prevProf.TimeNanos
-		deltaProfile, err := getDeltaProfileWithMerge(prevProf, curProf, item.deltaValues, merge)
+		deltaProfile, err := getDeltaProfile(prevProf, curProf, item.deltaValues)
 		if err != nil {
 			return nil, fmt.Errorf("diff profile error: %w", err)
 		}
@@ -465,13 +433,7 @@ func (g *GoProfiler) pullProfileItem(
 		}, nil
 	}
 
-	return &profileData{
-		fileName:  item.fileName,
-		buf:       buf,
-		startTime: startTime,
-		endTime:   endTime,
-		goMetrics: g.profileMetrics(profileType, current, endTime.Sub(startTime)),
-	}, nil
+	return &profileData{fileName: item.fileName, buf: buf, startTime: startTime, endTime: endTime}, nil
 }
 
 func (g *GoProfiler) profileMetrics(kind string, parsed *pprofile.Profile, duration time.Duration) [][2]any {

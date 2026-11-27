@@ -291,6 +291,8 @@ $ datakit debug --bug-report
 
 After successful execution, a zip file is generated in the current directory, with a naming format of `info-<timestamp in milliseconds>.zip`.
 
+The report skips configuration files larger than 1 MiB. If the main configuration fails to parse, the report omits `datakit.conf.copy` and continues collecting other files.
+
 <!-- markdownlint-disable MD046 -->
 ???+ tip
 

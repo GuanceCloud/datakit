@@ -11,17 +11,74 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GuanceCloud/cliutils/point"
 	"github.com/stretchr/testify/require"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/container/runtime"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs"
 )
 
-type startTimeTestRuntime struct {
-	runtime.ContainerRuntime
-	topErr error
+func TestRunGatherLimitsActiveContainers(t *testing.T) {
+	collector := &containerCollector{maxConcurrent: 2}
+	var items []*runtime.Container
+	for _, id := range []string{"a", "b", "c", "d", "e"} {
+		items = append(items, &runtime.Container{ID: id}, &runtime.Container{
+			Labels: map[string]string{"io.kubernetes.docker.type": "podsandbox"},
+		})
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	started := make(chan string, len(items))
+	release := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		collector.runGather(ctx, items, func(ctx context.Context, item *runtime.Container) *point.Point {
+			started <- item.ID
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			return nil
+		})
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+
+	for range collector.maxConcurrent {
+		select {
+		case <-started:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for workers")
+		}
+	}
+	select {
+	case id := <-started:
+		t.Fatalf("container %s exceeded the concurrency limit", id)
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	release <- struct{}{}
+	select {
+	case <-started: // Work continues while the other original task is blocked.
+	case <-ctx.Done():
+		t.Fatal("no replacement worker started")
+	}
+	cancel()
+	<-done
+	require.Empty(t, started)
 }
 
-func (r startTimeTestRuntime) ContainerTop(string) (*runtime.ContainerTop, error) {
+type gatherTestRuntime struct {
+	runtime.ContainerRuntime
+	topErr error
+	items  []*runtime.Container
+}
+
+func (r gatherTestRuntime) ListContainers() ([]*runtime.Container, error) {
+	return r.items, nil
+}
+
+func (r gatherTestRuntime) ContainerTop(string) (*runtime.ContainerTop, error) {
 	if r.topErr != nil {
 		return nil, r.topErr
 	}
@@ -45,7 +102,7 @@ func TestContainerMetricStartedAt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			collector := &containerCollector{
-				runtime: startTimeTestRuntime{topErr: tc.topErr},
+				runtime: gatherTestRuntime{topErr: tc.topErr},
 				ptsTime: time.Now(), extraTags: map[string]string{"host": "node-a"},
 			}
 			item := &runtime.Container{
@@ -77,4 +134,42 @@ func TestContainerMetricStartedAt(t *testing.T) {
 	require.Equal(t, inputs.Float, info.DataType)
 	require.Equal(t, inputs.Gauge, info.Type)
 	require.Equal(t, inputs.TimestampSec, info.Unit)
+}
+
+func TestGatherContainerBatches(t *testing.T) {
+	now := time.Now().Truncate(time.Minute)
+	feeder := &cloudLoggingTestFeeder{}
+	collector := &containerCollector{
+		runtime: gatherTestRuntime{items: []*runtime.Container{
+			{ID: "app-1", Labels: map[string]string{"io.kubernetes.pod.namespace": "prod"}},
+			{ID: "app-2", Labels: map[string]string{"io.kubernetes.pod.namespace": "prod"}},
+			{ID: "standalone"},
+		}},
+		feeder: feeder, localNodeName: "worker", maxConcurrent: 2, ptsTime: now,
+	}
+
+	collector.gatherContainers(point.Metric)
+	require.Equal(t, []point.Category{point.Metric}, feeder.categories)
+	require.Equal(t, []string{"container-metric"}, feeder.sources)
+	require.Len(t, feeder.points, 4)
+	for _, pt := range feeder.points[:3] {
+		require.Equal(t, containerMeasurement, pt.Name())
+		require.Equal(t, now.UnixNano(), pt.Time().UnixNano())
+		require.Nil(t, pt.Get("message"))
+	}
+	count := feeder.points[3]
+	require.Equal(t, "kubernetes", count.Name())
+	require.Equal(t, "prod", count.GetTag("namespace"))
+	require.Equal(t, "worker", count.GetTag("node_name"))
+	require.EqualValues(t, 2, count.Get("container"))
+
+	collector.gatherContainers(point.Object)
+	require.Equal(t, []point.Category{point.Metric, point.Object}, feeder.categories)
+	require.Equal(t, []string{"container-metric", "container-object"}, feeder.sources)
+	require.Len(t, feeder.points, 7)
+	for _, pt := range feeder.points[4:] {
+		require.Equal(t, containerMeasurement, pt.Name())
+		require.Equal(t, pt.GetTag("container_id"), pt.GetTag("name"))
+		require.NotEmpty(t, pt.Get("message"))
+	}
 }

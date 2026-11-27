@@ -572,23 +572,21 @@ func (ipt *Input) DebugRun() {
 		case <-datakit.Exit.Wait():
 			return
 		case <-ticker.C:
-			id := 0
-			cp.Infof("\nTask list: \n")
-			ipt.curTasks.Range(func(key, value any) bool {
-				d := value.(*dialer)
-				if jsonBuf, err := json.Marshal(d.task); err != nil {
-					cp.Errorf("task %d: json marsha error: %s\n", id, err.Error())
-				} else {
-					cp.Infof("task %d: %s\n", id, jsonBuf)
-				}
-				id++
-				cp.Infof("\n")
-				return true
-			})
-
-			cp.Infof("# total %d tasks | Ctrl+c to exit.\n", id)
+			ipt.printDebugTasks()
 		}
 	}
+}
+
+func (ipt *Input) printDebugTasks() {
+	count := 0
+	cp.Infof("\nTask list:\n")
+	ipt.curTasks.Range(func(_, value any) bool {
+		d := value.(*dialer)
+		cp.Infof("task %s (%s)\n", d.externalID, d.class)
+		count++
+		return true
+	})
+	cp.Infof("# total %d tasks | Ctrl+c to exit.\n", count)
 }
 
 func (ipt *Input) setupCli() {

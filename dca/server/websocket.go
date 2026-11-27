@@ -37,6 +37,15 @@ var ErrDatakitOffline = errors.New("datakit not available")
 // healthy session would be dropped on every timeout.
 var sessionReadTimeout = 90 * time.Second
 
+const (
+	// Control responses may contain entire configuration files.
+	maxControlMessageBytes = 64 << 20
+	maxLogMessageBytes     = 1 << 20
+	// Escaping a snapshot byte as \uXXXX takes six bytes. The remaining
+	// space covers up to 1,000 int64 offsets, the cursor and JSON envelope.
+	maxLogSnapshotMessageBytes = 6*ws.MaxLogPageBytes + (32 << 10)
+)
+
 type ActionData struct {
 	Body  string     `json:"body"`
 	Query url.Values `json:"query"`
@@ -51,6 +60,8 @@ type Client struct {
 	Receive           map[int64]chan []byte
 	Close             chan interface{}
 	DataKit           *ws.DataKit
+	agent             agentIdentity
+	logConnections    map[*agentLogConnection]struct{}
 	Timeout           time.Duration
 	HeartbeatInterval time.Duration
 	ReadTimeout       time.Duration // drop the session when nothing is received for that long
@@ -193,10 +204,51 @@ func (c *Client) Exit() {
 		// must stay before the unregistration is queued: the manager may pick a
 		// queued registration up afterwards and needs to know the session is gone
 		c.exited.Store(true)
-		Manager.Unregister <- c
+		c.closeLogConnections()
 		c.Socket.Close() // nolint:errcheck,gosec
 		close(c.Close)
+		Manager.Unregister <- c
 	})
+}
+
+type agentLogConnection struct {
+	*websocket.Conn
+	front  *websocket.Conn
+	parent *Client
+}
+
+func (conn *agentLogConnection) Close() error {
+	conn.parent.Lock()
+	defer conn.parent.Unlock()
+	delete(conn.parent.logConnections, conn)
+	return conn.Conn.Close()
+}
+
+func (c *Client) takeLogConnection(conn, front *websocket.Conn) (*agentLogConnection, error) {
+	c.Lock()
+	defer c.Unlock()
+	if c.exited.Load() {
+		_ = conn.Close()
+		return nil, ErrDatakitOffline
+	}
+	logConn := &agentLogConnection{Conn: conn, front: front, parent: c}
+	if c.logConnections == nil {
+		c.logConnections = make(map[*agentLogConnection]struct{})
+	}
+	c.logConnections[logConn] = struct{}{}
+	return logConn, nil
+}
+
+func (c *Client) closeLogConnections() {
+	c.Lock()
+	defer c.Unlock()
+	for conn := range c.logConnections {
+		_ = conn.Conn.Close()
+		if conn.front != nil {
+			_ = conn.front.Close()
+		}
+	}
+	clear(c.logConnections)
 }
 
 func (c *Client) getMessageNumber() (int64, <-chan []byte) {
@@ -297,7 +349,7 @@ func (c *Client) Write() {
 type ClientManager struct {
 	sync.RWMutex
 	Clients        map[string]*Client
-	WebsocketConns map[string]chan *websocket.Conn
+	WebsocketConns map[string]*pendingWebsocketConn
 	Register       chan *Client
 	Unregister     chan *Client
 }
@@ -365,36 +417,59 @@ type Message struct {
 	Content   string `json:"content,omitempty"`
 }
 
-func (manager *ClientManager) addWebsocketConnChan(connID string, conn *websocket.Conn) error {
-	manager.Lock()
-	defer manager.Unlock()
-	if ch, ok := manager.WebsocketConns[connID]; ok {
-		select {
-		case ch <- conn:
-			return nil
-		default:
-			return fmt.Errorf("websocket conn chan is full, connID: %s", connID)
-		}
-	}
-
-	return fmt.Errorf("websocket conn chan not existed, connID: %s", connID)
+type pendingWebsocketConn struct {
+	parent   *Client
+	conn     chan *websocket.Conn
+	accepted bool
 }
 
-func (manager *ClientManager) initWebsocketConnChan(connID string) chan *websocket.Conn {
+// Callers must hold the manager lock while checking the parent and consuming the ticket.
+func (manager *ClientManager) authorizedWebsocketConn(connID string, agent agentIdentity) *pendingWebsocketConn {
+	pending := manager.WebsocketConns[connID]
+	if pending == nil || pending.accepted {
+		return nil
+	}
+	parent := pending.parent
+	if parent == nil || manager.Clients[parent.ID] != parent || parent.exited.Load() || parent.agent != agent {
+		return nil
+	}
+	return pending
+}
+
+func (manager *ClientManager) addWebsocketConnChan(connID string, conn *websocket.Conn, agent agentIdentity) error {
 	manager.Lock()
 	defer manager.Unlock()
-	manager.WebsocketConns[connID] = make(chan *websocket.Conn, 1)
-	return manager.WebsocketConns[connID]
+	pending := manager.authorizedWebsocketConn(connID, agent)
+	if pending == nil {
+		return errors.New("WebSocket log connection request is no longer valid")
+	}
+	pending.accepted = true
+	pending.conn <- conn
+	return nil
+}
+
+func (manager *ClientManager) initWebsocketConnChan(connID string, parent *Client) <-chan *websocket.Conn {
+	manager.Lock()
+	defer manager.Unlock()
+	pending := &pendingWebsocketConn{parent: parent, conn: make(chan *websocket.Conn, 1)}
+	manager.WebsocketConns[connID] = pending
+	return pending.conn
 }
 
 func (manager *ClientManager) deleteWebsocketConnChan(connID string) {
 	manager.Lock()
-	defer manager.Unlock()
-	if ch, ok := manager.WebsocketConns[connID]; ok {
-		close(ch)
-		delete(manager.WebsocketConns, connID)
-	} else {
-		l.Warnf("websocket conn chan not existed, connID: %s", connID)
+	pending := manager.WebsocketConns[connID]
+	delete(manager.WebsocketConns, connID)
+	manager.Unlock()
+	if pending != nil {
+		// A timeout can win the select after an Agent queued its connection.
+		select {
+		case conn := <-pending.conn:
+			if err := conn.Close(); err != nil {
+				l.Debugf("close unused log connection: %s", err)
+			}
+		default:
+		}
 	}
 }
 
@@ -453,15 +528,21 @@ func (manager *ClientManager) registerClient(conn *Client) bool {
 		return false
 	}
 
-	if err := datakitDB.ForceUpdate(conn.DataKit); err != nil { // update datakit
+	var err error
+	if conn.agent != (agentIdentity{}) {
+		err = datakitDB.registerAuthenticatedAgent(conn.DataKit, conn.agent.PreviousConnID)
+	} else {
+		err = datakitDB.ForceUpdate(conn.DataKit)
+	}
+	if err != nil {
 		l.Errorf("failed to insert datakit: %s", err.Error())
 		return false
 	}
 
-	manager.Clients[conn.ID] = conn
 	if owner != nil {
 		owner.retired.Store(true)
 		owner.exited.Store(true)
+		owner.closeLogConnections()
 		owner.updateSessionCount(false)
 		// Do not call Exit under the manager lock: it queues an unregister.
 		// Closing the socket wakes its reader; late events are fenced by owner.
@@ -470,6 +551,7 @@ func (manager *ClientManager) registerClient(conn *Client) bool {
 		}
 		l.Infof("replaced unresponsive session: incoming={%s} previous={%s}", conn.logContext, owner.logContext)
 	}
+	manager.Clients[conn.ID] = conn
 	conn.updateSessionCount(true)
 	l.Infof("new connection registered: %s, %s", conn.DataKit.HostName, conn.logContext)
 	return true
@@ -519,12 +601,24 @@ func (manager *ClientManager) getClient(connID string) (*Client, bool) {
 	return client, ok
 }
 
+// getWorkspaceClient checks the workspace and captures the exact session
+// under the same lock used to replace it.
+func (manager *ClientManager) getWorkspaceClient(dk *ws.DataKit) (*Client, bool) {
+	manager.RLock()
+	defer manager.RUnlock()
+	client := manager.Clients[dk.ConnID]
+	if client == nil || client.exited.Load() || client.DataKit == nil || client.DataKit.WorkspaceUUID != dk.WorkspaceUUID {
+		return nil, false
+	}
+	return client, true
+}
+
 func (manager *ClientManager) Action(action string, datakit *ws.DataKit, ctx *gin.Context) (*ws.DCAResponse, error) {
 	if datakit == nil {
 		return nil, fmt.Errorf("datakit is required")
 	}
 
-	client, ok := manager.getClient(datakit.ConnID)
+	client, ok := manager.getWorkspaceClient(datakit)
 	if !ok {
 		return nil, fmt.Errorf("%w: no live session, please refresh the datakit list", ErrDatakitOffline)
 	}
@@ -546,16 +640,18 @@ func (manager *ClientManager) Action(action string, datakit *ws.DataKit, ctx *gi
 	return response, nil
 }
 
-func dealNewWebsocketConnection(conn *websocket.Conn, websocketConnID string) error {
-	if err := Manager.addWebsocketConnChan(websocketConnID, conn); err != nil {
-		conn.Close() //nolint:errcheck,gosec
-		return err
-	}
-	return nil
+func websocketHandler(c *gin.Context) {
+	handleAgentWebsocket(c, nil)
 }
 
-func websocketHandler(c *gin.Context) {
+func handleAgentWebsocket(c *gin.Context, credentials agentCredentials) {
 	h := newHandler(c)
+	agent, authorized := credentials.authenticate(c.Request)
+	if !authorized {
+		c.String(http.StatusUnauthorized, "invalid DCA Agent credentials")
+		return
+	}
+
 	if len(Manager.Register) == cap(Manager.Register) {
 		l.Warnf("register full, failed to register client from %s", c.ClientIP())
 		h.fatal(http.StatusTooManyRequests, "too many requests")
@@ -573,7 +669,7 @@ func websocketHandler(c *gin.Context) {
 		}
 
 		if err := json.Unmarshal([]byte(datakitRaw), &datakit); err != nil {
-			l.Errorf("invalid datakit header: %s", err.Error)
+			l.Errorf("invalid datakit header: %s", err.Error())
 			h.c.String(http.StatusBadRequest, "invalid datakit header")
 			return
 		}
@@ -589,6 +685,21 @@ func websocketHandler(c *gin.Context) {
 			h.c.String(http.StatusBadRequest, "invalid datakit header, connID or workspaceUUID is empty")
 			return
 		}
+		if agent != (agentIdentity{}) {
+			if datakit.WorkspaceUUID != agent.WorkspaceUUID {
+				c.String(http.StatusForbidden, "DCA Agent is registered to a different workspace")
+				return
+			}
+			datakit.ConnID = agent.ConnID
+		}
+	} else {
+		Manager.RLock()
+		valid := Manager.authorizedWebsocketConn(websocketConnID, agent) != nil
+		Manager.RUnlock()
+		if !valid {
+			c.String(http.StatusForbidden, "invalid DCA Agent log connection request")
+			return
+		}
 	}
 
 	conn, err := upgrader.Upgrade(c.Writer, c.Request, nil)
@@ -601,13 +712,15 @@ func websocketHandler(c *gin.Context) {
 	}
 
 	if len(websocketConnID) > 0 { // new connection
-		l.Infof("new websocket connection")
-		if err := dealNewWebsocketConnection(conn, websocketConnID); err != nil {
-			l.Errorf("failed to deal new websocket connection: %s", err.Error())
+		conn.SetReadLimit(maxLogMessageBytes)
+		if err := Manager.addWebsocketConnChan(websocketConnID, conn, agent); err != nil {
+			conn.Close() //nolint:errcheck,gosec
+			l.Debugf("reject DCA Agent log connection: %s", err)
 		}
 		return
 	}
 
+	conn.SetReadLimit(maxControlMessageBytes)
 	client := &Client{
 		Socket:            conn,
 		Send:              make(chan []byte),
@@ -617,6 +730,7 @@ func websocketHandler(c *gin.Context) {
 		HeartbeatInterval: time.Second * 30,
 		ReadTimeout:       sessionReadTimeout,
 		messageNumber:     1,
+		agent:             agent,
 	}
 
 	datakit.Status = ws.StatusRunning

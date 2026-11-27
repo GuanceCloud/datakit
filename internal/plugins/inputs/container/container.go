@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/GuanceCloud/cliutils/point"
 	gcpmonitoring "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/cloudprovider/gcp/monitoring"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/config"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/container/filter"
@@ -52,6 +53,7 @@ type containerCollector struct {
 
 	logFilter      filter.Filter
 	logCoordinator *containerLogCoordinator
+	logEndpoint    string
 	loggingScanCh  <-chan struct{}
 
 	extraTags map[string]string
@@ -167,6 +169,7 @@ func newContainerCollector(
 
 		logFilter:      logFilter,
 		logCoordinator: logCoordinator,
+		logEndpoint:    endpoint,
 		loggingScanCh:  logCoordinator.registerLoggingScanSignal(),
 
 		extraTags: inputs.MergeTags(ipt.Tagger.HostTags(), ipt.Tags, ""),
@@ -177,7 +180,7 @@ func newContainerCollector(
 func closeContainerRuntime(rt runtime.ContainerRuntime) {
 	if closer, ok := rt.(interface{ Close() error }); ok {
 		if err := closer.Close(); err != nil {
-			l.Warnf("close duplicate container runtime failed: %s", err)
+			l.Warnf("close container runtime failed: %s", err)
 		}
 	}
 }
@@ -239,6 +242,7 @@ func buildLabelOptions(ipt *Input) labelOptions {
 }
 
 func (c *containerCollector) StartCollect() {
+	defer closeContainerRuntime(c.runtime)
 	if c.leaderOnly {
 		c.startLeaderOnlyCollect()
 		return
@@ -281,7 +285,7 @@ func (c *containerCollector) runMetricCollector() {
 			return
 		case tt := <-metricTicker.C:
 			c.ptsTime = inputs.AlignTime(tt, c.ptsTime, c.ipt.MetricCollecInterval)
-			c.gatherMetric()
+			c.gatherContainers(point.Metric)
 		}
 	}
 }
@@ -297,7 +301,7 @@ func (c *containerCollector) runObjectCollector() {
 	case <-datakit.Exit.Wait():
 		return
 	case <-initialTimer.C:
-		c.gatherObject()
+		c.gatherContainers(point.Object)
 	}
 
 	for {
@@ -305,7 +309,7 @@ func (c *containerCollector) runObjectCollector() {
 		case <-datakit.Exit.Wait():
 			return
 		case <-objectTicker.C:
-			c.gatherObject()
+			c.gatherContainers(point.Object)
 		}
 	}
 }
@@ -334,9 +338,9 @@ func (c *containerCollector) startLeaderOnlyCollect() {
 				active = true
 				if c.ipt.EnableContainerMetric {
 					c.ptsTime = inputs.AlignTime(now, c.ptsTime, c.ipt.MetricCollecInterval)
-					c.gatherMetric()
+					c.gatherContainers(point.Metric)
 				}
-				c.gatherObject()
+				c.gatherContainers(point.Object)
 			}
 
 		case now := <-metricTicker.C:
@@ -344,13 +348,13 @@ func (c *containerCollector) startLeaderOnlyCollect() {
 				continue
 			}
 			c.ptsTime = inputs.AlignTime(now, c.ptsTime, c.ipt.MetricCollecInterval)
-			c.gatherMetric()
+			c.gatherContainers(point.Metric)
 
 		case <-objectTicker.C:
 			if !c.ipt.leaderGate().Allowed() {
 				continue
 			}
-			c.gatherObject()
+			c.gatherContainers(point.Object)
 		}
 	}
 }

@@ -65,7 +65,7 @@ func TestReviewKubernetesRedirectAndFormat(t *testing.T) {
 		manager := newTestKubernetesProfileManager(t, []*KubernetesProfiler{{Port: "pprof"}})
 		collector, err := manager.newGoCollector(manager.rules[0], server.URL, manager.input)
 		require.NoError(t, err)
-		_, err = collector.(*goProfileTargetCollector).profiler.pullProfileItem(context.Background(), "goroutine", profileConfigMap["goroutine"], time.Second)
+		_, err = collector.(*goProfileTargetCollector).profiler.pullProfileData(context.Background(), "/goroutine", nil)
 		assert.Error(t, err)
 		assert.Empty(t, requests)
 	})
@@ -78,7 +78,9 @@ func TestReviewKubernetesRedirectAndFormat(t *testing.T) {
 		manager := newTestKubernetesProfileManager(t, []*KubernetesProfiler{{Port: "pprof"}})
 		collector, err := manager.newGoCollector(manager.rules[0], server.URL, manager.input)
 		require.NoError(t, err)
-		_, err = collector.(*goProfileTargetCollector).profiler.pullProfileItem(context.Background(), "goroutine", profileConfigMap["goroutine"], time.Second)
+		data, err := collector.(*goProfileTargetCollector).profiler.pullProfileData(context.Background(), "/goroutine", nil)
+		require.NoError(t, err)
+		err = validateSnapshot(context.Background(), data.Bytes(), 32*MiB)
 		assert.Error(t, err)
 	})
 }
@@ -137,7 +139,7 @@ func TestReviewKubernetesGlobalConcurrency(t *testing.T) {
 			accepted++
 		}
 	}
-	assert.Equal(t, 2, accepted)
+	assert.Equal(t, defaultKubernetesProfileConcurrency, accepted)
 }
 
 func TestReviewKubernetesReadyFlap(t *testing.T) {

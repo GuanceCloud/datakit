@@ -39,7 +39,7 @@ const (
 	defaultKubernetesProfileTriggerWindow   = time.Minute
 	defaultKubernetesProfileCooldown        = 10 * time.Minute
 	defaultKubernetesProfilePath            = "/debug/pprof"
-	defaultKubernetesProfileConcurrency     = 2
+	defaultKubernetesProfileConcurrency     = 1
 	kubernetesProfileInformerListLimit      = int64(50)
 )
 
@@ -66,14 +66,14 @@ type KubernetesProfiler struct {
 	ScheduledTypes    []string      `toml:"scheduled_types"`
 	TriggerTypes      []string      `toml:"trigger_types"`
 	ProfileDuration   time.Duration `toml:"profile_duration"`
-	EmergencyDuration time.Duration `toml:"emergency_duration"`
+	EmergencyDuration time.Duration `toml:"emergency_duration"` // Deprecated: nonzero options fail with migration guidance.
 	RequestTimeout    time.Duration `toml:"request_timeout"`
 
 	MonitorInterval  time.Duration `toml:"monitor_interval"`
 	TriggerWindow    time.Duration `toml:"trigger_window"`
 	Cooldown         time.Duration `toml:"cooldown"`
 	MaxConcurrency   int           `toml:"max_concurrency"`
-	MaxProfileFields int           `toml:"max_profile_fields"`
+	MaxProfileFields int           `toml:"max_profile_fields"` // Deprecated: accepted with a warning and ignored.
 
 	CPUUsageBaseLimit  float64 `toml:"cpu_usage_base_limit"`
 	CPUUsageMillicores int64   `toml:"cpu_usage_millicores"`
@@ -158,11 +158,9 @@ func normalizeKubernetesProfileRules(configs []*KubernetesProfiler) ([]*kubernet
 		if cfg.ProfileDuration < time.Second {
 			return nil, fmt.Errorf("kubernetes profile rule %d: profile_duration must be at least 1s", index)
 		}
-		if cfg.EmergencyDuration == 0 {
-			cfg.EmergencyDuration = cfg.ProfileDuration
-		}
-		if cfg.EmergencyDuration < time.Second {
-			return nil, fmt.Errorf("kubernetes profile rule %d: emergency_duration must be at least 1s", index)
+		if cfg.EmergencyDuration != 0 || cfg.CPUEmergencyBaseLimit != 0 || cfg.CPUEmergencyMillicores != 0 ||
+			cfg.MemEmergencyBaseLimit != 0 || cfg.MemEmergencyBytes != 0 {
+			return nil, fmt.Errorf("kubernetes profile rule %d: emergency options were removed; use ordinary CPU/memory thresholds and profile_duration", index)
 		}
 
 		if len(cfg.ScheduledTypes) == 0 {
@@ -196,13 +194,11 @@ func normalizeKubernetesProfileRules(configs []*KubernetesProfiler) ([]*kubernet
 		if cfg.MaxConcurrency < 1 {
 			return nil, fmt.Errorf("kubernetes profile rule %d: max_concurrency must be positive", index)
 		}
-		if cfg.MaxProfileFields == 0 {
-			cfg.MaxProfileFields = defaultKubernetesProfileFields
+		if cfg.MaxProfileFields < 0 {
+			return nil, fmt.Errorf("kubernetes profile rule %d: deprecated max_profile_fields cannot be negative", index)
 		}
-		// Complexity cannot exceed decoded bytes; a larger configured value
-		// would imply a bypass while the decoded-size guard still applies.
-		if cfg.MaxProfileFields < 1 || cfg.MaxProfileFields > maxKubernetesProfileDecodedSize {
-			return nil, fmt.Errorf("kubernetes profile rule %d: max_profile_fields must be between 1 and %d", index, maxKubernetesProfileDecodedSize)
+		if cfg.MaxProfileFields != 0 {
+			log.Warn("max_profile_fields is deprecated and ignored: Kubernetes uploads bounded raw snapshots without building profile objects")
 		}
 
 		if hasResourceTrigger(cfg) && len(cfg.TriggerTypes) == 0 {
@@ -218,9 +214,6 @@ func normalizeKubernetesProfileRules(configs []*KubernetesProfiler) ([]*kubernet
 		}
 
 		maxDuration := cfg.ProfileDuration
-		if cfg.EmergencyDuration > maxDuration {
-			maxDuration = cfg.EmergencyDuration
-		}
 		if cfg.RequestTimeout == 0 {
 			cfg.RequestTimeout = maxDuration + 5*time.Second
 			if cfg.RequestTimeout < 15*time.Second {
@@ -299,8 +292,6 @@ func validateThresholds(cfg *KubernetesProfiler, index int) error {
 	}{
 		{"cpu_usage_base_limit", cfg.CPUUsageBaseLimit},
 		{"mem_usage_base_limit", cfg.MemUsageBaseLimit},
-		{"cpu_emergency_base_limit", cfg.CPUEmergencyBaseLimit},
-		{"mem_emergency_base_limit", cfg.MemEmergencyBaseLimit},
 	}
 	for _, item := range values {
 		if item.value < 0 {
@@ -313,8 +304,6 @@ func validateThresholds(cfg *KubernetesProfiler, index int) error {
 	}{
 		{"cpu_usage_millicores", cfg.CPUUsageMillicores},
 		{"mem_usage_bytes", cfg.MemUsageBytes},
-		{"cpu_emergency_millicores", cfg.CPUEmergencyMillicores},
-		{"mem_emergency_bytes", cfg.MemEmergencyBytes},
 	}
 	for _, item := range absolute {
 		if item.value < 0 {
@@ -335,9 +324,7 @@ func validateTagMappings(mappings map[string]string) error {
 
 func hasResourceTrigger(cfg *KubernetesProfiler) bool {
 	return cfg.CPUUsageBaseLimit > 0 || cfg.CPUUsageMillicores > 0 ||
-		cfg.MemUsageBaseLimit > 0 || cfg.MemUsageBytes > 0 ||
-		cfg.CPUEmergencyBaseLimit > 0 || cfg.CPUEmergencyMillicores > 0 ||
-		cfg.MemEmergencyBaseLimit > 0 || cfg.MemEmergencyBytes > 0
+		cfg.MemUsageBaseLimit > 0 || cfg.MemUsageBytes > 0
 }
 
 func (r *kubernetesProfileRule) matches(pod *corev1.Pod) bool {
@@ -359,15 +346,6 @@ type profileTargetCollector interface {
 
 type goProfileTargetCollector struct {
 	profiler *GoProfiler
-}
-
-func (c *goProfileTargetCollector) collect(
-	ctx context.Context,
-	types []string,
-	duration time.Duration,
-	tags map[string]string,
-) error {
-	return c.profiler.collect(ctx, types, duration, tags)
 }
 
 type profileCollectorFactory func(*kubernetesProfileRule, string, *Input) (profileTargetCollector, error)
@@ -416,7 +394,6 @@ type kubernetesProfileManager struct {
 	nodeName        string
 	newCollector    profileCollectorFactory
 	ctx             context.Context
-	deltaCache      *profileDeltaCache
 	semaphore       chan struct{}
 	activeMu        sync.Mutex
 	activeEndpoints map[string]struct{}
@@ -440,11 +417,11 @@ func newKubernetesProfileManager(
 	if input.KubernetesMaxConcurrency == 0 {
 		input.KubernetesMaxConcurrency = defaultKubernetesProfileConcurrency
 	}
-	if input.KubernetesDeltaCacheMB == 0 {
-		input.KubernetesDeltaCacheMB = defaultKubernetesDeltaCacheMB
+	if input.KubernetesMaxConcurrency < 1 || input.KubernetesDeltaCacheMB < 0 {
+		return nil, fmt.Errorf("kubernetes_max_concurrency must be positive and deprecated kubernetes_delta_cache_mb cannot be negative")
 	}
-	if input.KubernetesMaxConcurrency < 1 || input.KubernetesDeltaCacheMB < 1 {
-		return nil, fmt.Errorf("kubernetes_max_concurrency and kubernetes_delta_cache_mb must be positive")
+	if input.KubernetesDeltaCacheMB != 0 {
+		log.Warn("kubernetes_delta_cache_mb is deprecated and ignored: Kubernetes snapshot collection has no delta baseline cache")
 	}
 	rules, err := normalizeKubernetesProfileRules(configs)
 	if err != nil {
@@ -457,7 +434,6 @@ func newKubernetesProfileManager(
 		rules:           rules,
 		nodeName:        nodeName,
 		targets:         make(map[string]*kubernetesProfileTarget),
-		deltaCache:      newProfileDeltaCache(int64(input.KubernetesDeltaCacheMB) * MiB),
 		semaphore:       make(chan struct{}, input.KubernetesMaxConcurrency),
 		activeEndpoints: make(map[string]struct{}),
 	}
@@ -475,13 +451,10 @@ func (m *kubernetesProfileManager) newGoCollector(
 		return nil, err
 	}
 	profiler := &GoProfiler{
-		url:              parsed,
-		client:           rule.client,
-		deltaCache:       m.deltaCache,
-		validateResponse: true,
-		maxProfileFields: rule.config.MaxProfileFields,
-		input:            input,
-		tags:             map[string]string{},
+		url:    parsed,
+		client: rule.client,
+		input:  input,
+		tags:   map[string]string{},
 	}
 	return &goProfileTargetCollector{profiler: profiler}, nil
 }
@@ -850,9 +823,6 @@ func (m *kubernetesProfileManager) retireTarget(target *kubernetesProfileTarget)
 	target.removed = true
 	if target.cancel != nil {
 		target.cancel()
-	}
-	if collector, ok := target.collector.(*goProfileTargetCollector); ok {
-		m.deltaCache.release(collector.profiler)
 	}
 }
 

@@ -6,17 +6,132 @@
 package runtime
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	componenthealth "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/health"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
+
+type samplingCRIService struct {
+	fakeCRIService
+	samples     []*runtimeapi.ContainerStats
+	statusCalls int
+	statusErr   error
+}
+
+func (*samplingCRIService) ListContainers(*runtimeapi.ContainerFilter) ([]*runtimeapi.Container, error) {
+	return []*runtimeapi.Container{{Id: "app"}, {Id: "gone"}}, nil
+}
+
+func (s *samplingCRIService) ContainerStatus(id string, _ bool) (*runtimeapi.ContainerStatusResponse, error) {
+	s.statusCalls++
+	if s.statusErr != nil {
+		return nil, s.statusErr
+	}
+	if id == "gone" {
+		return nil, status.Error(codes.NotFound, "container exited")
+	}
+	return &runtimeapi.ContainerStatusResponse{
+		Status: &runtimeapi.ContainerStatus{Id: id},
+		Info:   map[string]string{"info": `{"pid":42}`},
+	}, nil
+}
+
+func (s *samplingCRIService) ContainerStats(string) (*runtimeapi.ContainerStats, error) {
+	result := s.samples[0]
+	s.samples = s.samples[1:]
+	return result, nil
+}
+
+func TestCRIListSkipsVanishedContainer(t *testing.T) {
+	srv := &samplingCRIService{}
+	rt := &criClient{srv: srv}
+	items, err := rt.ListContainers()
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, "app", items[0].ID)
+	require.Equal(t, 42, items[0].Pid)
+}
+
+type criHealthReports struct {
+	alive, failed int
+}
+
+func (r *criHealthReports) Alive()   { r.alive++ }
+func (r *criHealthReports) Failure() { r.failed++ }
+func (*criHealthReports) Close()     {}
+
+func TestCRISummaryListDoesNotClearDetailFailure(t *testing.T) {
+	srv := &samplingCRIService{statusErr: status.Error(codes.Unavailable, "failed status RPC")}
+	reporter := &criHealthReports{}
+	rt := &criClient{
+		srv: srv, healthReporter: reporter,
+		nextReconnectAttempt: time.Now().Add(time.Minute),
+	}
+	_, err := rt.ListContainers()
+	require.Error(t, err)
+	require.Equal(t, 1, srv.statusCalls) // Reconnect on the first transport failure.
+	require.Equal(t, 1, reporter.failed)
+
+	_, err = ListContainersForStats(context.Background(), rt)
+	require.NoError(t, err)
+	require.Zero(t, reporter.alive)
+
+	srv.statusErr = nil
+	_, err = rt.ListContainers()
+	require.NoError(t, err)
+	require.Equal(t, 1, reporter.alive)
+}
+
+func TestCRICollectHandlesInvalidCPUSamples(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		timestamp  int64
+		counter    uint64
+		cpuMissing bool
+		wantCPU    int64
+	}{
+		{"same timestamp", 1e9, 200, true, 0},
+		{"counter reset", 2e9, 50, true, 0},
+		{"zero usage", 2e9, 100, false, 0},
+		{"normal", 2e9, 250_000_100, false, 250},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := &samplingCRIService{samples: []*runtimeapi.ContainerStats{
+				{
+					Cpu:    &runtimeapi.CpuUsage{Timestamp: 1e9, UsageCoreNanoSeconds: &runtimeapi.UInt64Value{Value: 100}},
+					Memory: &runtimeapi.MemoryUsage{WorkingSetBytes: &runtimeapi.UInt64Value{Value: 4096}},
+				},
+				{Cpu: &runtimeapi.CpuUsage{Timestamp: tc.timestamp, UsageCoreNanoSeconds: &runtimeapi.UInt64Value{Value: tc.counter}}},
+			}}
+			rt := &criClient{srv: srv, procMountPoint: t.TempDir()}
+			ctx := context.Background()
+			items, err := ListContainersForStats(ctx, rt)
+			require.NoError(t, err)
+			require.Len(t, items, 2)
+			require.Zero(t, srv.statusCalls)
+			_, err = CollectContainerTop(ctx, rt, items[1])
+			require.ErrorIs(t, err, ErrContainerGone)
+			require.Equal(t, "app", items[0].ID)
+			top, err := CollectContainerTop(ctx, rt, items[0])
+			require.NoError(t, err)
+			require.Equal(t, tc.cpuMissing, top.CPUUsageMissing)
+			require.Equal(t, tc.wantCPU, top.CPUUsageMillicores)
+			require.EqualValues(t, 4096, top.MemoryWorkingSet)
+			require.Equal(t, 2, srv.statusCalls)
+		})
+	}
+}
 
 type fakeCRIService struct {
 	listErr error

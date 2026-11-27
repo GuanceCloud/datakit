@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/gorilla/websocket"
+
 	"github.com/stretchr/testify/require"
 	ws "gitlab.jiagouyun.com/cloudcare-tools/datakit/dca/websocket"
 )
@@ -31,7 +31,7 @@ func TestSessionKeepsConnIDBookkeeping(t *testing.T) {
 		make(chan *Client, 10),
 		make(chan *Client, 10),
 		map[string]*Client{},
-		map[string]chan *websocket.Conn{},
+		map[string]*pendingWebsocketConn{},
 	)
 
 	startTestManager(t)
@@ -142,7 +142,7 @@ func TestSessionReRegistrationSupersedesOldRow(t *testing.T) {
 		make(chan *Client, 10),
 		make(chan *Client, 10),
 		map[string]*Client{},
-		map[string]chan *websocket.Conn{},
+		map[string]*pendingWebsocketConn{},
 	)
 
 	startTestManager(t)
@@ -206,7 +206,7 @@ func TestFirstReconnectReclaimsStaleRow(t *testing.T) {
 		make(chan *Client, 10),
 		make(chan *Client, 10),
 		map[string]*Client{},
-		map[string]chan *websocket.Conn{},
+		map[string]*pendingWebsocketConn{},
 	)
 
 	startTestManager(t)
@@ -258,7 +258,7 @@ func TestListAndActionReportSessionState(t *testing.T) {
 		make(chan *Client, 10),
 		make(chan *Client, 10),
 		map[string]*Client{},
-		map[string]chan *websocket.Conn{},
+		map[string]*pendingWebsocketConn{},
 	)
 
 	dk := newTestDataKit("session-state")
@@ -305,7 +305,7 @@ func TestSessionStaysAliveWithPingsOnly(t *testing.T) {
 		make(chan *Client, 10),
 		make(chan *Client, 10),
 		map[string]*Client{},
-		map[string]chan *websocket.Conn{},
+		map[string]*pendingWebsocketConn{},
 	)
 
 	oldTimeout := sessionReadTimeout

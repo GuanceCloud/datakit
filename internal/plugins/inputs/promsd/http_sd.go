@@ -57,7 +57,7 @@ func (sd *HTTPSD) StartScraperProducer(ctx context.Context, cfg *ScrapeConfig, o
 }
 
 func (sd *HTTPSD) produceScrapers(ctx context.Context, cfg *ScrapeConfig, opts []promscrape.Option, out chan<- scraper) error {
-	newTargetGroups, err := sd.discoverTargetGroups()
+	newTargetGroups, err := sd.discoverTargetGroups(ctx)
 	if err != nil {
 		return err
 	}
@@ -91,8 +91,8 @@ func (sd *HTTPSD) produceScrapers(ctx context.Context, cfg *ScrapeConfig, opts [
 	return nil
 }
 
-func (sd *HTTPSD) discoverTargetGroups() (TargetGroups, error) {
-	req, err := http.NewRequest("GET", sd.ServiceURL, nil)
+func (sd *HTTPSD) discoverTargetGroups(ctx context.Context) (TargetGroups, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sd.ServiceURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}

@@ -6,10 +6,11 @@
 package opentelemetry
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"math"
 	"regexp"
 	"strings"
 	"time"
@@ -33,6 +34,8 @@ var (
 	errSecurityContextInvalidEvent     = fmt.Errorf("%w: invalid event name", errSecurityContextInvalidContract)
 	errSecurityContextInvalidIdentity  = errors.New("invalid Beacon security identity")
 	errSecurityContextInvalidInventory = errors.New("invalid Beacon security inventory")
+	securityContextInventoryIDPattern  = regexp.MustCompile(`^inventory-[0-9a-f]{64}$`)
+	securityContextSpanIDPattern       = regexp.MustCompile(`^[0-9a-f]{16}$`)
 	securityContextUUIDPattern         = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	securityContextFindingPattern      = regexp.MustCompile(`^finding-[0-9a-f]{64}$`)
 )
@@ -41,20 +44,17 @@ type securityContextEnvelope struct {
 	Source        string `json:"source"`
 	SchemaVersion int    `json:"schema_version"`
 	EventName     string `json:"event_name"`
-	ObservedAt    string `json:"observed_at"`
 	InstanceID    string `json:"instance_id"`
 
 	FindingID            string                         `json:"finding_id"`
-	OccurrenceID         string                         `json:"occurrence_id"`
 	FingerprintVersion   int                            `json:"fingerprint_version"`
 	Rule                 string                         `json:"rule"`
-	Sink                 map[string]any                 `json:"sink"`
 	AttackEvidence       *securityContextAttackEvidence `json:"attack_evidence"`
 	EvidenceSampled      *bool                          `json:"evidence_sampled"`
 	CollectionComplete   *bool                          `json:"collection_complete"`
+	SpanID               string                         `json:"span_id"`
+	TraceFlags           *uint8                         `json:"trace_flags"`
 	TraceID              string                         `json:"trace_id"`
-	ServerSpanID         string                         `json:"server_span_id"`
-	CurrentSpanID        string                         `json:"current_span_id"`
 	Precision            string                         `json:"precision"`
 	EvidenceSampleReason string                         `json:"evidence_sample_reason"`
 	TruncationReason     string                         `json:"truncation_reason"`
@@ -72,16 +72,18 @@ type securityContextAttackEvidence struct {
 }
 
 type securityContextRecord struct {
-	envelope     securityContextEnvelope
-	document     map[string]any
-	canonical    []byte
-	timestamp    time.Time
-	observed     time.Time
-	resource     *resource.Resource
-	scopeVersion string
+	envelope      securityContextEnvelope
+	findingFields point.KVs
+	document      map[string]any
+	canonical     []byte
+	timestamp     time.Time
+	eventID       string
+	inventoryIDs  string
+	resource      *resource.Resource
+	scopeVersion  string
 }
 
-func parseSecurityContextRecord(res *resource.Resource, scopeLogs *logs.ScopeLogs, record *logs.LogRecord, source string, now time.Time) (*securityContextRecord, error) {
+func parseSecurityContextRecord(res *resource.Resource, scopeLogs *logs.ScopeLogs, record *logs.LogRecord, source string) (*securityContextRecord, error) {
 	if record == nil || scopeLogs == nil || scopeLogs.GetScope().GetName() != securityContextScope {
 		return nil, errSecurityContextInvalidScope
 	}
@@ -91,19 +93,13 @@ func parseSecurityContextRecord(res *resource.Resource, scopeLogs *logs.ScopeLog
 		return nil, fmt.Errorf("%w: body must be a UTF-8 JSON string", errSecurityContextInvalidBody)
 	}
 
-	decoder := json.NewDecoder(strings.NewReader(bodyValue.StringValue))
-	decoder.UseNumber()
-	var document map[string]any
-	if err := decoder.Decode(&document); err != nil {
-		return nil, fmt.Errorf("%w: %v", errSecurityContextInvalidBody, err)
+	body := bodyValue.StringValue
+	document, err := decodeSecurityContextDocument(body)
+	if err != nil {
+		return nil, err
 	}
-	var trailing any
-	if err := decoder.Decode(&trailing); document == nil || !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("%w: body must contain exactly one JSON object", errSecurityContextInvalidBody)
-	}
-
 	var envelope securityContextEnvelope
-	if err := json.Unmarshal([]byte(bodyValue.StringValue), &envelope); err != nil {
+	if err := json.Unmarshal([]byte(body), &envelope); err != nil {
 		return nil, fmt.Errorf("%w: %v", errSecurityContextInvalidBody, err)
 	}
 	if envelope.SchemaVersion != securityContextSchemaVersion {
@@ -113,12 +109,21 @@ func parseSecurityContextRecord(res *resource.Resource, scopeLogs *logs.ScopeLog
 		return nil, errSecurityContextInvalidSource
 	}
 	attributeEvent, ok := securityContextStringAttribute(record.GetAttributes(), "event.name")
-	if !ok || envelope.EventName == "" || record.GetEventName() == "" || attributeEvent != envelope.EventName || record.GetEventName() != envelope.EventName {
+	if !ok || envelope.EventName == "" || attributeEvent != envelope.EventName || record.GetEventName() != envelope.EventName {
 		return nil, errSecurityContextInvalidEvent
 	}
-	observed, err := time.Parse(time.RFC3339Nano, envelope.ObservedAt)
-	if err != nil {
-		return nil, fmt.Errorf("%w: observed_at must be RFC3339", errSecurityContextInvalidContract)
+	ns := record.GetTimeUnixNano()
+	if ns == 0 || ns > math.MaxInt64 {
+		return nil, fmt.Errorf("%w: invalid time_unix_nano", errSecurityContextInvalidContract)
+	}
+	// The occurrence identity travels in the string attribute "event_id".
+	// Findings use an opaque, producer-supplied identifier with no mandated
+	// format, so only presence and non-emptiness are enforced. Inventory IDs
+	// are content-addressed and must match inventory-<sha256 hex> so parts of
+	// one round can be reassembled.
+	eventID, ok := securityContextStringAttribute(record.GetAttributes(), "event_id")
+	if !ok || eventID == "" || (source == securityContextSBOMSource && !securityContextInventoryIDPattern.MatchString(eventID)) {
+		return nil, fmt.Errorf("%w: invalid event_id", errSecurityContextInvalidIdentity)
 	}
 	if !securityContextUUIDPattern.MatchString(envelope.InstanceID) {
 		return nil, fmt.Errorf("%w: instance_id must be a lowercase UUID", errSecurityContextInvalidIdentity)
@@ -127,19 +132,43 @@ func parseSecurityContextRecord(res *resource.Resource, scopeLogs *logs.ScopeLog
 		return nil, err
 	}
 
-	canonical, err := json.Marshal(document)
-	if err != nil {
-		return nil, fmt.Errorf("%w: canonical JSON: %v", errSecurityContextInvalidBody, err)
-	}
-	return &securityContextRecord{
+	parsed := &securityContextRecord{
 		envelope:     envelope,
-		document:     document,
-		canonical:    canonical,
-		timestamp:    securityContextTimestamp(record, envelope.ObservedAt, now),
-		observed:     observed,
+		timestamp:    time.Unix(0, int64(ns)).UTC(),
+		eventID:      eventID,
 		resource:     res,
 		scopeVersion: scopeLogs.GetScope().GetVersion(),
-	}, nil
+	}
+	if source == securityContextSBOMSource {
+		// A redundant Body timestamp must not affect the inventory or its replay digest.
+		delete(document, "observed_at")
+		parsed.document = document
+		parsed.canonical, err = json.Marshal(document)
+		if err != nil {
+			return nil, fmt.Errorf("%w: canonical JSON: %v", errSecurityContextInvalidBody, err)
+		}
+	} else {
+		parsed.findingFields, err = parsed.securityContextFindingFields(document, body)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return parsed, nil
+}
+
+func decodeSecurityContextDocument(body string) (map[string]any, error) {
+	// Validate the single compact object without reserializing the original message.
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, []byte(body)); err != nil || compact.Len() != len(body) {
+		return nil, fmt.Errorf("%w: expected compact single-line JSON", errSecurityContextInvalidBody)
+	}
+	decoder := json.NewDecoder(strings.NewReader(body))
+	decoder.UseNumber()
+	var doc map[string]any
+	if err := decoder.Decode(&doc); err != nil {
+		return nil, fmt.Errorf("%w: %v", errSecurityContextInvalidBody, err)
+	}
+	return doc, nil
 }
 
 func validateSecurityContextDocument(source string, envelope securityContextEnvelope, document map[string]any) error {
@@ -151,20 +180,22 @@ func validateSecurityContextDocument(source string, envelope securityContextEnve
 
 	switch source {
 	case securityContextSource:
-		occurrenceID, occurrenceIDOK := document["occurrence_id"].(string)
-		if !securityContextHasFields(document, "schema_version", "source", "event_name", "instance_id", "observed_at",
-			"finding_id", "occurrence_id", "fingerprint_version", "rule", "sink", "attack_evidence",
+		if !securityContextHasFields(document, "schema_version", "source", "event_name", "instance_id",
+			"finding_id", "fingerprint_version", "rule", "sink", "attack_evidence",
 			"evidence_sampled", "collection_complete") ||
 			envelope.EventName != securityContextFindingEvent ||
 			!securityContextFindingPattern.MatchString(envelope.FindingID) ||
-			!occurrenceIDOK || occurrenceID == "" ||
 			envelope.FingerprintVersion != 1 || !securityContextFindingRule(envelope.Rule) ||
-			envelope.AttackEvidence == nil || !securityContextAttackStatus(envelope.AttackEvidence.Status) ||
 			envelope.EvidenceSampled == nil || envelope.CollectionComplete == nil {
 			return fmt.Errorf("%w: invalid finding", errSecurityContextInvalidContract)
 		}
-		if err := validateSecurityContextStringMap(document["sink"], "sink",
-			"function", "role", "location", "operation", "path_role", "input_part"); err != nil {
+		if _, present := document["span_id"]; present && !securityContextSpanIDPattern.MatchString(envelope.SpanID) {
+			return fmt.Errorf("%w: invalid span_id", errSecurityContextInvalidContract)
+		}
+		if _, present := document["trace_flags"]; present && envelope.TraceFlags == nil {
+			return fmt.Errorf("%w: invalid trace_flags", errSecurityContextInvalidContract)
+		}
+		if err := validateSecurityContextSink(document["sink"]); err != nil {
 			return err
 		}
 		if request, ok := document["request"]; ok {
@@ -200,7 +231,7 @@ func validateSecurityContextDocument(source string, envelope securityContextEnve
 			}
 		}
 	case securityContextSBOMSource:
-		if !securityContextHasFields(document, "schema_version", "source", "event_name", "instance_id", "observed_at",
+		if !securityContextHasFields(document, "schema_version", "source", "event_name", "instance_id",
 			"dependencies", "started_at", "uptime_ms") ||
 			envelope.EventName != securityContextInventoryEvent || envelope.UptimeMS == nil || *envelope.UptimeMS < 0 {
 			return fmt.Errorf("%w: invalid dependency inventory", errSecurityContextInvalidInventory)
@@ -241,21 +272,19 @@ func securityContextHasFields(document map[string]any, fields ...string) bool {
 	return true
 }
 
-func validateSecurityContextStringMap(value any, name string, allowed ...string) error {
+func validateSecurityContextSink(value any) error {
 	object, ok := value.(map[string]any)
 	if !ok || len(object) == 0 {
-		return fmt.Errorf("%w: %s must be a non-empty object", errSecurityContextInvalidContract, name)
-	}
-	allowedFields := make(map[string]struct{}, len(allowed))
-	for _, field := range allowed {
-		allowedFields[field] = struct{}{}
+		return fmt.Errorf("%w: sink must be a non-empty object", errSecurityContextInvalidContract)
 	}
 	for field, fieldValue := range object {
-		if _, ok := allowedFields[field]; !ok {
-			return fmt.Errorf("%w: invalid %s field", errSecurityContextInvalidContract, name)
-		}
-		if _, ok := fieldValue.(string); !ok {
-			return fmt.Errorf("%w: %s fields must be strings", errSecurityContextInvalidContract, name)
+		switch field {
+		case "function", "role", "location", "operation", "path_role", "input_part":
+			if _, ok := fieldValue.(string); !ok {
+				return fmt.Errorf("%w: sink fields must be strings", errSecurityContextInvalidContract)
+			}
+		default:
+			return fmt.Errorf("%w: invalid sink field", errSecurityContextInvalidContract)
 		}
 	}
 	return nil
@@ -304,18 +333,24 @@ func securityContextAllowedField(source, field string) bool {
 	switch source {
 	case securityContextSource:
 		switch field {
-		case "schema_version", "source", "event_name", "instance_id", "observed_at",
-			"finding_id", "occurrence_id", "fingerprint_version", "rule", "sink", "request",
+		case "schema_version", "source", "event_name", "instance_id",
+			"finding_id", "fingerprint_version", "rule", "sink", "request",
 			"attack_evidence", "evidence_sampled", "collection_complete", "component", "trace_id",
-			"server_span_id", "current_span_id", "precision", "evidence_sample_reason",
+			"span_id", "trace_flags", "precision", "evidence_sample_reason",
 			"truncation_reason", "sources", "propagation", "ranges", "stack", "coverage_gaps",
-			"truncated", "run", "triage":
+			"truncated", "run", "triage",
+			// Relocated fields are tolerated rather than rejected: they were
+			// moved to the native timestamp and the event_id attribute, and a
+			// producer may still carry them in the Body. DataKit ignores them.
+			"observed_at", "occurrence_id", "event_id", "server_span_id", "current_span_id":
 			return true
 		}
 	case securityContextSBOMSource:
 		switch field {
-		case "schema_version", "source", "event_name", "instance_id", "observed_at", "dependencies",
-			"part_index", "part_count", "started_at", "uptime_ms":
+		case "schema_version", "source", "event_name", "instance_id", "dependencies",
+			"part_index", "part_count", "started_at", "uptime_ms",
+			// Relocated field, ignored when present (native time wins).
+			"observed_at":
 			return true
 		}
 	}
@@ -390,59 +425,67 @@ func securityContextStringAttribute(attributes []*common.KeyValue, key string) (
 	return "", false
 }
 
-func securityContextTimestamp(record *logs.LogRecord, observedAt string, now time.Time) time.Time {
-	if record.GetTimeUnixNano() != 0 {
-		return time.Unix(0, int64(record.GetTimeUnixNano()))
-	}
-	if record.GetObservedTimeUnixNano() != 0 {
-		return time.Unix(0, int64(record.GetObservedTimeUnixNano()))
-	}
-	if timestamp, err := time.Parse(time.RFC3339Nano, observedAt); err == nil {
-		return timestamp
-	}
-	return now
-}
-
-func (ipt *Input) securityContextEventPoint(record *securityContextRecord, remoteIP string) *point.Point {
+func (record *securityContextRecord) securityContextFindingFields(document map[string]any, body string) (point.KVs, error) {
 	envelope := record.envelope
-	eventID := envelope.OccurrenceID
-
-	title := envelope.EventName
-	message := envelope.EventName
-	if envelope.Rule != "" {
-		title = "Beacon security " + envelope.Rule
-		message += ": " + envelope.Rule
+	tenant := securityContextResourceString(record.resource, "tenant.id")
+	if strings.TrimSpace(tenant) == "" {
+		tenant = "default"
 	}
-
 	kvs := point.KVs{}.
-		AddTag(securityContextTagEventID, eventID).
-		AddTag(securityContextTagSource, securityContextSource).
-		AddTag(securityContextTagStatus, "info").
-		AddTag(securityContextTagSubStatus, envelope.EventName).
+		Add(securityContextFieldMessage, body).
+		AddTag("event_class", "security_finding").
+		AddTag("tenant_id", tenant).
+		AddTag("action", envelope.Rule).
+		AddTag("target_type", "finding").
+		AddTag("outcome", "unknown").
+		AddTag("status", "info").
+		AddTag("severity", "informational").
+		Add("event_id", record.eventID).
+		Add("actor", "").
+		Add("ip", "").
+		Add("target", envelope.FindingID).
+		AddTag(securityContextTagSource, envelope.Source).
 		AddTag(securityContextTagEventName, envelope.EventName).
-		Add(securityContextFieldTitle, title).
-		Add(securityContextFieldMessage, message).
-		Add(securityContextFieldJSON, string(record.canonical)).
+		AddTag(securityContextTagRule, envelope.Rule).
+		AddTag(securityContextTagAttackEvidenceStatus, envelope.AttackEvidence.Status).
 		Add(securityContextFieldSchemaVersion, int64(envelope.SchemaVersion)).
-		Add(securityContextFieldObservedAt, envelope.ObservedAt).
+		Add(securityContextFieldObservedAt, record.timestamp.Format(time.RFC3339Nano)).
 		Add(securityContextFieldInstanceID, envelope.InstanceID).
 		Add(securityContextFieldFindingID, envelope.FindingID).
-		Add(securityContextFieldOccurrenceID, envelope.OccurrenceID).
+		Add(securityContextFieldOccurrenceID, record.eventID).
 		Add(securityContextFieldFingerprintVersion, int64(envelope.FingerprintVersion)).
-		Add(securityContextFieldAttackEvidenceStatus, envelope.AttackEvidence.Status).
 		Add(securityContextFieldAttackEvidenceReason, envelope.AttackEvidence.Reason).
 		Add(securityContextFieldEvidenceSampled, *envelope.EvidenceSampled).
 		Add(securityContextFieldCollectionComplete, *envelope.CollectionComplete).
 		Add(securityContextFieldTraceID, envelope.TraceID).
-		Add(securityContextFieldServerSpanID, envelope.ServerSpanID).
-		Add(securityContextFieldCurrentSpanID, envelope.CurrentSpanID).
 		Add(securityContextFieldPrecision, envelope.Precision).
 		Add(securityContextFieldEvidenceSampleReason, envelope.EvidenceSampleReason).
 		Add(securityContextFieldTruncationReason, envelope.TruncationReason).
 		Add(securityContextFieldTruncated, envelope.Truncated)
-	if envelope.Rule != "" {
-		kvs = kvs.AddTag(securityContextTagRule, envelope.Rule)
+	if envelope.SpanID != "" {
+		kvs = kvs.Add("span_id", envelope.SpanID)
 	}
+	if envelope.TraceFlags != nil {
+		kvs = kvs.Add("trace_flags", int64(*envelope.TraceFlags))
+	}
+	for _, key := range []string{securityContextFieldAttackEvidence, securityContextFieldRequest, securityContextFieldSink} {
+		value, present := document[key]
+		if !present {
+			continue
+		}
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return nil, fmt.Errorf("%w: encode %s: %v", errSecurityContextInvalidBody, key, err)
+		}
+		kvs = kvs.Add(key, string(encoded))
+	}
+
+	return kvs, nil
+}
+
+func (ipt *Input) securityContextEventPoint(record *securityContextRecord, remoteIP string) *point.Point {
+	envelope := record.envelope
+	kvs := record.findingFields
 	if service := securityContextResourceString(record.resource, "service.name"); service != "" {
 		kvs = kvs.AddTag(securityContextTagService, service)
 	}
@@ -470,8 +513,9 @@ func (ipt *Input) securityContextEventPoint(record *securityContextRecord, remot
 	}
 	securityContextAddCollectorTags(&kvs, remoteIP)
 
-	return point.NewPoint(securityContextEventName, kvs,
-		append(point.CommonLoggingOptions(), point.WithTime(record.timestamp))...)
+	// Preserve the full OTLP body and JSON subobjects, including large findings.
+	return point.NewPoint(securityContextSource, kvs,
+		append(point.CommonLoggingOptions(), point.WithTime(record.timestamp), point.WithMaxFieldValLen(0))...)
 }
 
 func securityContextErrorLabel(err error) string {

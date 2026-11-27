@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 
 	cp "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/colorprint"
@@ -39,13 +40,16 @@ func installIPDB(ipdbType string) error {
 }
 
 func InstallIPDB(baseURL string, ipdbType string) (*ipdbInfo, error) {
-	ipdbBaseURL := baseURL + "/ipdb/"
-	ipdbJSONURL := ipdbBaseURL + ipdbType + ".json"
+	base, err := url.Parse(baseURL)
+	if err != nil {
+		return nil, fmt.Errorf("invalid IPDB base URL")
+	}
+	ipdbJSONURL := base.JoinPath("ipdb", ipdbType+".json").String()
 	installDir := datakit.DataDir + "/ipdb/" + ipdbType
 
 	// nolint:gosec
 	if resp, err := http.Get(ipdbJSONURL); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("fetch IPDB metadata from %s failed", dl.DisplayURL(ipdbJSONURL))
 	} else {
 		res, err := io.ReadAll(resp.Body)
 		if err != nil {
@@ -58,10 +62,10 @@ func InstallIPDB(baseURL string, ipdbType string) (*ipdbInfo, error) {
 		ipdb := ipdbInfo{}
 
 		if err := json.Unmarshal(res, &ipdb); err != nil {
-			return nil, fmt.Errorf("read IPDB json info '%s' failed: %w", ipdbJSONURL, err)
+			return nil, fmt.Errorf("read IPDB json info '%s' failed: %w", dl.DisplayURL(ipdbJSONURL), err)
 		}
 
-		ipdbURL := ipdbBaseURL + ipdb.Name
+		ipdbURL := base.JoinPath("ipdb", ipdb.Name).String()
 
 		cp.Infof("Start downloading ipdb ...\n")
 
@@ -73,9 +77,9 @@ func InstallIPDB(baseURL string, ipdbType string) (*ipdbInfo, error) {
 		}
 		cli := GetHTTPClient(proxy)
 
-		cp.Infof("Downloading %s => %s\n", ipdbURL, installDir)
+		cp.Infof("Downloading %s => %s\n", dl.DisplayURL(ipdbURL), installDir)
 		if err := dl.Download(cli, ipdbURL, installDir, true, false); err != nil {
-			return nil, fmt.Errorf("download %s to %s failed: %w", ipdbURL, installDir, err)
+			return nil, fmt.Errorf("download %s to %s failed: %w", dl.DisplayURL(ipdbURL), installDir, err)
 		}
 		return &ipdb, nil
 	}

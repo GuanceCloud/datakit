@@ -109,7 +109,7 @@ func TestDecodeKubernetesProfileConfig(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"heap", "goroutine"}, rules[0].config.ScheduledTypes)
 	assert.Equal(t, []string{"cpu", "heap", "goroutine"}, rules[0].config.TriggerTypes)
-	assert.Equal(t, 2, rules[0].config.MaxConcurrency)
+	assert.Equal(t, 1, rules[0].config.MaxConcurrency)
 	assert.Equal(t, 2000000, rules[0].config.MaxProfileFields)
 }
 
@@ -125,7 +125,6 @@ func TestNormalizeKubernetesProfileRulesRejectsInvalidConfig(t *testing.T) {
 		{"invalid profile type", &KubernetesProfiler{Port: "6060", ScheduledTypes: []string{"trace"}}},
 		{"timeout shorter than CPU", &KubernetesProfiler{Port: "6060", ProfileDuration: 30 * time.Second, RequestTimeout: 10 * time.Second}},
 		{"negative parsing budget", &KubernetesProfiler{Port: "6060", MaxProfileFields: -1}},
-		{"excessive parsing budget", &KubernetesProfiler{Port: "6060", MaxProfileFields: maxKubernetesProfileDecodedSize + 1}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -133,18 +132,6 @@ func TestNormalizeKubernetesProfileRulesRejectsInvalidConfig(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
-}
-
-func TestKubernetesProfileRuleBudgetDefaults(t *testing.T) {
-	rules, err := normalizeKubernetesProfileRules([]*KubernetesProfiler{
-		{Port: "pprof"},
-		{Port: "pprof", MaxProfileFields: 2000000},
-		{Port: "pprof", MaxProfileFields: maxKubernetesProfileDecodedSize},
-	})
-	require.NoError(t, err)
-	require.Equal(t, 1000000, rules[0].config.MaxProfileFields)
-	require.Equal(t, 2000000, rules[1].config.MaxProfileFields)
-	require.Equal(t, maxKubernetesProfileDecodedSize, rules[2].config.MaxProfileFields)
 }
 
 func TestKubernetesProfileDesiredTargets(t *testing.T) {
@@ -241,32 +228,15 @@ func TestKubernetesProfileReconcileReplacesChangedRule(t *testing.T) {
 	}
 }
 
-func TestResourceTriggerWindowAndEmergency(t *testing.T) {
-	cfg := &KubernetesProfiler{
-		Port:                  "6060",
-		MonitorInterval:       time.Second,
-		TriggerWindow:         2 * time.Second,
-		CPUUsageBaseLimit:     80,
-		MemEmergencyBaseLimit: 95,
+func TestKubernetesProfileRejectsRemovedEmergencyOptions(t *testing.T) {
+	for _, cfg := range []*KubernetesProfiler{
+		{Port: "6060", EmergencyDuration: time.Second},
+		{Port: "6060", CPUEmergencyBaseLimit: 95},
+		{Port: "6060", MemEmergencyBytes: 100},
+	} {
+		_, err := normalizeKubernetesProfileRules([]*KubernetesProfiler{cfg})
+		require.ErrorContains(t, err, "emergency options were removed")
 	}
-	rules, err := normalizeKubernetesProfileRules([]*KubernetesProfiler{cfg})
-	require.NoError(t, err)
-	target := &kubernetesProfileTarget{rule: rules[0]}
-	now := time.Now()
-	usage := resourceUsage{cpuMillicores: 900, cpuLimit: 1000, memoryBytes: 50, memoryLimit: 100}
-	assert.Nil(t, target.evaluateResourceTrigger(usage, now))
-	// trigger_window=2s with monitor_interval=1s requires two violating samples.
-	trigger := target.evaluateResourceTrigger(usage, now.Add(time.Second))
-	require.NotNil(t, trigger)
-	assert.Equal(t, "cpu_usage_base_limit", trigger.metric)
-	assert.False(t, trigger.emergency)
-
-	usage.memoryBytes = 96
-	trigger = target.evaluateResourceTrigger(usage, now.Add(2*time.Second))
-	require.NotNil(t, trigger)
-	assert.Equal(t, "mem_emergency_base_limit", trigger.metric)
-	assert.True(t, trigger.emergency)
-	assert.Equal(t, kubeletStatsSummarySource, trigger.tags()["trigger_source"])
 }
 
 func TestResourceTriggerSlidingWindowToleratesDips(t *testing.T) {

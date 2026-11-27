@@ -46,7 +46,7 @@ At present, DataKit collects profiling data in two ways:
     The collector can now be turned on by [ConfigMap Injection Collector Configuration](../datakit/datakit-daemonset-deploy.md#configmap-setting).
 <!-- markdownlint-enable MD046 -->
 
-Kubernetes Go pprof discovery supports per-rule complexity budgets. See [Pod auto-discovery](profile-go.md#kubernetes-discovery) and [large heap validation](profile-go.md#kubernetes-large-heap) for resource limits and rollout steps.
+Kubernetes Go pprof discovery uploads bounded raw snapshots without local deltas or derived metrics. See [Pod auto-discovery](profile-go.md#kubernetes-discovery) and [large heap validation](profile-go.md#kubernetes-large-heap) for resource limits and rollout steps.
 
 ### Application Configuration {#app-config}
 

@@ -79,6 +79,8 @@ func TestSetupResourceKinds(t *testing.T) {
 }
 
 func TestInputLifecycleMethods(t *testing.T) {
+	oldLog := l
+	t.Cleanup(func() { l = oldLog })
 	ipt := &Input{}
 
 	ipt.setup()
@@ -89,8 +91,16 @@ func TestInputLifecycleMethods(t *testing.T) {
 	if err := ipt.Pause(); err != nil {
 		t.Fatalf("Pause() error = %v, want nil", err)
 	}
+	ipt.Terminate()
+	ipt.setup()
+
 	if !ipt.pause.Load() {
-		t.Fatal("Pause() did not set pause flag")
+		t.Error("setup cleared the pause received before startup")
+	}
+	select {
+	case <-ipt.semStop.Wait():
+	default:
+		t.Error("setup lost the stop signal received before startup")
 	}
 
 	if err := ipt.Resume(); err != nil {
@@ -99,8 +109,6 @@ func TestInputLifecycleMethods(t *testing.T) {
 	if ipt.pause.Load() {
 		t.Fatal("Resume() did not clear pause flag")
 	}
-
-	ipt.Terminate()
 }
 
 func TestInputInitReturnsGetClientError(t *testing.T) {

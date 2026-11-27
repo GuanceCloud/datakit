@@ -7,6 +7,7 @@ package upgrader
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -110,4 +111,22 @@ func TestUpgradeRejectsUntrustedReleaseBeforeStoppingService(t *testing.T) {
 			require.True(t, svc.running, "untrusted artifacts must not stop the installed service")
 		})
 	}
+}
+
+func TestUpgradeRejectsLegacyScriptWithMirrorQuery(t *testing.T) {
+	artifacttest.Trust(t)
+	svc := &commandService{installed: true, running: true, stopErr: errors.New("unexpected service stop")}
+	useCommandService(t, svc)
+	server := httptest.NewServer(signedUpgradeHandler(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("exit 0\n"))
+	})))
+	defer server.Close()
+
+	u := &upgraderImpl{upgradeStatus: atomic.NewInt32(0), c: &MainConfig{
+		InstallerBaseURL: server.URL + "?token=fixture-mirror-token", InstallDir: t.TempDir(),
+	}}
+	err := u.upgrade(withVersion("2.19.1"), withForce(true))
+	require.ErrorContains(t, err, "use a mirror URL without a query")
+	require.NotContains(t, err.Error(), "fixture-mirror-token")
+	require.True(t, svc.running)
 }

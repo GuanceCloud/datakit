@@ -8,6 +8,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,7 +20,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/GuanceCloud/cliutils"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	ws "gitlab.jiagouyun.com/cloudcare-tools/datakit/dca/websocket"
@@ -187,7 +187,7 @@ func datakitLogDownladHandler(ctx *gin.Context) {
 		logType = "gin.log"
 	}
 
-	conn, err := getNewWebsocketConn(datakit, ws.GetDatakitLogDownloadAction)
+	conn, err := getNewWebsocketConn(ctx.Request.Context(), datakit, ws.GetDatakitLogDownloadAction, nil)
 	if err != nil {
 		h.fatal(500, fmt.Sprintf("get new websocket connection error: %s", err.Error()))
 		return
@@ -333,41 +333,43 @@ func (r *logDownloadRedactor) Flush() []byte {
 	return out
 }
 
-func getNewWebsocketConn(datakit *ws.DataKit, action string) (*websocket.Conn, error) {
-	timeout := 30 * time.Second
-	if client, ok := Manager.getClient(datakit.ConnID); !ok {
-		return nil, fmt.Errorf("datakit not found")
-	} else {
-		query := url.Values{}
-		connID := cliutils.XID("connect_id_")
-		query.Add(ws.HeaderNewWebSocketConnectionID, connID)
-		query.Add(ws.HeaderWebsocketAction, action)
+func getNewWebsocketConn(ctx context.Context, datakit *ws.DataKit, action string, front *websocket.Conn) (*agentLogConnection, error) {
+	client, ok := Manager.getWorkspaceClient(datakit)
+	if !ok {
+		return nil, ErrDatakitOffline
+	}
+	connID := rand.Text()
+	msg := ws.WebsocketMessage{
+		Action: ws.NewWebsocketConnectionAction,
+		Data: ActionData{Query: url.Values{
+			ws.HeaderNewWebSocketConnectionID: {connID},
+			ws.HeaderWebsocketAction:          {action},
+		}},
+	}
+	ch := Manager.initWebsocketConnChan(connID, client)
+	defer Manager.deleteWebsocketConnChan(connID)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 
-		msg := ws.WebsocketMessage{
-			Action: ws.NewWebsocketConnectionAction,
-			Data:   ActionData{Query: query},
+	select {
+	case client.Send <- msg.Bytes():
+	case <-client.Close:
+		return nil, ErrDatakitOffline
+	case <-ctx.Done():
+		return nil, ErrRequestTimeout
+	}
+	select {
+	case <-client.Close:
+		return nil, ErrDatakitOffline
+	case <-ctx.Done():
+		return nil, ErrRequestTimeout
+	case newConn := <-ch:
+		current, ok := Manager.getWorkspaceClient(datakit)
+		if !ok || current != client {
+			newConn.Close() //nolint:errcheck
+			return nil, ErrDatakitOffline
 		}
-
-		ch := Manager.initWebsocketConnChan(connID)
-		defer Manager.deleteWebsocketConnChan(connID)
-
-		timeoutCtx, cancel := context.WithTimeout(context.Background(), timeout)
-		defer cancel()
-
-		select {
-		case client.Send <- msg.Bytes():
-		case <-timeoutCtx.Done():
-			return nil, ErrRequestTimeout
-		}
-
-		ctx1, cancel1 := context.WithTimeout(context.Background(), timeout)
-		defer cancel1()
-		select {
-		case <-ctx1.Done():
-			return nil, ErrRequestTimeout
-		case newConn := <-ch:
-			return newConn, nil
-		}
+		return client.takeLogConnection(newConn, front)
 	}
 }
 
@@ -513,7 +515,7 @@ func websocketLogHandler(ctx *gin.Context) {
 		return
 	}
 
-	newConn, err := getNewWebsocketConn(datakit, ws.GetDatakitLogTailAction)
+	newConn, err := getNewWebsocketConn(ctx.Request.Context(), datakit, ws.GetDatakitLogTailAction, conn)
 	if err != nil {
 		if ctx.Query("format") == "lines-v1" || ctx.Query("format") == "lines-v2" {
 			if writeErr := conn.WriteJSON(logStreamFrame{Protocol: "dca-log-v1", Kind: "error", Code: "datakit.offline"}); writeErr != nil {
@@ -559,7 +561,7 @@ func websocketLogHandler(ctx *gin.Context) {
 		}
 	}()
 
-	if err := forwardDatakitLogMessages(conn, newConn, ws.GetDatakitLogTailAction, closeCh, (ctx.Query("format") == "lines-v1" || ctx.Query("format") == "lines-v2")); err != nil {
+	if err := forwardDatakitLogMessages(conn, newConn.Conn, ws.GetDatakitLogTailAction, closeCh, (ctx.Query("format") == "lines-v1" || ctx.Query("format") == "lines-v2")); err != nil && !newConn.parent.exited.Load() {
 		actionError = err
 	}
 }
@@ -581,6 +583,10 @@ func forwardDatakitLogMessages(frontConn, datakitConn *websocket.Conn, action st
 
 	lineFramer := &logLineFramer{}
 	useFrames := len(framed) > 0 && framed[0]
+	readLimit := int64(maxLogMessageBytes)
+	if useFrames {
+		readLimit = maxLogSnapshotMessageBytes
+	}
 	for {
 		raw := json.RawMessage{}
 		resp := ws.DCAResponse{
@@ -591,7 +597,9 @@ func forwardDatakitLogMessages(frontConn, datakitConn *websocket.Conn, action st
 			Data:   &resp,
 		}
 
+		datakitConn.SetReadLimit(readLimit)
 		_, bytes, err := datakitConn.ReadMessage()
+		readLimit = maxLogMessageBytes
 		if err != nil {
 			select {
 			case <-doneClosed:
@@ -644,29 +652,26 @@ func forwardDatakitLogMessages(frontConn, datakitConn *websocket.Conn, action st
 		} else if err := json.Unmarshal(raw, &data); err != nil {
 			return err
 		}
-		if useFrames {
-			var text string
-			var offsets []int64
-			var err error
-			if chunkStart != nil {
-				text, offsets, err = lineFramer.pushAt(data, *chunkStart)
-			} else {
-				text, err = lineFramer.push(data)
-			}
-			if err != nil {
-				return err
-			}
-			if text == "" {
-				continue
-			}
-			if err := frontConn.WriteJSON(logStreamFrame{Protocol: "dca-log-v1", Kind: "lines", Text: text, Offsets: offsets}); err != nil {
-				return nil
-			}
+		// Both wire formats carry byte chunks that can split a credential.
+		var text string
+		var offsets []int64
+		if chunkStart != nil {
+			text, offsets, err = lineFramer.pushAt(data, *chunkStart)
+		} else {
+			text, err = lineFramer.push(data)
+		}
+		if err != nil {
+			return err
+		}
+		if text == "" {
 			continue
 		}
-		data = []byte(sensitive.RedactLogString(string(data)))
-		if err := frontConn.WriteMessage(websocket.TextMessage, data); err != nil {
-			l.Warnf("failed to write message: %s, exit", err.Error())
+		if useFrames {
+			err = frontConn.WriteJSON(logStreamFrame{Protocol: "dca-log-v1", Kind: "lines", Text: text, Offsets: offsets})
+		} else {
+			err = frontConn.WriteMessage(websocket.TextMessage, []byte(text))
+		}
+		if err != nil {
 			return nil
 		}
 	}

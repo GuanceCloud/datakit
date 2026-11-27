@@ -31,7 +31,7 @@ func NewCheckCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&logFlag, "log", cmds.CommonLogFlag(), "log path")
-	cmd.Flags().BoolVar(&checkConfigFlag, "config", false, "check inputs configures and datait.conf")
+	cmd.Flags().BoolVar(&checkConfigFlag, "config", false, "check inputs configures and datakit.conf")
 	cmd.Flags().StringVar(&checkConfigDirFlag, "config-dir", "", "check configures under specified path")
 	cmd.Flags().BoolVar(&checkSampleFlag, "sample", false,
 		"check all inputs config sample, to ensure all sample are valid TOML")

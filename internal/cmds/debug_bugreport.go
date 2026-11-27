@@ -7,7 +7,6 @@ package cmds
 
 import (
 	"archive/zip"
-	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,9 +28,11 @@ import (
 	"github.com/pyroscope-io/pyroscope/pkg/util/file"
 	hostutil "github.com/shirou/gopsutil/host"
 
+	ws "gitlab.jiagouyun.com/cloudcare-tools/datakit/dca/websocket"
 	cp "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/colorprint"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/config"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/dcaconfig"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io/dataway"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/sensitive"
 )
@@ -296,8 +297,12 @@ func (info *datakitInfo) collectInfo() error {
 				if sensitive.IsSensitiveKey(key) {
 					value = "******"
 				}
-				if key == "ENV_DATAWAY" {
-					value = info.escapeString(value, []string{"dataway"})
+				if key == "ENV_DATAWAY" || key == "ENV_AGGREGATOR_ENDPOINTS" {
+					endpoints := strings.Split(value, ",")
+					for i, endpoint := range endpoints {
+						endpoints[i] = dcaconfig.MaskDatawayURL(endpoint)
+					}
+					value = strings.Join(endpoints, ",")
 				}
 				envs = append(envs, fmt.Sprintf("%s=%s", key, value))
 			}
@@ -313,12 +318,7 @@ func (info *datakitInfo) collectGitRepos() error {
 		return err
 	}
 
-	err = info.copyDir(datakit.GitReposDir, configDir,
-		func(fileName string) bool {
-			return strings.HasSuffix(fileName, ".conf")
-		}, func(s string) string {
-			return info.escapeString(s, []string{"dataway", "password", "uri"})
-		})
+	err = copyDir(datakit.GitReposDir, configDir, ".conf", copyConfig)
 	if err != nil {
 		info.errList = append(info.errList, fmt.Sprintf("collect git repos error: %s\n", err.Error()))
 		return err
@@ -333,12 +333,7 @@ func (info *datakitInfo) collectConfig() error {
 		return err
 	}
 
-	err = info.copyDir(datakit.ConfdDir, configDir,
-		func(fileName string) bool {
-			return strings.HasSuffix(fileName, ".conf")
-		}, func(s string) string {
-			return info.escapeString(s, []string{"dataway", "password", "uri"})
-		})
+	err = copyDir(datakit.ConfdDir, configDir, ".conf", copyConfig)
 	if err != nil {
 		info.errList = append(info.errList, fmt.Sprintf("collect config error: %s\n", err.Error()))
 		return err
@@ -360,11 +355,7 @@ func (info *datakitInfo) collectData() error {
 		return err
 	}
 
-	return info.copyFile(pullFilePath, filepath.Join(dataDir, "pull"), nil)
-}
-
-func (info *datakitInfo) escapeString(str string, kinds []string) string {
-	return sensitive.RedactBugReportString(str, kinds)
+	return copyFile(pullFilePath, filepath.Join(dataDir, "pull"))
 }
 
 func (info *datakitInfo) makeDir(name string) (string, error) {
@@ -388,7 +379,7 @@ func (info *datakitInfo) collectLog() error {
 
 	// copy main log
 	if len(logConf.Log) > 0 && logConf.Log != "stdout" {
-		if err := info.copyFile(logConf.Log, filepath.Join(logDir, "log"), nil); err != nil {
+		if err := copyFile(logConf.Log, filepath.Join(logDir, "log")); err != nil {
 			cp.Warnf("Collect log error: %s\n", err.Error())
 			errMsg += fmt.Sprintf("Collect log error: %s\n", err.Error())
 		}
@@ -396,8 +387,8 @@ func (info *datakitInfo) collectLog() error {
 
 	// copy error log
 	if len(logConf.ErrorLog) > 0 && logConf.ErrorLog != "stdout" {
-		if err := info.copyFile(logConf.ErrorLog,
-			filepath.Join(logDir, "error.log"), nil); err != nil {
+		if err := copyFile(logConf.ErrorLog,
+			filepath.Join(logDir, "error.log")); err != nil {
 			cp.Warnf("Collect error.log error: %s\n", err.Error())
 			errMsg += fmt.Sprintf("Collect error.log error: %s\n", err.Error())
 		}
@@ -405,7 +396,7 @@ func (info *datakitInfo) collectLog() error {
 
 	// copy gin log
 	if len(logConf.GinLog) > 0 && logConf.GinLog != "stdout" {
-		if err := info.copyFile(logConf.GinLog, filepath.Join(logDir, "gin.log"), nil); err != nil {
+		if err := copyFile(logConf.GinLog, filepath.Join(logDir, "gin.log")); err != nil {
 			cp.Warnf("Collect gin.log error: %s\n", err.Error())
 			errMsg += fmt.Sprintf("Collect gin.log error: %s\n", err.Error())
 		}
@@ -427,7 +418,7 @@ func (info *datakitInfo) collectLog() error {
 				if !file.IsDir() && strings.HasSuffix(file.Name(), ".log") {
 					srcPath := filepath.Join(externalsDir, file.Name())
 					dstPath := filepath.Join(externalsLogDir, file.Name())
-					if err := info.copyFile(srcPath, dstPath, nil); err != nil {
+					if err := copyFile(srcPath, dstPath); err != nil {
 						cp.Warnf("Collect externals log %s error: %s\n", file.Name(), err.Error())
 						errMsg += fmt.Sprintf("Collect externals log %s error: %s\n", file.Name(), err.Error())
 					}
@@ -460,26 +451,43 @@ func (info *datakitInfo) collectPipeline() error {
 	localSrc := filepath.Join(datakit.InstallDir, "pipeline")
 	remoteSrc := filepath.Join(datakit.InstallDir, "pipeline_remote")
 
-	if err := info.copyDir(localSrc, localDst, func(s string) bool {
-		return strings.HasSuffix(s, ".p")
-	}, nil); err != nil {
+	if err := copyDir(localSrc, localDst, ".p", copyFile); err != nil {
 		return fmt.Errorf("copy local pipeline error: %w", err)
 	}
 
-	for _, fname := range []string{"pull_config.json", "scripts.tar.gz", "relation.json"} {
-		var fn transformFunc
-		if fname == "pull_config.json" {
-			fn = func(s string) string {
-				return info.escapeString(s, []string{"dataway", "password"})
-			}
-		}
-		if err := info.copyFile(filepath.Join(remoteSrc, fname),
-			filepath.Join(remoteDst, fname), fn); err != nil {
+	const configName = "pull_config.json"
+	if err := copyPipelinePullConfig(filepath.Join(remoteSrc, configName), filepath.Join(remoteDst, configName)); err != nil {
+		cp.Warnf("copy local pipeline %s error: %s\n", configName, err)
+	}
+	for _, fname := range []string{"scripts.tar.gz", "relation.json"} {
+		if err := copyFile(filepath.Join(remoteSrc, fname), filepath.Join(remoteDst, fname)); err != nil {
 			cp.Warnf("copy local pipeline %s error: %s\n", fname, err.Error())
 		}
 	}
 
 	return nil
+}
+
+// SiteURL is the configured DataWay URL. Decode it before masking its query
+// because the pipeline JSON encoder escapes '&'.
+func copyPipelinePullConfig(src, dst string) error {
+	data, err := os.ReadFile(filepath.Clean(src))
+	if err != nil {
+		return err
+	}
+	var cfg struct {
+		SiteURL    string
+		UpdateTime int64
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return err
+	}
+	cfg.SiteURL = dcaconfig.MaskDatawayURL(cfg.SiteURL)
+	data, err = json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(dst, data, 0o600)
 }
 
 func (info *datakitInfo) collectExternals(enableProfile bool) error {
@@ -508,8 +516,8 @@ func (info *datakitInfo) collectExternals(enableProfile bool) error {
 		"datakit-ebpf.stderr",
 		"datakit-ebpf.offset",
 	} {
-		if err := info.copyFile(filepath.Join(localBase, name),
-			filepath.Join(dstBase, name), nil); err != nil {
+		if err := copyFile(filepath.Join(localBase, name),
+			filepath.Join(dstBase, name)); err != nil {
 			cp.Warnf("copy file %s error: %s\n", name, err.Error())
 		}
 	}
@@ -623,71 +631,59 @@ func getEnvs() map[string]string {
 	return envs
 }
 
-type suffixFunc func(string) bool
-
-type transformFunc func(string) string
-
-func (info *datakitInfo) copyFile(src, dst string, transform transformFunc) error {
-	if transform == nil {
-		srcFile, err := os.Open(filepath.Clean(src))
-		if err != nil {
-			return err
+func copyConfig(src, dst string) error {
+	f, err := os.Open(filepath.Clean(src))
+	if err != nil {
+		return err
+	}
+	defer f.Close() //nolint:errcheck
+	data, err := io.ReadAll(io.LimitReader(f, ws.MaxCollectorConfigSize+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > ws.MaxCollectorConfigSize {
+		return errors.New("configuration exceeds 1 MiB")
+	}
+	if src == datakit.MainConfPath || (runtime.GOOS == "windows" && strings.EqualFold(src, datakit.MainConfPath)) {
+		if err := toml.Unmarshal(data, new(config.Config)); err != nil {
+			return errors.New("invalid main configuration")
 		}
-		defer func() {
-			if err := srcFile.Close(); err != nil {
-				cp.Warnf("close src file error: %s\n", err.Error())
-			}
-		}()
+	}
+	masked, err := dcaconfig.MaskConfigTokens(string(data))
+	if err != nil {
+		return errors.New("cannot safely redact TOML configuration")
+	}
+	// Also redact passwords, URI userinfo and commented-out settings.
+	var out strings.Builder
+	for line := range strings.Lines(masked) {
+		out.WriteString(sensitive.RedactBugReportString(line, []string{"dataway", "password", "uri"}))
+	}
+	return os.WriteFile(dst, []byte(out.String()), 0o600)
+}
 
-		dstFile, err := os.Create(filepath.Clean(dst))
-		if err != nil {
-			return err
+func copyFile(src, dst string) error {
+	srcFile, err := os.Open(filepath.Clean(src))
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := srcFile.Close(); err != nil {
+			cp.Warnf("close src file error: %s\n", err.Error())
 		}
-		defer func() {
-			if err := dstFile.Close(); err != nil {
-				cp.Warnf("close dst file error: %s\n", err.Error())
-			}
-		}()
+	}()
 
-		if _, err := io.Copy(dstFile, srcFile); err != nil {
-			return err
+	dstFile, err := os.Create(filepath.Clean(dst))
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := dstFile.Close(); err != nil {
+			cp.Warnf("close dst file error: %s\n", err.Error())
 		}
-	} else {
-		file, err := os.Open(filepath.Clean(src))
-		if err != nil {
-			return err
-		}
+	}()
 
-		defer func() {
-			if err := file.Close(); err != nil {
-				cp.Warnf("close file error: %s", err.Error())
-			}
-		}()
-
-		newFile, err := os.Create(filepath.Clean(dst))
-		if err != nil {
-			return err
-		}
-		defer func() {
-			if err := newFile.Close(); err != nil {
-				cp.Warnf("close file error: %s", err.Error())
-			}
-		}()
-
-		scanner := bufio.NewScanner(file)
-		writer := bufio.NewWriter(newFile)
-
-		for scanner.Scan() {
-			line := scanner.Text()
-			newLine := transform(line)
-
-			fmt.Fprintln(writer, newLine)
-		}
-
-		err = writer.Flush()
-		if err != nil {
-			return err
-		}
+	if _, err := io.Copy(dstFile, srcFile); err != nil {
+		return err
 	}
 
 	return nil
@@ -782,7 +778,7 @@ func (info *datakitInfo) compressDir(tag string) (string, int64, error) {
 	return zipPath, fileInfo.Size(), nil
 }
 
-func (info *datakitInfo) copyDir(srcDir string, dstDir string, suffixFn suffixFunc, transform transformFunc) error {
+func copyDir(srcDir, dstDir, suffix string, copyOne func(string, string) error) error {
 	files, err := os.ReadDir(srcDir)
 	if err != nil {
 		return fmt.Errorf("error reading directory: %w", err)
@@ -800,18 +796,18 @@ func (info *datakitInfo) copyDir(srcDir string, dstDir string, suffixFn suffixFu
 				return fmt.Errorf("error creating directory %s: %w", dstFilePath, err)
 			}
 
-			err = info.copyDir(srcFilePath, dstFilePath, suffixFn, transform)
+			err = copyDir(srcFilePath, dstFilePath, suffix, copyOne)
 			if err != nil {
 				return err
 			}
 		} else {
-			if suffixFn != nil && !suffixFn(fileName) {
+			if !strings.HasSuffix(fileName, suffix) {
 				continue
 			}
 
 			dstName := fmt.Sprintf("%s.copy", fileName)
 			dstFilePath := filepath.Join(dstDir, dstName)
-			err := info.copyFile(srcFilePath, dstFilePath, transform)
+			err = copyOne(srcFilePath, dstFilePath)
 			if err != nil {
 				cp.Errorf("error writing file %s: %s\n", dstFilePath, err)
 				continue

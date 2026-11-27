@@ -297,6 +297,8 @@ $ datakit debug --bug-report
 
 执行成功后，在当前目录下生成一个 zip 文件，命名格式为 `info-<时间戳毫秒数>.zip`。
 
+导出诊断副本时，超过 1 MiB 的配置文件会被整份跳过。主配置解析失败时也会跳过 `datakit.conf.copy`，其他配置继续收集。
+
 <!-- markdownlint-disable MD046 -->
 ???+ tip
 

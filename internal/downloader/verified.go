@@ -49,7 +49,7 @@ func FetchVerified(cli *http.Client, from string, want artifact.Identity) (_ *Ve
 	}
 	u, err := url.Parse(from)
 	if err != nil {
-		return nil, err
+		return nil, requestError(err)
 	}
 	if u.Scheme != "https" && u.Scheme != "http" {
 		return nil, errors.New("artifact URL must use HTTP or HTTPS")
@@ -79,17 +79,17 @@ func FetchVerified(cli *http.Client, from string, want artifact.Identity) (_ *Ve
 		target.RawPath = ""
 		req, err := http.NewRequest(http.MethodGet, target.String(), nil)
 		if err != nil {
-			return nil, err
+			return nil, requestError(err)
 		}
 		// Hash the published bytes, without HTTP content decoding.
 		req.Header.Set("Accept-Encoding", "identity")
 		resp, err := client.Do(req)
 		if err != nil {
-			return nil, err
+			return nil, requestError(err)
 		}
 		if resp.StatusCode != http.StatusOK {
 			_ = resp.Body.Close()
-			return nil, &HTTPStatusError{URL: target.Redacted(), Status: resp.Status, StatusCode: resp.StatusCode}
+			return nil, httpStatusError(target.String(), resp.StatusCode)
 		}
 		return resp, nil
 	}

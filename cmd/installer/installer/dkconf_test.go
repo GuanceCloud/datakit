@@ -6,12 +6,16 @@
 package installer
 
 import (
+	"bytes"
 	T "testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/config"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io/dataway"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/resourcelimit"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 )
 
 func Test_mergeDefaultInputs(t *T.T) {
@@ -100,6 +104,26 @@ func Test_mergeDefaultInputs(t *T.T) {
 }
 
 func TestLoadInstallerArgs(t *T.T) {
+	t.Run("dca-websocket-token", func(t *T.T) {
+		var logs bytes.Buffer
+		originalLog, originalConfig := l.Sugar(), config.Cfg
+		t.Cleanup(func() {
+			l.SetSugar(originalLog)
+			config.Cfg = originalConfig
+		})
+		encoder := zapcore.NewConsoleEncoder(zap.NewDevelopmentEncoderConfig())
+		l.SetSugar(zap.New(zapcore.NewCore(encoder, zapcore.AddSync(&logs), zap.DebugLevel)).Sugar())
+		config.Cfg = config.DefaultConfig()
+
+		const endpoint = "wss://dca.example/ws?token=fixture-dca-token"
+		args := &InstallerArgs{DCAWebsocketServer: endpoint}
+		mc, err := args.LoadInstallerArgs(config.Cfg)
+		require.NoError(t, err)
+		assert.True(t, mc.DCAConfig.Enable)
+		assert.Equal(t, endpoint, mc.DCAConfig.WebsocketServer)
+		assert.NotContains(t, logs.String(), "fixture-dca-token")
+	})
+
 	t.Run(`dataway-invalid-token`, func(t *T.T) {
 		args := &InstallerArgs{
 			DatawayURLs: "https://abc.com?token=tkn_1234",

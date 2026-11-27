@@ -92,7 +92,7 @@ func (c *DCAClient) restartClient(websocketURL string, datakit *ws.DataKit, acti
 		c.Client = nil
 	}
 
-	if c.Client, err = ws.NewClient(
+	if c.Client, err = ws.NewAgentClient(
 		ws.WithWebsocketAddress(websocketURL),
 		ws.WithLogger(l),
 		ws.WithActionHandlers(actionHandlers),

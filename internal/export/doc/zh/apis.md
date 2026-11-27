@@ -46,10 +46,11 @@ curl -X POST -H "Content-Type: application/pbjson; proto=com.guance.Point" -d '<
 - 类型：string
 - 是否必选：N
 - 默认值：-
-- 说明：目前只支持 `metric,logging,object,network,custom_object,security,rum`，以 `metric` 为例， 其 URL 应该写成 `/v1/write/metric`
+- 说明：目前只支持 `metric,logging,security_logging,object,network,custom_object,security,rum`，以 `metric` 为例， 其 URL 应该写成 `/v1/write/metric`
 - 示例：
     - `curl -X POST -d '<YOUR-DATA>' "http://localhost:9529/v1/write/metric"`
     - `curl -X POST -d '<YOUR-DATA>' "http://localhost:9529/v1/write/logging"`
+    - `curl -X POST --data-binary 'access_audit,source=access_audit,service=checkout message="login denied"' "http://localhost:9529/v1/write/security_logging"`
     - `curl -X POST -d '<YOUR-DATA>' "http://localhost:9529/v1/write/object"`
     - `curl -X POST -d '<YOUR-DATA>' "http://localhost:9529/v1/write/network"`
     - `curl -X POST -d '<YOUR-DATA>' "http://localhost:9529/v1/write/custom_object"`
@@ -443,6 +444,7 @@ DataKit 中主要有如下数据类型（以简称字母序排列）：
 | P    | `profiling`     | `/v1/write/profiling`     | Profiling 数据     |
 | R    | `rum`           | `/v1/write/rum`           | RUM 数据           |
 | S    | `security`      | `/v1/write/security`      | 安全巡检数据       |
+| SL | `security_logging` | `/v1/write/security_logging` | 安全日志 |
 | T    | `tracing`       | `/v1/write/tracing`       | APM（Tracing）数据 |
 
 ---
@@ -470,6 +472,8 @@ DataKit 中主要有如下数据类型（以简称字母序排列）：
 [:octicons-tag-24: Version-1.30.0](changelog.md#cl-1.30.0)
 
 如果上报的行协议有误，DataKit API 将返回对应的错误码以及出错详情。
+
+对于 `/v1/write/security_logging`，行协议解析失败时返回 HTTP 400 和错误码 `datakit.invalidLinePoint`。响应和解码日志只报告错误类型，整批样本正文均会省略。
 
 假定我们将如下行协议内容通过 HTTP POST 发送给 DataKit。此处行协议有俩处错误，第二条和第四条的 `t2` 缺少 tag 值。
 

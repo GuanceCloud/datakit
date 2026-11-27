@@ -15,9 +15,9 @@ import (
 	"fmt"
 	"io"
 	"os"
-)
 
-const maxLogPageBytes int64 = 4 << 20
+	ws "gitlab.jiagouyun.com/cloudcare-tools/datakit/dca/websocket"
+)
 
 var errLogFileChanged = errors.New("log file has changed; reload the log view")
 
@@ -100,8 +100,8 @@ func identifyLogFile(file *os.File, size int64, token string) (string, error) {
 // Read a bounded snapshot ending at a complete-line boundary. The returned
 // offsets refer to original bytes, so redaction cannot shift pagination.
 func readLogPage(file *os.File, limit int, before *int64, token string) (*logPage, error) {
-	if limit < 1 || limit > 1000 {
-		return nil, fmt.Errorf("limit must be between 1 and 1000")
+	if limit < 1 || limit > ws.MaxLogPageLines {
+		return nil, fmt.Errorf("limit must be between 1 and %d", ws.MaxLogPageLines)
 	}
 	info, err := file.Stat()
 	if err != nil {
@@ -127,7 +127,7 @@ func readLogPage(file *os.File, limit int, before *int64, token string) (*logPag
 			}
 		}
 	}
-	start := max(int64(0), end-maxLogPageBytes)
+	start := max(int64(0), end-ws.MaxLogPageBytes)
 	readStart := max(int64(0), start-1)
 	data := make([]byte, end-readStart)
 	n, err := file.ReadAt(data, readStart)

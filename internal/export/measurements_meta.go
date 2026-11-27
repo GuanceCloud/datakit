@@ -28,6 +28,7 @@ type outputMetaInfo struct {
 	LMetaInfo   map[string]metaInfoMeasurement `json:"logging"`
 	NMetaInfo   map[string]metaInfoMeasurement `json:"network"`
 	EMetaInfo   map[string]metaInfoMeasurement `json:"keyevent"`
+	SLMetaInfo  map[string]metaInfoMeasurement `json:"security_logging"`
 	TMetaInfo   map[string]metaInfoMeasurement `json:"tracing"`
 	RMetaInfo   map[string]metaInfoMeasurement `json:"rum"`
 	SMetaInfo   map[string]metaInfoMeasurement `json:"security"`
@@ -229,6 +230,7 @@ func doExportMetaInfo(ipts map[string]inputs.Creator) ([]byte, error) {
 		LMetaInfo:   make(map[string]metaInfoMeasurement),
 		NMetaInfo:   make(map[string]metaInfoMeasurement),
 		EMetaInfo:   make(map[string]metaInfoMeasurement),
+		SLMetaInfo:  make(map[string]metaInfoMeasurement),
 		TMetaInfo:   make(map[string]metaInfoMeasurement),
 		RMetaInfo:   make(map[string]metaInfoMeasurement),
 		SMetaInfo:   make(map[string]metaInfoMeasurement),
@@ -301,6 +303,10 @@ func doExportMetaInfo(ipts map[string]inputs.Creator) ([]byte, error) {
 				case point.Network:
 					if !dup(measurement, defaultMetaInfo.NMetaInfo) {
 						defaultMetaInfo.NMetaInfo[measurement.Name] = im
+					}
+				case point.SecurityLogging:
+					if !dup(measurement, defaultMetaInfo.SLMetaInfo) {
+						defaultMetaInfo.SLMetaInfo[measurement.Name] = im
 					}
 				case point.KeyEvent:
 					if !dup(measurement, defaultMetaInfo.EMetaInfo) {

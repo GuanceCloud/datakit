@@ -14,11 +14,15 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/GuanceCloud/cliutils"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
+	"github.com/stretchr/testify/require"
 
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs"
 )
 
@@ -31,6 +35,7 @@ func (c *fakeElectionClock) Now() time.Time { return c.now }
 func (c *fakeElectionClock) Advance(duration time.Duration) { c.now = c.now.Add(duration) }
 
 type lifecycleInput struct {
+	pauseErr    error
 	pauseCalls  int
 	resumeCalls int
 	onPause     func()
@@ -38,8 +43,9 @@ type lifecycleInput struct {
 }
 
 type datawayRegressionPuller struct {
-	campaignBody []byte
-	heartbeatErr error
+	campaignBody  []byte
+	heartbeatBody []byte
+	heartbeatErr  error
 }
 
 func (p *datawayRegressionPuller) Election(_, _ string, _ io.Reader) ([]byte, error) {
@@ -47,7 +53,7 @@ func (p *datawayRegressionPuller) Election(_, _ string, _ io.Reader) ([]byte, er
 }
 
 func (p *datawayRegressionPuller) ElectionHeartbeat(_, _ string, _ io.Reader) ([]byte, error) {
-	return nil, p.heartbeatErr
+	return p.heartbeatBody, p.heartbeatErr
 }
 
 func (*lifecycleInput) ElectionEnabled() bool { return true }
@@ -57,7 +63,7 @@ func (i *lifecycleInput) Pause() error {
 	if i.onPause != nil {
 		i.onPause()
 	}
-	return nil
+	return i.pauseErr
 }
 
 func (i *lifecycleInput) Resume() error {
@@ -92,7 +98,7 @@ func newOperatorLeaderElectionForID(
 		provider:  ProviderOperator,
 		puller:    puller,
 		clock:     clock,
-	}, map[string][]inputs.ElectionInput{"container": {plugin}})
+	}, []inputs.ElectionInput{plugin})
 }
 
 func writeElectionResponse(t *testing.T, w http.ResponseWriter, status, holder string, epoch int64) {
@@ -156,7 +162,7 @@ func TestOperatorLeaderExpiresLocallyWithoutFallback(t *testing.T) {
 	clock := &fakeElectionClock{now: time.Date(2026, 9, 5, 10, 0, 0, 0, time.UTC)}
 	plugin := &lifecycleInput{}
 	election := newOperatorLeaderElection(t, server.URL, clock, plugin)
-	election.pausePlugins()
+	election.setPluginsRunning(false)
 
 	if _, err := election.runOnce(); err != nil {
 		t.Fatalf("initial campaign error = %v", err)
@@ -221,7 +227,7 @@ func TestOperatorEpochChangesRestartLifecycleOnce(t *testing.T) {
 	clock := &fakeElectionClock{now: time.Date(2026, 9, 5, 10, 0, 0, 0, time.UTC)}
 	plugin := &lifecycleInput{}
 	election := newOperatorLeaderElection(t, server.URL, clock, plugin)
-	election.pausePlugins()
+	election.setPluginsRunning(false)
 
 	for cycle := 0; cycle < 4; cycle++ {
 		if _, err := election.runOnce(); err != nil {
@@ -250,7 +256,7 @@ func TestOperatorEpochChangeLeaseStartsAtResponseTime(t *testing.T) {
 	clock := &fakeElectionClock{now: startedAt}
 	plugin := &lifecycleInput{}
 	election := newOperatorLeaderElection(t, server.URL, clock, plugin)
-	election.pausePlugins()
+	election.setPluginsRunning(false)
 	if _, err := election.runOnce(); err != nil {
 		t.Fatalf("campaign error = %v", err)
 	}
@@ -283,7 +289,7 @@ func TestOperatorHolderChangeStopsOldLeaderImmediately(t *testing.T) {
 	clock := &fakeElectionClock{now: time.Date(2026, 9, 5, 10, 0, 0, 0, time.UTC)}
 	plugin := &lifecycleInput{}
 	election := newOperatorLeaderElection(t, server.URL, clock, plugin)
-	election.pausePlugins()
+	election.setPluginsRunning(false)
 	if _, err := election.runOnce(); err != nil {
 		t.Fatalf("campaign error = %v", err)
 	}
@@ -325,7 +331,7 @@ func TestOperatorInvalidScopeDoesNotStopLeaderInsideLease(t *testing.T) {
 	clock := &fakeElectionClock{now: time.Date(2026, 9, 5, 10, 0, 0, 0, time.UTC)}
 	plugin := &lifecycleInput{}
 	election := newOperatorLeaderElection(t, server.URL, clock, plugin)
-	election.pausePlugins()
+	election.setPluginsRunning(false)
 	if _, err := election.runOnce(); err != nil {
 		t.Fatalf("campaign error = %v", err)
 	}
@@ -355,7 +361,7 @@ func TestOperatorDefeatPausesLeaderOnlyOnce(t *testing.T) {
 	clock := &fakeElectionClock{now: time.Date(2026, 9, 5, 10, 0, 0, 0, time.UTC)}
 	plugin := &lifecycleInput{}
 	election := newOperatorLeaderElection(t, server.URL, clock, plugin)
-	election.pausePlugins()
+	election.setPluginsRunning(false)
 
 	for cycle := 0; cycle < 3; cycle++ {
 		if _, err := election.runOnce(); err != nil {
@@ -377,7 +383,7 @@ func TestOperatorCandidateRemainsPausedOnDefeat(t *testing.T) {
 	clock := &fakeElectionClock{now: time.Date(2026, 9, 5, 10, 0, 0, 0, time.UTC)}
 	plugin := &lifecycleInput{}
 	election := newOperatorLeaderElectionForID(t, server.URL, clock, "datakit-b", plugin)
-	election.pausePlugins()
+	election.setPluginsRunning(false)
 
 	for cycle := 0; cycle < 2; cycle++ {
 		if _, err := election.runOnce(); err != nil {
@@ -527,6 +533,115 @@ func TestOperatorElectionMetricsExposeLeaseAndBoundedErrors(t *testing.T) {
 	}, 1)
 }
 
+func TestReloadedInputsFollowLeaderTransitions(t *testing.T) {
+	preserveCurrentElected(t)
+	puller := &datawayRegressionPuller{
+		campaignBody:  []byte(`{"content":{"status":"defeat","incumbency_id":"other"}}`),
+		heartbeatBody: []byte(`{"content":{"status":"defeat","incumbency_id":"other"}}`),
+	}
+	x := newLeaderElection(&option{id: "local", namespace: t.Name(), puller: puller}, nil)
+	step := func() {
+		t.Helper()
+		_, err := x.runOnce()
+		require.NoError(t, err)
+	}
+	check := func(input *lifecycleInput, pauses, resumes int) {
+		t.Helper()
+		require.Equal(t, pauses, input.pauseCalls, "pauses")
+		require.Equal(t, resumes, input.resumeCalls, "resumes")
+	}
+	first, second := &lifecycleInput{}, &lifecycleInput{}
+	require.NoError(t, x.replacePlugins([]inputs.ElectionInput{first})) // Git sync completes on a follower.
+	step()
+	step()
+	check(first, 1, 0)
+	puller.campaignBody = []byte(`{"content":{"status":"success","incumbency_id":"local"}}`)
+	step() // Win the election.
+	check(first, 1, 1)
+	x.detachPlugins()
+	require.NoError(t, x.replacePlugins([]inputs.ElectionInput{second}))
+	check(first, 2, 1)
+	check(second, 0, 1)
+	step() // Lose leadership, then win it back.
+	check(second, 1, 1)
+	step()
+	check(second, 1, 2)
+	x.detachPlugins() // Remove the last input while leader.
+	require.NoError(t, x.replacePlugins(nil))
+	step()
+	check(first, 2, 1)
+	check(second, 2, 2)
+}
+
+func TestManualDefeatPausesReloadedInputs(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeElectionResponse(t, w, StatusSuccess.String(), "datakit-a", 1)
+	}))
+	t.Cleanup(server.Close)
+	old, next := &lifecycleInput{}, &lifecycleInput{}
+	x := newOperatorLeaderElection(t, server.URL, realClock{}, old)
+	_, err := x.runOnce()
+	require.NoError(t, err)
+	require.Equal(t, 1, old.resumeCalls)
+
+	synctest.Test(t, func(t *testing.T) {
+		exit, requests := datakit.Exit, chStatus
+		datakit.Exit, chStatus = cliutils.NewSem(), make(chan statusRequest)
+		defer func() {
+			datakit.Exit.Close()
+			synctest.Wait()
+			datakit.Exit, chStatus = exit, requests
+		}()
+		go x.Run()
+		synctest.Wait()
+
+		allowPause := make(chan struct{})
+		old.onPause = func() { <-allowPause }
+		reply := make(chan error, 1)
+		go func() { reply <- SetStatus(StatusFail) }()
+		synctest.Wait()
+		if len(reply) != 0 {
+			t.Error("SetStatus returned before the collector finished pausing")
+		}
+		close(allowPause)
+		require.NoError(t, <-reply)
+		require.Equal(t, 1, old.pauseCalls)
+		require.True(t, x.leaseDeadline.IsZero())
+		x.detachPlugins()
+		require.NoError(t, x.replacePlugins([]inputs.ElectionInput{next}))
+		require.Equal(t, 1, next.pauseCalls)
+		require.Zero(t, next.resumeCalls)
+	})
+}
+
+func TestReplacePluginsRejectsFailedPause(t *testing.T) {
+	want := errors.New("pause failed")
+	x := newLeaderElection(&option{namespace: t.Name()}, nil)
+	next := &lifecycleInput{pauseErr: want}
+	require.ErrorIs(t, x.replacePlugins([]inputs.ElectionInput{next}), want)
+	x.setPluginsRunning(true)
+	require.Zero(t, next.resumeCalls, "failed reload retained an unstarted input")
+}
+
+func TestReplacePluginsDuringElection(t *testing.T) {
+	x := newLeaderElection(&option{namespace: t.Name()}, nil)
+	for range 32 {
+		x.setPluginsRunning(false)
+		next := &lifecycleInput{}
+		var wg sync.WaitGroup
+		wg.Go(func() { x.setPluginsRunning(true) })
+		wg.Go(func() {
+			if err := x.replacePlugins([]inputs.ElectionInput{next}); err != nil {
+				t.Error(err)
+			}
+		})
+		wg.Wait()
+		if next.resumeCalls != 1 {
+			t.Fatalf("new leader input resumed %d times, want once", next.resumeCalls)
+		}
+	}
+}
+
 func TestDatawayLeaderKeepsExistingErrorSemantics(t *testing.T) {
 	preserveCurrentElected(t)
 	clock := &fakeElectionClock{now: time.Date(2026, 9, 5, 10, 0, 0, 0, time.UTC)}
@@ -541,8 +656,8 @@ func TestDatawayLeaderKeepsExistingErrorSemantics(t *testing.T) {
 		provider:  ProviderDataway,
 		puller:    puller,
 		clock:     clock,
-	}, map[string][]inputs.ElectionInput{"container": {plugin}})
-	election.pausePlugins()
+	}, []inputs.ElectionInput{plugin})
+	election.setPluginsRunning(false)
 
 	if _, err := election.runOnce(); err != nil {
 		t.Fatalf("campaign error = %v", err)

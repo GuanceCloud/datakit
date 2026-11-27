@@ -18,6 +18,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/logtail"
 )
 
 var (
@@ -49,6 +51,7 @@ type logConfig struct {
 	Type                       string            `json:"type"`
 	Source                     string            `json:"source"`
 	Path                       string            `json:"path"`
+	OutputCategories           logtail.Outputs   `json:"output_categories,omitempty"`
 	StorageIndex               string            `json:"storage_index"`
 	JSONAsFields               bool              `json:"json_as_fields"`
 	Service                    string            `json:"service"`

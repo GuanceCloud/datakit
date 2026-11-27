@@ -263,7 +263,7 @@ java -Ddk.service=<service-name> ... -jar <your-jar>
 
 - [自动化脚本（推荐）](profile-java.md#script)
 - [手动操作](profile-java.md#manual)
-- [k8s 环境下使用](../datakit/operator-asyncprofile.md)
+- [k8s 环境下使用](../datakit/operator-profiler.md#async-profiler-example)
 
 #### 自动化脚本 {#script}
 
@@ -538,6 +538,6 @@ $ curl http://localhost:9529/profiling/v1/input \
 
 #### Kubernetes 环境下使用 {#under-k8s}
 
-请参考 [使用 `datakit-operator` 注入 `async-profiler`](../datakit/operator-asyncprofile.md){:target="_blank"}。
+请参考 [使用 `datakit-operator` 注入 `async-profiler`](../datakit/operator-profiler.md#async-profiler-example){:target="_blank"}。
 
 :material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

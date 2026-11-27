@@ -5,6 +5,29 @@
 
 package mongodb
 
+import "testing"
+
+func TestSetupPreservesPauseAndStop(t *testing.T) {
+	oldLog, oldTags := log, defTags
+	t.Cleanup(func() { log, defTags = oldLog, oldTags })
+
+	ipt := defaultInput()
+	if err := ipt.Pause(); err != nil {
+		t.Fatal(err)
+	}
+	ipt.Terminate()
+	ipt.setup()
+
+	if !ipt.pause.Load() {
+		t.Error("setup cleared the pause received before startup")
+	}
+	select {
+	case <-ipt.semStop.Wait():
+	default:
+		t.Error("setup lost the stop signal received before startup")
+	}
+}
+
 /* test: failed
 func TestGatherServerStats(t *testing.T) {
 	input := &Input{

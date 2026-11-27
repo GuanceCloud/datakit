@@ -48,6 +48,7 @@ DataKit 支持采集 Kubernetes 和主机容器日志，从数据来源上，可
     "service":  "<your-service>",
     "pipeline": "<your-pipeline.p>",
     "storage_index": "<your-storage-index>",
+    "output_categories": ["logging"],
     "json_as_fields": false,
     "remove_ansi_escape_codes": false,
     "from_beginning": false,
@@ -68,6 +69,7 @@ DataKit 支持采集 Kubernetes 和主机容器日志，从数据来源上，可
 | `source`                        | 字符串           | 日志来源，参见[容器日志采集的 source 设置](container.md#config-logging-source)                                                                                      |
 | `service`                       | 字符串           | 日志隶属的服务，默认值为日志来源（source）                                                                                                                          |
 | `pipeline`                      | 字符串           | 适用该日志的 Pipeline 脚本，默认值为与日志来源匹配的脚本名（`<source>.p`）                                                                                          |
+| `output_categories` | 字符串数组 | 默认 `["logging"]`。可指定 `["security_logging"]` 或同时指定两者；只有 `logging` 使用存储索引。 |
 | `storage_index`                 | 字符串           | 日志存储的索引名称                                                                                                                                                  |
 | `json_as_fields`                | true/false       | 将 JSON 根对象转换为日志字段，默认 `false`，规则见 [JSON 字段模式](logging.md#json-as-fields)                                                                       |
 | `remove_ansi_escape_codes`      | true/false       | 是否删除日志数据的颜色字符                                                                                                                                          |
@@ -76,6 +78,8 @@ DataKit 支持采集 Kubernetes 和主机容器日志，从数据来源上，可
 | `multiline_match`               | 正则表达式字符串 | 用于[多行日志匹配](logging.md#multiline)时的首行识别，例如 `"multiline_match":"^\\d{4}"` 表示行首是 4 个数字，在正则表达式规则中 `\d` 是数字，前面的 `\` 是用来转义 |
 | `character_encoding`            | 字符串           | 选择编码，如果编码有误会导致数据无法查看，支持 `utf-8`, `utf-16le`, `utf-16le`, `gbk`, `gb18030` or ""。默认为空即可                                                |
 | `tags`                          | key/value 键值对 | 添加额外的 tags，如果已经存在同名的 key 将以此为准                                                                                                                  |
+
+容器启动时配置尚未就绪，符合采集条件的 stdout 会先写入 `logging`。新规则生效后只影响后续投递。
 
 `json_as_fields` 当前仅支持容器环境变量及 Pod Annotation/Label 中的 JSON 日志配置，暂不支持 ClusterLoggingConfig CRD。
 

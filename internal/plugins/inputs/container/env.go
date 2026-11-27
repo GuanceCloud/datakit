@@ -56,7 +56,7 @@ func (ipt *Input) GetENVDoc() []*inputs.ENVInfo {
 		{FieldName: "PodExcludeMetric", Type: doc.List, Example: "`\"namespace:kube-system\"`", Desc: `Exclude condition of pod metrics, filtering with namespace`, DescZh: `Pod 指标黑名单，使用 namespace 过滤`},
 
 		{FieldName: "LoggingExtraSourceMap", Type: doc.Map, Example: "`source_regex*=new_source,regex*=new_source2`", Desc: `Log collection configures additional source matching, and the regular source will be renamed`, DescZh: `日志采集配置额外的 source 匹配，符合正则的 source 会被改名`},
-		{FieldName: "LoggingSourceMultilineMap", ENVName: "LOGGING_SOURCE_MULTILINE_MAP_JSON", ConfField: "logging_source_multiline_map", Type: doc.JSON, Example: "`'{\"payment-api\":\"^[0-9]{4}-\"}'`", Desc: `Matches exact source names. Starting in 2.20.0, this environment variable also matches source globs in declaration order so sources can share a first-line pattern and keep their names.`, DescZh: `按 source 名称精确匹配。从 2.20.0 起，此环境变量还支持按顺序匹配 source 通配符，让多个 source 共用首行正则并保留各自的名称。`},
+		{FieldName: "LoggingSourceMultilineMap", ENVName: "LOGGING_SOURCE_MULTILINE_MAP_JSON", ConfField: "logging_source_multiline_map", Type: doc.JSON, Example: "`'{\"payment-api\":\"^[0-9]{4}-\"}'`", Desc: `Matches exact source names. Starting in 2.20.0, this environment variable also matches source globs in declaration order so sources can share a first-line pattern and keep their names. An invalid glob rejects the entire mapping and preserves existing rules.`, DescZh: `按 source 名称精确匹配。从 2.20.0 起，此环境变量还支持按顺序匹配 source 通配符，让多个 source 共用首行正则并保留各自的名称。任一通配符无效时，忽略本次整组配置，保留已有规则。`},
 		{FieldName: "LoggingAutoMultilineExtraPatterns", ENVName: "LOGGING_AUTO_MULTILINE_EXTRA_PATTERNS_JSON", ConfField: "logging_auto_multiline_extra_patterns", Type: doc.JSON, Default: `For more default rules, see [doc](logging.md#auto-multiline)`, Example: "`'[\"^\\d{4}-\\d{2}\", \"^[A-Za-z_]\"]'`", Desc: `Supplementary automatic multiline patterns for log collection, checked only after built-in rules do not match`, DescZh: `日志采集自动多行的补充 patterns，仅在内置规则未命中后匹配`},
 		{FieldName: "LoggingRemoveAnsiEscapeCodes", Type: doc.Boolean, Default: `false`, Desc: "Remove `ansi` escape codes and color characters, referred to [`ansi-decode` doc](logging.md#ansi-decode)", DescZh: `日志采集删除包含的颜色字符，详见[日志特殊字符处理说明](logging.md#ansi-decode)`},
 		{FieldName: "LoggingFileFromBeginningThresholdSize", Type: doc.Int, Default: `20,000,000`, Desc: "Decide whether or not to from_beginning based on the file size, if the file size is smaller than this value when the file is found, start the collection from the begin", DescZh: `根据文件 size 决定是否 from_beginning，如果发现该文件时，文件 size 小于这个值，就使用 from_beginning 从头部开始采集`},
@@ -323,8 +323,21 @@ func (ipt *Input) ReadEnv(envs map[string]string) {
 	/// logging configs
 	///
 	if str, ok := envs["ENV_INPUT_CONTAINER_LOGGING_SOURCE_MULTILINE_MAP_JSON"]; ok {
-		if err := json.Unmarshal([]byte(str), &ipt.LoggingSourceMultilineMap); err != nil {
+		var rules sourceMultilineRules
+		if err := json.Unmarshal([]byte(str), &rules); err != nil {
 			l.Warnf("parse ENV_INPUT_CONTAINER_LOGGING_SOURCE_MULTILINE_MAP_JSON to map: %s, ignore", err)
+		} else {
+			if rules == nil {
+				ipt.LoggingSourceMultilineMap = nil
+			} else {
+				if ipt.LoggingSourceMultilineMap == nil {
+					ipt.LoggingSourceMultilineMap = make(map[string]string)
+				}
+				for _, rule := range rules {
+					ipt.LoggingSourceMultilineMap[rule.source] = rule.pattern
+				}
+			}
+			ipt.loggingSourceMultilineRules = rules
 		}
 	}
 	if str, ok := envs["ENV_INPUT_CONTAINER_LOGGING_ENABLE_MULTILINE"]; ok {

@@ -429,6 +429,7 @@ func TestLoadEnv(t *testing.T) {
 				"ENV_DATAWAY_MAX_IDLE_CONNS_PER_HOST": "-1",
 				"ENV_DATAWAY_TIMEOUT":                 "1m",
 				"ENV_DATAWAY_ENABLE_HTTPTRACE":        "on",
+				"ENV_DATAWAY_EDGEFLOW_SLOT_ROUTING":   "true",
 				"ENV_DATAWAY_MAX_IDLE_CONNS":          "100",
 				"ENV_DATAWAY_IDLE_TIMEOUT":            "100s",
 				"ENV_DATAWAY_CONTENT_ENCODING":        "v2",
@@ -449,6 +450,7 @@ func TestLoadEnv(t *testing.T) {
 				cfg.Dataway.URLs = []string{"http://host1.org", "http://host2.com"}
 				cfg.Dataway.MaxIdleConnsPerHost = 0
 				cfg.Dataway.MaxIdleConns = 100
+				cfg.Dataway.EdgeFlowSlotRouting = true
 				cfg.Dataway.EnableHTTPTrace = true
 				cfg.Dataway.IdleTimeout = 100 * time.Second
 				cfg.Dataway.HTTPTimeout = time.Minute

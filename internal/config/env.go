@@ -443,6 +443,12 @@ func (c *Config) loadDatawayEnvs() {
 		}
 	}
 
+	if v := datakit.GetEnv("ENV_DATAWAY_EDGEFLOW_SLOT_ROUTING"); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			c.Dataway.EdgeFlowSlotRouting = b
+		}
+	}
+
 	if v := datakit.GetEnv("ENV_DATAWAY_ENABLE_HTTPTRACE"); v != "" {
 		if b, err := strconv.ParseBool(v); err == nil {
 			c.Dataway.EnableHTTPTrace = b

@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/election"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs"
 )
 
@@ -205,5 +206,5 @@ func ReloadCheckInputCfg() ([]*inputs.InputInfo, error) {
 
 func ReloadInputConfig() error {
 	Cfg.loadInputsConfFromDirs(getConfRootPaths(), inputs.AllInputs)
-	return nil
+	return election.ReloadInputs()
 }

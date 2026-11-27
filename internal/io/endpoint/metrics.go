@@ -19,6 +19,13 @@ var (
 		Help:      "Upload attempts partitioned by validated result, including retries",
 	}, []string{"result"})
 
+	securityLogUploadPoints = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "datakit",
+		Subsystem: "io",
+		Name:      "security_logging_upload_points_total",
+		Help:      "Security log points by final upload result, including failure-cache replays",
+	}, []string{"result"})
+
 	bytesCounterVec = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: "datakit",
@@ -94,6 +101,7 @@ func APISumVec() *prometheus.SummaryVec {
 func Metrics() []prometheus.Collector {
 	return []prometheus.Collector{
 		uploadRequests,
+		securityLogUploadPoints,
 		ptsCounterVec,
 		bytesCounterVec,
 		apiSumVec,
@@ -107,6 +115,7 @@ func doRegister() {
 
 func MetricsReset() {
 	uploadRequests.Reset()
+	securityLogUploadPoints.Reset()
 	ptsCounterVec.Reset()
 	bytesCounterVec.Reset()
 	apiSumVec.Reset()

@@ -19,7 +19,6 @@ import (
 	"github.com/GuanceCloud/cliutils/logger"
 	"github.com/GuanceCloud/cliutils/point"
 	"github.com/GuanceCloud/pipeline-go/constants"
-	"github.com/GuanceCloud/pipeline-go/lang"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/encoding"
 	dkio "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io"
@@ -62,7 +61,7 @@ type Single struct {
 
 	extraTags map[string]string
 
-	updateChan chan []Option
+	updates    optionUpdates
 	cancelFunc context.CancelFunc
 
 	log *logger.Logger
@@ -79,9 +78,9 @@ func NewTailerSingle(filepath string, opts ...Option) (*Single, error) {
 	}
 
 	t := &Single{
-		filepath:   filepath,
-		updateChan: make(chan []Option, defaultUpdateChannelSize),
-		log:        logger.SLogger("logging/unknown"),
+		filepath: filepath,
+		updates:  optionUpdates{pending: make(chan []Option, 1)},
+		log:      logger.SLogger("logging/unknown"),
 	}
 
 	if err := t.applyOptions(opts); err != nil {
@@ -104,9 +103,6 @@ func (t *Single) applyOptions(opts []Option) error {
 	t.log = logger.SLogger("logging/" + t.config.source)
 
 	t.feedName = dkio.FeedSource("logging", t.config.source)
-	if t.config.storageIndex != "" {
-		t.feedName = dkio.FeedSource(t.feedName, t.config.storageIndex)
-	}
 
 	if t.config.insideFilepathFunc != nil {
 		t.insideFilepath = t.config.insideFilepathFunc(t.filepath)
@@ -211,19 +207,13 @@ func (t *Single) Run(ctx context.Context) {
 }
 
 func (t *Single) Close() {
-	t.log.Infof("closing tailer for file: %s, source: %s, seekOffset: %d", t.filepath, t.config.source, t.offset)
 	if t.cancelFunc != nil {
 		t.cancelFunc()
 	}
 }
 
 func (t *Single) UpdateOptions(newOpts []Option) {
-	select {
-	case t.updateChan <- newOpts:
-		// 配置更新已发送
-	default:
-		t.log.Warnf("update channel full, dropping options update")
-	}
+	t.updates.replace(newOpts)
 }
 
 func (t *Single) cleanup() {
@@ -356,7 +346,7 @@ func (t *Single) forwardMessage(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case newOpts := <-t.updateChan:
+		case newOpts := <-t.updates.pending:
 			t.handleConfigUpdate(newOpts)
 		case <-checkTicker.C:
 			if t.handleFileCheck() {
@@ -380,6 +370,7 @@ func (t *Single) handleContextCancellation() {
 
 func (t *Single) handleConfigUpdate(newOpts []Option) {
 	t.log.Debugf("received options update for file: %s", t.filepath)
+	t.flushCache()
 	if err := t.applyOptions(newOpts); err != nil {
 		t.log.Warnf("failed to apply new options for file %s: %s", t.filepath, err)
 	} else {
@@ -645,15 +636,7 @@ func (t *Single) feedToIO(pending [][]byte) {
 		return
 	}
 
-	if err := t.config.feeder.Feed(
-		point.Logging,
-		points,
-		dkio.WithStorageIndex(t.config.storageIndex),
-		dkio.WithSource(t.feedName),
-		dkio.WithPipelineOption(&lang.LogOption{
-			ScriptMap: map[string]string{t.config.source: t.config.pipeline},
-		}),
-	); err != nil {
+	if err := t.config.feedLogs(t.feedName, points); err != nil {
 		t.log.Errorf("feed %d points failed: %s, logging block-mode off, ignored", len(points), err)
 	}
 }

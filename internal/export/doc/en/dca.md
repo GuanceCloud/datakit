@@ -305,6 +305,28 @@ All tasks share five concurrent execution slots and serialize operations on the 
 
 HTTP 401 indicates an invalid credential, 400 invalid parameters or workspace selection, 404 a resource absent from the selected workspace, 409 an idempotency conflict, and 503 an unavailable task queue. Per-host file conflicts are recorded in target results. Task queries return neither configuration bodies nor credentials.
 
+## Agent authentication {#agent-auth}
+
+Setting `DCA_AGENT_CREDENTIALS_FILE` on the DCA server requires valid credentials for Agent registration, reconnects, and secondary log connections. The file contains a JSON array with these fields for each credential.
+
+| Field | Meaning |
+| --- | --- |
+| `workspace_uuid` | The UUID of the workspace that owns the Agent. |
+| `conn_id` | The Agent's management ID. Use its existing 64-character lowercase hexadecimal `conn_id` to preserve the ID. On a host, you can read it from DataKit's local `/v1/dca/info`. |
+| `previous_conn_id` | Optional. ID of another compatibility-mode record for the same node in this workspace. Use the same format as `conn_id`. DCA removes this record on authenticated registration. |
+| `token_sha256` | Hexadecimal SHA-256 digest of the Agent token text after trimming surrounding whitespace. |
+
+Generate a separate 32-byte random token for each Agent and store it as 64 hexadecimal characters in a file readable by that process. Set `DK_DCA_AGENT_TOKEN_FILE` to the file path for the DataKit process in containers or the `dk_upgrader` service on hosts. Use `wss://` with a certificate that the Agent trusts. Install private CAs in the Agent's system trust store first. A reverse proxy must preserve the WebSocket upgrade and `Authorization` header and restrict access to the backend port.
+
+1. Deploy DCA 0.6.0 or later with `DCA_AGENT_CREDENTIALS_FILE` unset. Use network policy to restrict access during the compatibility phase.
+2. Update container DataKit and host `dk_upgrader` instances and switch Agents to their final `wss://` address. Host compatibility was verified with DataKit 1.94.6 and the updated `dk_upgrader`. Apply any DCA address change through the standard DataKit configuration process.
+3. Record the node ID after the Agent connects over WSS and issue its credential. The address change can produce a new ID. To keep the original management ID, set `conn_id` to the original ID and `previous_conn_id` to the ID observed after connecting over WSS. If you use the WSS ID, set `previous_conn_id` to any remaining old ID for that node in the same workspace.
+4. Configure the client credentials and verify authenticated reconnects, live logs, and downloads in an environment with the same proxy configuration. Once all Agents are ready, set `DCA_AGENT_CREDENTIALS_FILE` on the target DCA and restart it. Check the reconnects, log operations, and node list. Both IDs may appear during the compatibility phase. After the first successful authenticated registration, DCA keeps the record for `conn_id`.
+
+DCA reads the credential file at startup. During rotation, keep both token digests with the same workspace, management ID, and `previous_conn_id` until the Agent has switched. Remove the old digest and restart DCA. Moving an Agent to a different workspace requires a credential bound to that workspace. DCA closes live log and download connections when their control session exits or is replaced.
+
+Inbound control messages are limited to 64 MiB per message. The initial live log snapshot allows 24 MiB plus 32 KiB to cover JSON escaping of a 4 MiB log window and its line offsets. Subsequent live log messages and download chunks are limited to 1 MiB per message.
+
 ## DataKit config {#config}
 
 <!-- markdownlint-disable MD046 -->
@@ -380,7 +402,7 @@ After logging in to DCA, select a workspace to view the hostname and IP informat
 
 ### View Collector Configuration {#view-inputs-conf}
 
-In the standard DataKit configuration editor, DCA masks tokens in active DataWay settings with `******`. Enter the corresponding token when changing the DataWay address.
+In the standard DataKit configuration editor, DCA shows the first eight and last four characters of tokens in active DataWay settings, for example `tkn_12c6******f153`. Tokens of 12 characters or fewer appear as `******`. Enter the corresponding token when changing the DataWay address.
 
 After connecting to the DataKit remotely, click "Collector Configuration" to view the list of collectors and Sample that have been configured (all Sample files that are currently supported by DataKit).
 

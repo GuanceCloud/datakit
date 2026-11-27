@@ -60,6 +60,10 @@ func TestRedactLogStringDatawayURLInError(t *testing.T) {
 	require.NotContains(t, output, "tkn_forethoughtlocal0123456789abcdef")
 }
 
+func TestRedactLogStringEncodedDatawayToken(t *testing.T) {
+	require.Equal(t, "https://example.invalid?%74oken=******", RedactLogString("https://example.invalid?%74oken=fixture#suffix"))
+}
+
 func TestRedactLogStringCheckTokenPath(t *testing.T) {
 	for _, input := range []string{
 		`GET /v1/check/token/dummy-path-secret HTTP/1.1`,
@@ -77,4 +81,20 @@ func TestRedactLogStringCheckTokenPath(t *testing.T) {
 	}
 	require.Equal(t, "GET /v1/check/token", RedactLogString("GET /v1/check/token"))
 	require.Equal(t, "GET /v1/check/token/******?verbose=1", RedactLogString("GET /v1/check/token/dummy-path-secret?verbose=1"))
+}
+
+func TestTokenInUnstructuredTextIsFullyMasked(t *testing.T) {
+	const token = "tkn_12c6abcd01234567890123456789f153"
+	for _, tt := range []struct{ in, want string }{
+		{"https://example.invalid/write?token=" + token + "&type=log", "https://example.invalid/write?token=******&type=log"},
+		{"https://example.invalid/?t%79pe=log&to%6ben=" + token, "https://example.invalid/?t%79pe=log&to%6ben=******"},
+		{"token = '" + token + "'", "token = '******'"},
+		{`"token" = 'sample credential'`, `"token" = '******'`},
+		{`usage trace: {"token":"` + token + `","count":1}`, `usage trace: {"token":"******","count":1}`},
+		{`token = "escaped\"secret-suffix"`, `token = "******"`},
+		{"unlabelled " + token, "unlabelled " + token},
+	} {
+		require.Equal(t, tt.want, RedactLogString(tt.in))
+		require.Equal(t, tt.want, RedactBugReportString(tt.in, []string{"dataway", "password"}))
+	}
 }

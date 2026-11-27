@@ -5,17 +5,25 @@
 
 package runtime
 
-// The linuxproc cannot be compiled on non-Linux systems, so export the interface.
+import "sync"
 
-type cpuInfo interface {
-	cores() int64
+// hostCapacity is shared by containers from one list and read only when stats are collected.
+type hostCapacity struct {
+	once   sync.Once
+	cores  int64
+	memory int64
 }
 
-type memInfo interface {
-	total() int64
-}
-
-type networkStat interface {
-	rxBytes(skipLoopback bool) int64
-	txBytes(skipLoopback bool) int64
+func (c *Container) hostStats(procMountPoint string, readCPU bool) *hostCapacity {
+	h := c.host
+	if h == nil {
+		h = &hostCapacity{}
+	}
+	h.once.Do(func() {
+		if readCPU {
+			h.cores, _ = getCPUCores(procMountPoint)
+		}
+		h.memory, _ = getHostMemory(procMountPoint)
+	})
+	return h
 }

@@ -43,7 +43,7 @@ func pageLogFile(query url.Values, dk *ws.DataKit) (*logPage, error) {
 			l.Warnf("close log page file: %s", err)
 		}
 	}()
-	limit := 1000
+	limit := ws.MaxLogPageLines
 	if value := query.Get("limit"); value != "" {
 		limit, err = strconv.Atoi(value)
 		if err != nil {

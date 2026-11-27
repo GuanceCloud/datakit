@@ -20,6 +20,7 @@ const (
 	TagGroupSchedulers     = "schedulers"
 	TagGroupVolumeSpace    = "volumespace"
 	TagGroupDatabaseSize   = "database_size"
+	TagGroupDatabaseStats  = "database_stats"
 	TagGroupDatabaseFiles  = "database_files"
 	TagGroupDatabaseBackup = "database_backup"
 	TagGroupDbmMetric      = "dbm_metric"
@@ -51,6 +52,7 @@ func (m *sqlserverMeasurement) getTags() map[string]interface{} {
 		m.getSchedulersTags(),
 		m.getVolumeSpaceTags(),
 		m.getDatabaseSizeTags(),
+		m.getDatabaseStatsTags(),
 		m.getDatabaseFilesTags(),
 		m.getDatabaseBackupTags(),
 		m.getDbmMetricTags(),
@@ -126,6 +128,14 @@ func (m *sqlserverMeasurement) getDatabaseFilesTags() map[string]interface{} {
 	return tags
 }
 
+func (m *sqlserverMeasurement) getDatabaseStatsTags() map[string]interface{} {
+	return map[string]interface{}{
+		"database_name":   inputs.NewTagInfo("Database name"),
+		"database_status": inputs.NewTagInfo("Database state, such as ONLINE or OFFLINE"),
+		"recovery_model":  inputs.NewTagInfo("Database recovery model: FULL, BULK_LOGGED or SIMPLE"),
+	}
+}
+
 func (m *sqlserverMeasurement) getDatabaseBackupTags() map[string]interface{} {
 	tags := make(map[string]interface{})
 	tags["database_name"] = &inputs.TagInfo{Desc: "Database name"}
@@ -175,6 +185,7 @@ func (m *sqlserverMeasurement) getFields() map[string]interface{} {
 		m.getSchedulersFields(),
 		m.getVolumeSpaceFields(),
 		m.getDatabaseSizeFields(),
+		m.getDatabaseStatsFields(),
 		m.getDatabaseFilesFields(),
 		m.getDatabaseBackupFields(),
 		m.getDbmMetricFields(),
@@ -336,6 +347,12 @@ func (m *sqlserverMeasurement) getDatabaseSizeFields() map[string]interface{} {
 
 func (m *sqlserverMeasurement) getDatabaseFilesFields() map[string]interface{} {
 	fields := make(map[string]interface{})
+	fields["space_used"] = &inputs.FieldInfo{
+		DataType: inputs.Int,
+		Type:     inputs.Gauge,
+		Unit:     inputs.SizeKB,
+		Desc:     "Used space in the database file, when available.",
+	}
 	fields["size"] = &inputs.FieldInfo{
 		DataType: inputs.Int,
 		Type:     inputs.Gauge,
@@ -344,6 +361,18 @@ func (m *sqlserverMeasurement) getDatabaseFilesFields() map[string]interface{} {
 	}
 
 	m.addTaggedbyToFields(fields, TagGroupDatabaseFiles)
+	return fields
+}
+
+func (m *sqlserverMeasurement) getDatabaseStatsFields() map[string]interface{} {
+	fields := map[string]interface{}{
+		"user_access":         &inputs.FieldInfo{DataType: inputs.Int, Type: inputs.Gauge, Unit: inputs.NoUnit, Desc: "Database access mode: 0 = MULTI_USER, 1 = SINGLE_USER, 2 = RESTRICTED_USER."},
+		"is_sync_with_backup": &inputs.FieldInfo{DataType: inputs.Int, Type: inputs.Gauge, Unit: inputs.NoUnit, Desc: "1 if the database has the sync with backup option enabled, 0 otherwise."},
+		"database_state":      &inputs.FieldInfo{DataType: inputs.Int, Type: inputs.Gauge, Unit: inputs.NoUnit, Desc: "Database state code from sys.databases (0 = ONLINE)."},
+		"is_read_only":        &inputs.FieldInfo{DataType: inputs.Int, Type: inputs.Gauge, Unit: inputs.NoUnit, Desc: "1 if the database is read-only, 0 otherwise."},
+		"is_in_standby":       &inputs.FieldInfo{DataType: inputs.Int, Type: inputs.Gauge, Unit: inputs.NoUnit, Desc: "1 if the database is in standby for log restores, 0 otherwise."},
+	}
+	m.addTaggedbyToFields(fields, TagGroupDatabaseStats)
 	return fields
 }
 
@@ -586,7 +615,7 @@ func (m *sqlserverMeasurement) getDbmSessionFields() map[string]interface{} {
 		DataType: inputs.Int,
 		Type:     inputs.Gauge,
 		Unit:     inputs.NCount,
-		Desc:     "Number of sessions in this dimension group",
+		Desc:     "Number of sampled activity rows in this group, including sampled idle blockers.",
 	}
 	fields["session_total_cpu_time"] = &inputs.FieldInfo{
 		DataType: inputs.Int,
@@ -685,6 +714,8 @@ func (m *sqlserverMeasurement) addTaggedbyToFields(fields map[string]interface{}
 		tags = m.getVolumeSpaceTags()
 	case TagGroupDatabaseSize:
 		tags = m.getDatabaseSizeTags()
+	case TagGroupDatabaseStats:
+		tags = m.getDatabaseStatsTags()
 	case TagGroupDatabaseFiles:
 		tags = m.getDatabaseFilesTags()
 	case TagGroupDatabaseBackup:

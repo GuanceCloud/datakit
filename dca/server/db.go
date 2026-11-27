@@ -185,6 +185,47 @@ func (db *DB) ForceUpdate(dk *ws.DataKit) error {
 	return db.Insert(dk)
 }
 
+func (db *DB) registerAuthenticatedAgent(dk *ws.DataKit, previousConnID string) error {
+	tx, err := db.db.Beginx()
+	if err != nil {
+		return fmt.Errorf("begin DCA Agent registration: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	// Restrict the lookup to IDs assigned in the credential file.
+	if dk.Config == "" && dk.RunTimeID != "" {
+		err := tx.Get(&dk.Config, `select coalesce(config,'') from datakit
+			where conn_id in (?, nullif(?, '')) and runtime_id=? and workspace_uuid=? and coalesce(config,'')<>''
+			order by updated_at desc, id desc limit 1`, dk.ConnID, previousConnID, dk.RunTimeID, dk.WorkspaceUUID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("read existing DCA Agent registration: %w", err)
+		}
+	}
+	if _, err := tx.Exec("delete from datakit where conn_id=?", dk.ConnID); err != nil {
+		return fmt.Errorf("replace DCA Agent registration: %w", err)
+	}
+	if _, err := tx.Exec("delete from collector_inventory where conn_id=? and workspace_uuid<>?", dk.ConnID, dk.WorkspaceUUID); err != nil {
+		return fmt.Errorf("clean DCA Agent inventory: %w", err)
+	}
+	if previousConnID != "" {
+		// A deployment can explicitly migrate its compatibility-mode row even
+		// when a DataKit restart has changed its runtime ID.
+		for _, query := range []string{
+			"delete from datakit where conn_id=? and workspace_uuid=?",
+			"delete from global_host_tags where conn_id=? and workspace_uuid=?",
+			"delete from collector_inventory where conn_id=? and workspace_uuid=?",
+		} {
+			if _, err := tx.Exec(query, previousConnID, dk.WorkspaceUUID); err != nil {
+				return fmt.Errorf("migrate previous DCA Agent registration: %w", err)
+			}
+		}
+	}
+	if err := insertDatakit(tx, dk); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // DeleteSuperseded removes the rows registered by the same datakit process
 // (same runtime id and workspace) with an older conn id.
 //
@@ -286,21 +327,25 @@ func (db *DB) UpdateByConnID(dk *ws.DataKit, connID string) error {
 }
 
 func (db *DB) UpdateGlobalHostTags(dk *ws.DataKit) error {
+	return updateGlobalHostTags(db.db, dk)
+}
+
+func updateGlobalHostTags(exec sqlx.Execer, dk *ws.DataKit) error {
 	if dk == nil {
 		return nil
 	}
-	if err := db.updateCollectorInventory(dk); err != nil {
+	if err := updateCollectorInventory(exec, dk); err != nil {
 		return err
 	}
 
 	// delete old global host tags
-	if err := db.DeleteGlobalHostTags(dk); err != nil {
+	if err := deleteGlobalHostTags(exec, dk); err != nil {
 		return fmt.Errorf("failed to delete global host tags: %w", err)
 	}
 
 	tags := dk.GetGlobalHostTagsString()
 	if tags != "" {
-		if _, err := db.Exec("insert into global_host_tags(conn_id,tags,workspace_uuid) values(?,?,?)",
+		if _, err := exec.Exec("insert into global_host_tags(conn_id,tags,workspace_uuid) values(?,?,?)",
 			dk.ConnID, tags, dk.WorkspaceUUID); err != nil {
 			return fmt.Errorf("failed to insert global host tags: %w", err)
 		}
@@ -310,11 +355,15 @@ func (db *DB) UpdateGlobalHostTags(dk *ws.DataKit) error {
 }
 
 func (db *DB) DeleteGlobalHostTags(dk *ws.DataKit) error {
+	return deleteGlobalHostTags(db.db, dk)
+}
+
+func deleteGlobalHostTags(exec sqlx.Execer, dk *ws.DataKit) error {
 	if dk == nil {
 		return nil
 	}
 
-	if _, err := db.Exec("delete from global_host_tags where conn_id=?", dk.ConnID); err != nil {
+	if _, err := exec.Exec("delete from global_host_tags where conn_id=?", dk.ConnID); err != nil {
 		return fmt.Errorf("exec sql failed: %w", err)
 	}
 
@@ -344,7 +393,7 @@ func (db *DB) UpdateStatus(dk *ws.DataKit, status ws.DataKitStatus) error {
 		return fmt.Errorf("failed to find datakit: %w", err)
 	}
 
-	if targetDK == nil {
+	if targetDK == nil || targetDK.WorkspaceUUID != dk.WorkspaceUUID {
 		return fmt.Errorf("datakit not found")
 	}
 
@@ -352,8 +401,15 @@ func (db *DB) UpdateStatus(dk *ws.DataKit, status ws.DataKitStatus) error {
 		return fmt.Errorf("invalid status transition: %s -> %s", targetDK.Status, status)
 	}
 
-	_, err = db.Exec("update datakit set status=? where conn_id=?", status.String(), dk.ConnID)
-	return err
+	result, err := db.Exec("update datakit set status=? where conn_id=? and workspace_uuid=?",
+		status.String(), dk.ConnID, dk.WorkspaceUUID)
+	if err != nil {
+		return err
+	}
+	if affected, err := result.RowsAffected(); err == nil && affected == 0 {
+		return fmt.Errorf("datakit not found")
+	}
+	return nil
 }
 
 func (db *DB) Heartbeat(connID string) error {
@@ -363,6 +419,10 @@ func (db *DB) Heartbeat(connID string) error {
 }
 
 func (db *DB) Insert(dk *ws.DataKit) error {
+	return insertDatakit(db.db, dk)
+}
+
+func insertDatakit(exec sqlx.Execer, dk *ws.DataKit) error {
 	if dk == nil {
 		return nil
 	}
@@ -375,14 +435,14 @@ func (db *DB) Insert(dk *ws.DataKit) error {
 			   workspace_uuid,conn_id,status,url,global_host_tags,config) 
 		  values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
   `
-	_, err := db.Exec(sql, dk.RunTimeID, dk.Arch, dk.HostName, dk.OS,
+	_, err := exec.Exec(sql, dk.RunTimeID, dk.Arch, dk.HostName, dk.OS,
 		dk.Version, dk.IP, dk.StartTime, dk.RunInContainer, dk.RunMode, dk.UsageCores,
 		updatedAt, dk.WorkspaceUUID, dk.ConnID, ws.StatusRunning, dk.URL, dk.GetGlobalHostTagsString(), dk.Config)
 	if err != nil {
 		return fmt.Errorf("execute sql failed: %w", err)
 	}
 
-	return db.UpdateGlobalHostTags(dk)
+	return updateGlobalHostTags(exec, dk)
 }
 
 // Delete update datakit status to offline when datakit is online.

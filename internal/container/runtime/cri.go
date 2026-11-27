@@ -14,9 +14,11 @@ import (
 
 	"github.com/GuanceCloud/cliutils/logger"
 	"github.com/GuanceCloud/kubernetes/pkg/kubelet/cri/remote"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 	componenthealth "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/health"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
+	grpcstatus "google.golang.org/grpc/status"
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
@@ -51,9 +53,13 @@ type criClient struct {
 	reconnectMu          sync.Mutex
 	nextReconnectAttempt time.Time
 	newRuntimeService    criRuntimeServiceFactory
-	healthReporter       componenthealth.Reporter
+
+	healthMu         sync.Mutex
+	detailsUnhealthy bool
+	healthReporter   componenthealth.Reporter
 
 	procMountPoint string
+	taskMetrics    *containerdMetricsClient
 }
 
 func NewCRIRuntime(endpoint string, procMountPoint string) (ContainerRuntime, error) {
@@ -69,6 +75,12 @@ func NewCRIRuntime(endpoint string, procMountPoint string) (ContainerRuntime, er
 		return nil, err
 	}
 	client.healthReporter = reporter
+	if client.runtimeName == "containerd" {
+		client.taskMetrics, err = newContainerdMetricsClient(endpoint)
+		if err != nil {
+			criLog.Warnf("initialize containerd task metrics: %s", err)
+		}
+	}
 	reporter.Alive()
 	return client, nil
 }
@@ -117,6 +129,11 @@ func (ct *criClient) Close() error {
 		ct.healthReporter.Close()
 	}
 	closeCRIRuntime(ct.currentService())
+	if ct.taskMetrics != nil {
+		if err := ct.taskMetrics.conn.Close(); err != nil && !errors.Is(err, grpc.ErrClientConnClosing) {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -140,13 +157,31 @@ func (ct *criClient) Version() (*VersionInfo, error) {
 
 var verbose = true
 
-func (ct *criClient) ListContainers() (containers []*Container, err error) {
+func (ct *criClient) ListContainers() ([]*Container, error) {
+	return ct.ListContainersWithContext(context.Background())
+}
+
+func (ct *criClient) ListContainersWithContext(ctx context.Context) ([]*Container, error) {
+	return ct.listContainersWithRecovery(ctx, true)
+}
+
+func (ct *criClient) listContainersForStats(ctx context.Context) ([]*Container, error) {
+	return ct.listContainersWithRecovery(ctx, false)
+}
+
+func (ct *criClient) listContainersWithRecovery(ctx context.Context, withDetails bool) ([]*Container, error) {
 	recoveryFailed := false
 	defer func() {
-		if ct.healthReporter == nil {
+		if ct.healthReporter == nil || ctx.Err() != nil {
 			return
 		}
-		if recoveryFailed {
+		ct.healthMu.Lock()
+		defer ct.healthMu.Unlock()
+		if withDetails {
+			ct.detailsUnhealthy = recoveryFailed
+		}
+		// A summary list can succeed even while the detail RPC is unavailable.
+		if recoveryFailed || ct.detailsUnhealthy {
 			ct.healthReporter.Failure()
 		} else {
 			ct.healthReporter.Alive()
@@ -154,9 +189,9 @@ func (ct *criClient) ListContainers() (containers []*Container, err error) {
 	}()
 
 	failedSrv, failedSrvID, runtimeName, runtimeVersion := ct.serviceSnapshot()
-	containers, err = ct.listContainers(failedSrv, runtimeName, runtimeVersion)
+	containers, err := ct.listContainers(ctx, failedSrv, runtimeName, runtimeVersion, withDetails)
 
-	if err == nil || !shouldReconnectCRI(err) {
+	if ctx.Err() != nil || err == nil || !shouldReconnectCRI(err) {
 		return containers, err
 	}
 
@@ -166,7 +201,7 @@ func (ct *criClient) ListContainers() (containers []*Container, err error) {
 	}
 
 	srv, _, runtimeName, runtimeVersion := ct.serviceSnapshot()
-	containers, err = ct.listContainers(srv, runtimeName, runtimeVersion)
+	containers, err = ct.listContainers(ctx, srv, runtimeName, runtimeVersion, withDetails)
 	if err != nil && shouldReconnectCRI(err) {
 		recoveryFailed = true
 	}
@@ -189,12 +224,17 @@ func shouldReconnectCRI(err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}
+	code := criErrorCode(err)
+	return code == codes.Unavailable || code == codes.DeadlineExceeded
+}
+
+func criErrorCode(err error) codes.Code {
 	for current := err; current != nil; current = errors.Unwrap(current) {
-		if code := status.Code(current); code == codes.Unavailable || code == codes.DeadlineExceeded {
-			return true
+		if rpcStatus, ok := grpcstatus.FromError(current); ok {
+			return rpcStatus.Code()
 		}
 	}
-	return false
+	return codes.Unknown
 }
 
 func (ct *criClient) reconnect(failedSrvID uint64, cause error) error {
@@ -237,7 +277,10 @@ func (ct *criClient) reconnect(failedSrvID uint64, cause error) error {
 	return nil
 }
 
-func (ct *criClient) listContainers(srv criRuntimeService, runtimeName, runtimeVersion string) ([]*Container, error) {
+func (ct *criClient) listContainers(ctx context.Context, srv criRuntimeService, runtimeName, runtimeVersion string, withDetails bool) ([]*Container, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	cList, err := srv.ListContainers(criContainerFilter)
 	if err != nil {
 		return nil, err
@@ -245,8 +288,12 @@ func (ct *criClient) listContainers(srv criRuntimeService, runtimeName, runtimeV
 
 	var containers []*Container
 	var lastErr error
+	host := &hostCapacity{}
 
 	for _, c := range cList {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		container := &Container{
 			ID:             c.GetId(),
 			Name:           c.GetMetadata().GetName(),
@@ -258,8 +305,20 @@ func (ct *criClient) listContainers(srv criRuntimeService, runtimeName, runtimeV
 			State:          "Running",
 		}
 
+		if !withDetails {
+			container.host = host
+			containers = append(containers, container)
+			continue
+		}
+
 		status, err := ct.containerStatus(srv, c.GetId())
+		if criErrorCode(err) == codes.NotFound {
+			continue // The container exited between list and status.
+		}
 		if err != nil {
+			if shouldReconnectCRI(err) {
+				return nil, err
+			}
 			lastErr = err
 		} else {
 			container.Pid = status.Pid
@@ -338,14 +397,22 @@ func (ct *criClient) containerStatus(srv criRuntimeService, id string) (*Contain
 	return status, nil
 }
 
-// ContainerTop return container stats info.
-//
-//	Wait for 1 second window time.
 func (ct *criClient) ContainerTop(id string) (*ContainerTop, error) {
+	return ct.containerTopFor(context.Background(), &Container{ID: id})
+}
+
+func (ct *criClient) containerTopFor(ctx context.Context, item *Container) (*ContainerTop, error) {
 	srv := ct.currentService()
-	status, err := ct.containerStatus(srv, id)
+	status, err := ct.containerStatus(srv, item.ID)
 	if err != nil {
+		if criErrorCode(err) == codes.NotFound {
+			return nil, ErrContainerGone
+		}
 		return nil, err
+	}
+	item.Pid = status.Pid
+	if status.Image != "" {
+		item.Image = status.Image
 	}
 
 	if status.Pid <= 0 {
@@ -353,50 +420,59 @@ func (ct *criClient) ContainerTop(id string) (*ContainerTop, error) {
 	}
 
 	pid := status.Pid
-	top := ContainerTop{ID: id, Pid: pid}
+	top := ContainerTop{ID: item.ID, Pid: pid}
 
-	stats, err := srv.ContainerStats(id)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	stats, err := srv.ContainerStats(item.ID)
 	if err != nil {
 		return nil, err
 	}
 
-	time.Sleep(sampleTime)
+	if err := datakit.SleepContext(ctx, sampleTime); err != nil {
+		return nil, err
+	}
 
-	newStats, err := srv.ContainerStats(id)
+	newStats, err := srv.ContainerStats(item.ID)
 	if err != nil {
 		return nil, err
 	}
 
-	// cpu
-	if cpu := newStats.GetCpu().GetUsageCoreNanoSeconds().GetValue(); cpu != 0 {
-		// Only generate cpuPerc for running container
-		duration := newStats.GetCpu().GetTimestamp() - stats.GetCpu().GetTimestamp()
-		if duration == 0 {
-			return nil, fmt.Errorf("cpu stat is not updated during sample")
-		}
-		cpuUsagePercentage := float64(cpu-stats.GetCpu().GetUsageCoreNanoSeconds().GetValue()) / float64(duration)
-		top.CPUPercent = cpuUsagePercentage * 100
-		top.CPUUsageMillicores = int64(cpuUsagePercentage * 1e3)
+	before, after := stats.GetCpu(), newStats.GetCpu()
+	prevUsage, usage := before.GetUsageCoreNanoSeconds(), after.GetUsageCoreNanoSeconds()
+	prevTime, currentTime := before.GetTimestamp(), after.GetTimestamp()
+	if prevUsage == nil || usage == nil || prevTime <= 0 || currentTime <= prevTime || usage.Value < prevUsage.Value {
+		top.CPUUsageMissing = true
+	} else {
+		cores := float64(usage.Value-prevUsage.Value) / float64(currentTime-prevTime)
+		top.CPUPercent = cores * 100
+		top.CPUUsageMillicores = int64(cores * 1e3)
 	}
 	top.CPULimitMillicores = status.CPULimitMillicores
 
-	// cpu cores
-	if cores, err := getCPUCores(ct.procMountPoint); err == nil {
-		top.CPUCores = cores
-	}
+	host := item.hostStats(ct.procMountPoint, true)
+	top.CPUCores = host.cores
 
 	// memory
 	top.MemoryWorkingSet = int64(stats.GetMemory().GetWorkingSetBytes().GetValue())
 	top.MemoryLimitInBytes = status.MemoryLimitInBytes
 	// memory capacity
-	if hostMemory, err := getHostMemory(ct.procMountPoint); err == nil {
-		top.MemoryCapacity = hostMemory
-	}
+	top.MemoryCapacity = host.memory
 
 	// network
 	if rx, tx, err := getNetworkStat(ct.procMountPoint, pid); err == nil {
 		top.NetworkRcvd = rx
 		top.NetworkSent = tx
+	}
+
+	if ct.taskMetrics != nil {
+		if read, write, err := ct.taskMetrics.blockIO(item.ID); err == nil {
+			top.BlockRead, top.BlockWrite = read, write
+			top.BlockIOAvailable = true
+		} else {
+			criLog.Debugf("collect containerd block IO for %s: %s", item.ID, err)
+		}
 	}
 
 	return &top, nil

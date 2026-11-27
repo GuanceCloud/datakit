@@ -6,8 +6,10 @@
 package opentelemetry
 
 import (
+	"encoding/json"
+	"math"
+	"strings"
 	"testing"
-	"time"
 
 	common "github.com/GuanceCloud/tracing-protos/opentelemetry-gen-go/common/v1"
 	logs "github.com/GuanceCloud/tracing-protos/opentelemetry-gen-go/logs/v1"
@@ -34,7 +36,7 @@ func TestBeaconSecurityV2Contract(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			record := securityContextLogRecord(t, test.source, test.body)
 			resourceLogs := securityContextResourceLogs(record)
-			parsed, err := parseSecurityContextRecord(resourceLogs.Resource, resourceLogs.ScopeLogs[0], record, test.source, time.Now())
+			parsed, err := parseSecurityContextRecord(resourceLogs.Resource, resourceLogs.ScopeLogs[0], record, test.source)
 			require.NoError(t, err)
 			assert.Equal(t, securityContextTestInstance, parsed.envelope.InstanceID)
 		})
@@ -95,18 +97,6 @@ func TestSecurityContextRecordContractValidation(t *testing.T) {
 			source: securityContextSource,
 			body:   securityContextFinding,
 			mutate: func(_ *logs.LogRecord, body map[string]any) { body["finding_id"] = "finding-1" },
-		},
-		{
-			name:   "empty occurrence id",
-			source: securityContextSource,
-			body:   securityContextFinding,
-			mutate: func(_ *logs.LogRecord, body map[string]any) { body["occurrence_id"] = "" },
-		},
-		{
-			name:   "null occurrence id",
-			source: securityContextSource,
-			body:   securityContextFinding,
-			mutate: func(_ *logs.LogRecord, body map[string]any) { body["occurrence_id"] = nil },
 		},
 		{
 			name:   "unknown finding field",
@@ -178,18 +168,19 @@ func TestSecurityContextRecordContractValidation(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			body := test.body()
-			record := securityContextLogRecord(t, test.source, body)
+			record := securityContextLogRecord(t, test.source, test.body())
+			original := record.Body
+			var body map[string]any
+			require.NoError(t, json.Unmarshal([]byte(original.GetStringValue()), &body))
 			test.mutate(record, body)
-			if bodyBytes, ok := record.GetBody().GetValue().(*common.AnyValue_StringValue); ok && bodyBytes.StringValue != "{" && bodyBytes.StringValue != "{} {}" {
-				record = securityContextLogRecord(t, test.source, body)
-				if test.name == "missing event attribute" {
-					record.Attributes = record.Attributes[:1]
-				}
+			if record.Body == original {
+				raw, err := json.Marshal(body)
+				require.NoError(t, err)
+				record.Body = stringValue(string(raw))
 			}
 			resourceLogs := securityContextResourceLogs(record)
 
-			_, err := parseSecurityContextRecord(resourceLogs.Resource, resourceLogs.ScopeLogs[0], record, test.source, time.Now())
+			_, err := parseSecurityContextRecord(resourceLogs.Resource, resourceLogs.ScopeLogs[0], record, test.source)
 			require.Error(t, err)
 		})
 	}
@@ -207,20 +198,6 @@ func TestSecurityContextSourceRecognitionIsExact(t *testing.T) {
 		assert.Empty(t, batch.events)
 		require.Len(t, batch.ordinaryLogs, 1)
 	}
-}
-
-func TestSecurityContextTimestampFallbacks(t *testing.T) {
-	now := time.Date(2026, 10, 28, 10, 0, 0, 0, time.UTC)
-	record := &logs.LogRecord{TimeUnixNano: uint64(now.Add(-time.Hour).UnixNano())}
-	assert.True(t, now.Add(-time.Hour).Equal(securityContextTimestamp(record, "", now)))
-
-	record.TimeUnixNano = 0
-	record.ObservedTimeUnixNano = uint64(now.Add(-time.Minute).UnixNano())
-	assert.True(t, now.Add(-time.Minute).Equal(securityContextTimestamp(record, "", now)))
-
-	record.ObservedTimeUnixNano = 0
-	assert.Equal(t, now.Add(-time.Second), securityContextTimestamp(record, now.Add(-time.Second).Format(time.RFC3339Nano), now))
-	assert.Equal(t, now, securityContextTimestamp(record, "invalid", now))
 }
 
 func TestSecurityContextRecordHelpersAndErrorLabels(t *testing.T) {
@@ -259,4 +236,75 @@ func TestSecurityContextRecordHelpersAndErrorLabels(t *testing.T) {
 
 func stringValue(value string) *common.AnyValue {
 	return &common.AnyValue{Value: &common.AnyValue_StringValue{StringValue: value}}
+}
+
+func TestBeaconNativeMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*logs.LogRecord)
+	}{
+		{"missing event ID", func(r *logs.LogRecord) { r.Attributes = r.Attributes[:2] }},
+		{"empty event ID", func(r *logs.LogRecord) { r.Attributes[2].Value = stringValue("") }},
+		{"non-string event ID", func(r *logs.LogRecord) { r.Attributes[2].Value = intValue(1) }},
+		{"missing event time", func(r *logs.LogRecord) { r.TimeUnixNano = 0; r.ObservedTimeUnixNano = 123 }},
+		{"time overflow", func(r *logs.LogRecord) { r.TimeUnixNano = uint64(math.MaxInt64) + 1 }},
+		{"trailing newline", func(r *logs.LogRecord) { r.Body = stringValue(r.Body.GetStringValue() + "\n") }},
+		{"SIEM wrapper", func(r *logs.LogRecord) {
+			b, err := json.Marshal(map[string]string{"message": r.Body.GetStringValue(), "source": securityContextSource})
+			require.NoError(t, err)
+			r.Body = stringValue(string(b))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := securityContextLogRecord(t, securityContextSource, securityContextFinding())
+			tc.change(r)
+			b := defaultInput().parseLogBatch([]*logs.ResourceLogs{securityContextResourceLogs(r)}, "")
+			require.EqualValues(t, 1, b.rejected)
+			require.Empty(t, b.events)
+			require.Empty(t, b.ordinaryLogs)
+		})
+	}
+	for _, ns := range []uint64{1, 1790899200123456789, math.MaxInt64} {
+		r := securityContextLogRecord(t, securityContextSource, securityContextFinding())
+		r.TimeUnixNano = ns
+		r.ObservedTimeUnixNano = 42
+		b := defaultInput().parseLogBatch([]*logs.ResourceLogs{securityContextResourceLogs(r)}, "")
+		require.Len(t, b.events, 1)
+		require.Equal(t, int64(ns), b.events[0].Time().UnixNano())
+	}
+}
+
+func TestBeaconBodyIgnoresRelocatedFields(t *testing.T) {
+	// Fields relocated to native metadata must not invalidate a finding when a
+	// producer still carries them in the Body; the native values win and the
+	// raw Body is preserved in message.
+	for _, field := range []string{"observed_at", "occurrence_id", "event_id", "server_span_id", "current_span_id"} {
+		t.Run(field, func(t *testing.T) {
+			record := securityContextLogRecord(t, securityContextSource, securityContextFinding())
+			raw := `{"` + field + `":"legacy",` + record.Body.GetStringValue()[1:]
+			record.Body = stringValue(raw)
+			batch := defaultInput().parseLogBatch([]*logs.ResourceLogs{securityContextResourceLogs(record)}, "")
+			require.Zero(t, batch.rejected)
+			require.Len(t, batch.events, 1)
+			pt := batch.events[0]
+			require.Equal(t, raw, pt.Get("message"))
+			require.Equal(t, int64(record.TimeUnixNano), pt.Time().UnixNano())
+			require.Equal(t, "occurrence-1", pt.Get("event_id"))
+			require.Equal(t, "occurrence-1", pt.Get("occurrence_id"))
+		})
+	}
+
+	record := securityContextLogRecord(t, securityContextSBOMSource, securityContextInventory(securityContextTestObserved, []any{}))
+	raw := `{"observed_at":"legacy",` + record.Body.GetStringValue()[1:]
+	record.Body = stringValue(raw)
+	ipt := defaultInput()
+	batch := ipt.parseLogBatch([]*logs.ResourceLogs{securityContextResourceLogs(record)}, "")
+	require.Zero(t, batch.rejected)
+	require.Len(t, batch.objects, 1)
+	require.NotContains(t, batch.objects[0].Get(securityContextObjectFieldDependencies), "observed_at")
+	ipt.securityContext.acknowledgeTestInventory(batch.completedInventories[0])
+	record.Body = stringValue(strings.Replace(raw, "legacy", "changed", 1))
+	replay := ipt.parseLogBatch([]*logs.ResourceLogs{securityContextResourceLogs(record)}, "")
+	require.Zero(t, replay.rejected)
+	require.Empty(t, replay.objects)
 }

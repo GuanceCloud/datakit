@@ -112,6 +112,10 @@ function getDataType(category: string): string {
     return "-"
   }
 
+  if (category === "security_logging" || category === "/v1/write/security_logging") {
+    return "SL"
+  }
+
   const metricMap = {
     "metric": "M",
     "custom_object": "CO",

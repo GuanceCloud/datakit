@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GuanceCloud/cliutils/point"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	containerfilter "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/container/filter"
@@ -177,7 +178,7 @@ func TestCloudMonitoringPauseCancelsPodLookup(t *testing.T) {
 	feeder := &cloudLoggingTestFeeder{}
 	c := &containerCollector{ipt: ipt, leaderOnly: true, runtime: cloudCancellationRuntime{}, podMetadata: provider, feeder: feeder, maxConcurrent: 1}
 	done := make(chan struct{})
-	go func() { c.gatherMetric(); close(done) }()
+	go func() { c.gatherContainers(point.Metric); close(done) }()
 	<-provider.entered
 	gate.Pause()
 	select {

@@ -23,6 +23,8 @@ logfwdserver 会开启 websocket 功能，和 logfwd 配套使用，负责接收
 
 logfwd 的使用参见[这里](logfwd.md)。
 
+接收端根据 logfwd 规则中的 `output_categories` 投递，字段省略时写入 `logging`。双写时，两份日志各自执行所属类别的 Pipeline 和过滤，只有 `logging` 使用 `storage_index`。
+
 ## 配置 {#config}
 
 <!-- markdownlint-disable MD046 -->

@@ -47,14 +47,13 @@ nav:
     - 'DataKit Operator':
       - datakit-operator.md
       - '更新日志': operator-changelog.md
-      - 'Asyncprofile': operator-asyncprofile.md
       - 'Beacon': operator-beacon.md
       - 'OpenTelemetry': operator-otel.md
       - 'DDTrace': operator-ddtrace.md
+      - 'Logfwd': operator-logfwd.md
+      - 'Log Collection Configuration': operator-logging.md
       - 'Flameshot': operator-flameshot.md
-      - 'logfwd': operator-logfwd.md
-      - 'logging': operator-logging.md
-      - 'pyspy': operator-pyspy.md
+      - 'Profiler': operator-profiler.md
     - '其它配置方式':
       - '配置综述': k8s-config-how-to.md
       - 'DCA': dca.md

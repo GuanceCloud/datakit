@@ -110,6 +110,7 @@ The `LOGFWD_LOG_CONFIGS` field structure example is as follows:
     "service": "nginx",
     "path": "/var/log/nginx/access.log",
     "pipeline": "nginx-access.p",
+    "output_categories": ["logging", "security_logging"],
     "storage_index": "app-logs",
     "json_as_fields": false,
     "multiline_match": "^\\d{4}-\\d{2}-\\d{2}",
@@ -133,7 +134,8 @@ The `LOGFWD_LOG_CONFIGS` field structure example is as follows:
 | `path`                          | string  | Conditionally Required | Log file path (supports glob patterns), required when type=file                                                                           | `"/var/log/nginx/*.log"`  |
 | `multiline_match`               | string  | No                     | Regular expression for the start line of multi-line logs, note that backslashes need to be escaped in JSON                                | `"^\\d{4}-\\d{2}-\\d{2}"` |
 | `pipeline`                      | string  | No                     | Log parsing pipeline configuration file name (needs to be configured on the DataKit side)                                                 | `"nginx-access.p"`        |
-| `storage_index`                 | string  | No                     | Log storage index name                                                                                                                    | `"app-logs"`              |
+| `output_categories`             | string[] | No                    | Output categories. Defaults to `["logging"]`. Select `security_logging` alone or list both categories.                                     | `["logging", "security_logging"]` |
+| `storage_index`                 | string  | No                     | Storage index name for `logging`                                                                                                         | `"app-logs"`              |
 | `json_as_fields`                | boolean | No                     | Convert a JSON root object into log fields. Defaults to `false`. See [JSON Fields Mode](logging.md#json-as-fields).                        | `false`                   |
 | `remove_ansi_escape_codes`      | boolean | No                     | Whether to remove ANSI escape characters (color codes, etc.) from log data                                                                | `false`                   |
 | `from_beginning`                | boolean | No                     | Whether to collect logs from the beginning of the file (default starts from the end of the file)                                          | `false`                   |
@@ -142,6 +144,8 @@ The `LOGFWD_LOG_CONFIGS` field structure example is as follows:
 | `tags`                          | object  | No                     | Additional tag key-value pairs that will be attached to each log record                                                                   | `{"env": "prod"}`         |
 
 `json_as_fields` currently works only with manual `LOGFWD_LOG_CONFIGS`. ClusterLoggingConfig CRD does not expose this field yet. Both the logfwd client and the DataKit server must be upgraded before fields mode takes effect.
+
+Before enabling `output_categories`, upgrade every receiving DataKit instance (`logfwdserver`) to 2.20.0 and check that the logfwd sidecars support this field. Older components ignore the field and can send security-only logs to `logging`. For cluster-managed rules, also update the [ClusterLoggingConfig CRD](container-log-for-k8s-crd.md) and upgrade to Datakit-Operator v1.10.1. Verify that the `configs` in the `/v1/logging/configs` response include `output_categories` before applying it to production rules. Duplicate categories are delivered once. Empty arrays and unknown categories cause configuration errors.
 
 When `LOGFWD_DATAKIT_OPERATOR_ENDPOINT` is configured, logfwd will make requests to DataKit-Operator based on `LOGFWD_POD_NAMESPACE`, `LOGFWD_POD_NAME`, and `pod_labels` (optional, requires mounting `/etc/podinfo/labels` file). As long as a `ClusterLoggingConfig` CRD rule matches the current Pod, the corresponding `configs` JSON will be returned and hot update will be triggered.
 

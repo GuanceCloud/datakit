@@ -9,12 +9,52 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/GuanceCloud/cliutils"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/election"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs"
 )
+
+func TestReloadUsesElectionEnv(t *testing.T) {
+	docker, registered, exit := datakit.Docker, inputs.AllInputsInfo, datakit.Exit
+	t.Cleanup(func() {
+		election.Start(election.WithElectionEnabled(false))
+		datakit.Docker, inputs.AllInputsInfo, datakit.Exit = docker, registered, exit
+	})
+	datakit.Docker, inputs.AllInputsInfo = true, nil
+	datakit.Exit = cliutils.NewSem()
+	datakit.Exit.Close() // Exercise RunInput setup without starting a network collector.
+	election.Start(election.WithElectionEnabled(true), election.WithID("follower"),
+		election.WithElectionWhitelist([]string{"other-node"}))
+
+	for _, enabled := range []bool{false, true} {
+		t.Run(strconv.FormatBool(enabled), func(t *testing.T) {
+			t.Setenv("ENV_INPUT_COUCHBASE_ELECTION", strconv.FormatBool(enabled))
+			ipt := NewInput()
+			ipt.Election = !enabled // Value loaded from TOML.
+			info := &inputs.InputInfo{Input: ipt}
+			inputs.AllInputsInfo = map[string][]*inputs.InputInfo{inputName: {info}}
+			require.NoError(t, election.ReloadInputs())
+			assert.Equal(t, enabled, ipt.ElectionEnabled())
+			assert.Equal(t, enabled, ipt.pause.Load(), "a follower pauses only elected inputs")
+
+			t.Setenv("ENV_INPUT_COUCHBASE_ELECTION", strconv.FormatBool(!enabled))
+			synctest.Test(t, func(t *testing.T) {
+				inputs.RunInput(inputName, info)
+				assert.Equal(t, enabled, ipt.ElectionEnabled(), "startup must not reapply ENV")
+			})
+		})
+	}
+}
 
 func TestCollect(t *testing.T) {
 	testcases := []struct {

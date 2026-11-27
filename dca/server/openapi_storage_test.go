@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 	ws "gitlab.jiagouyun.com/cloudcare-tools/datakit/dca/websocket"
 )
@@ -26,7 +25,7 @@ func prepareTaskStorageTest(t *testing.T, apply string) (*openAPI, *openAPITask,
 	a, router := newTestOpenAPI(t)
 	dk := newTestDataKit("storage-node")
 	require.NoError(t, a.db.Insert(dk))
-	replaceManagerState(t, Manager.Register, Manager.Unregister, map[string]*Client{dk.ConnID: {DataKit: dk}}, map[string]chan *websocket.Conn{})
+	replaceManagerState(t, Manager.Register, Manager.Unregister, map[string]*Client{dk.ConnID: {DataKit: dk}}, map[string]*pendingWebsocketConn{})
 	for _, key := range []string{"first", "second"} {
 		body := fmt.Sprintf(`{"operation":"create","input":"cpu","file_name":"storage.conf","content":"[[inputs.cpu]]","apply":%q,"targets":[{"host_id":"storage-node"}]}`, apply)
 		req := httptest.NewRequest("POST", "/openapi/v1/tasks", strings.NewReader(body))

@@ -45,7 +45,7 @@ var mtMap = map[string]struct {
 }{
 	"sqlserver_database_files": {
 		measurement:    &DatabaseFilesMeasurement{},
-		optionalFields: []string{},
+		optionalFields: []string{"space_used"},
 	},
 	"sqlserver": {
 		measurement: &SqlserverMeasurment{},

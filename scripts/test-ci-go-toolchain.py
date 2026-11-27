@@ -12,7 +12,7 @@ import unittest
 
 CI_CONFIG = Path(__file__).resolve().parents[1] / "gitlab-ci.yml"
 CI_TEXT = CI_CONFIG.read_text()
-BLOCK_START = CI_TEXT.index('  - |\n    export GO_DIST_ARCH=') + len('  - |\n')
+BLOCK_START = CI_TEXT.index('    export GO_DIST_ARCH=')
 BLOCK_END = CI_TEXT.index('\n  - go version', BLOCK_START)
 INSTALL_SCRIPT = textwrap.dedent(CI_TEXT[BLOCK_START:BLOCK_END])
 ARCH = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]

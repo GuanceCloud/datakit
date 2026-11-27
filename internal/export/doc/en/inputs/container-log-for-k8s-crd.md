@@ -87,6 +87,12 @@ spec:
                         type: boolean
                       path:
                         type: string
+                      output_categories:
+                        type: array
+                        minItems: 1
+                        items:
+                          type: string
+                          enum: ["logging", "security_logging"]
                       storage_index:
                         type: string
                       service:
@@ -116,7 +122,7 @@ spec:
       - logging
 ```
 
-Apply the CRD:
+Apply the CRD. Clusters with an older definition also need this step to use `output_categories`.
 
 ```bash
 kubectl apply -f clusterloggingconfig-crd.yaml
@@ -151,6 +157,7 @@ spec:
       type: "file"
       path: "/var/log/nginx/access.log"
       service: "nginx-logging"
+      output_categories: ["logging", "security_logging"]
       pipeline: "nginx-access.p"
       tags:
         log_type: "access"
@@ -210,6 +217,7 @@ kubectl apply -f logging-config.yaml
   | `path`                          | string            | Conditionally Required | Log file path (supports glob patterns), required when type=file                                                                                   | `"/var/log/nginx/*.log"`                          |
   | `multiline_match`               | string            | No                     | Regular expression for the starting line of multi-line logs                                                                                       | `"^\\d{4}-\\d{2}-\\d{2}"`                         |
   | `pipeline`                      | string            | No                     | Name of the log parsing pipeline configuration file                                                                                               | `"nginx-access.p"`                                |
+  | `output_categories` | string[] | No | Output categories. Defaults to `["logging"]`. For sidecars configured through Datakit-Operator, follow the upgrade steps in the [logfwd configuration guide](logfwd.md#config-1-86-0-log-configs). | `["logging", "security_logging"]` |
   | `storage_index`                 | string            | No                     | Index name for log storage                                                                                                                        | `"app-logs"`                                      |
   | `remove_ansi_escape_codes`      | boolean           | No                     | Whether to remove ANSI escape codes from log data                                                                                                 | `false`                                           |
   | `from_beginning`                | boolean           | No                     | Whether to collect logs from the beginning of the file                                                                                            | `false`                                           |

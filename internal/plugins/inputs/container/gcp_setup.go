@@ -12,8 +12,6 @@ import (
 	"os"
 	"time"
 
-	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
-
 	gcpauth "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/cloudprovider/gcp/auth"
 	gcpmetadata "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/cloudprovider/gcp/metadata"
 )
@@ -50,20 +48,6 @@ func resolveGCPCloudConfig(ctx context.Context, ipt *Input, metadata *gcpmetadat
 
 // cloudCollectionContext is owned and joined by one collection (or startup).
 // It combines process shutdown with the current election term.
-func cloudCollectionContext(parent context.Context) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithCancel(parent)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		select {
-		case <-datakit.Exit.Wait():
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-	return ctx, func() { cancel(); <-done }
-}
-
 func resolveGCPCloudConfigWithRetry(ctx context.Context, ipt *Input, metadata *gcpmetadata.Client, retry time.Duration) error {
 	for {
 		if err := ctx.Err(); err != nil {

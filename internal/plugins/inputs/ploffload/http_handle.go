@@ -90,7 +90,7 @@ func getRequestData(req *http.Request) (*ptsData, error) {
 
 	case point.SNetwork,
 		point.STracing,
-		point.SKeyEvent: // pass
+		point.SKeyEvent, point.SSecurityLogging: // pass
 
 		// set input-name for them
 	case point.SCustomObject:
@@ -134,7 +134,8 @@ func getRequestData(req *http.Request) (*ptsData, error) {
 
 	cntTyp := httpapi.GetPointEncoding(req.Header)
 
-	pts, err := httpapi.HandleWriteBody(body.Bytes(), cntTyp, opts...)
+	cat := point.CatString(categoryStr)
+	pts, err := httpapi.HandleWriteBodyForCategory(cat, bodyBuf, cntTyp, opts...)
 	if err != nil {
 		if errors.Is(err, point.ErrInvalidLineProtocol) {
 			return nil, uhttp.Errorf(httpapi.ErrInvalidLinePoint, "%s: body(%d bytes)", err.Error(), len(bodyBuf))
@@ -176,6 +177,9 @@ func getRequestData(req *http.Request) (*ptsData, error) {
 	if strict {
 		for _, pt := range pts {
 			if arr := pt.Warns(); len(arr) > 0 {
+				if cat == point.SecurityLogging {
+					return nil, httpapi.ErrStrictPoint
+				}
 				switch cntTyp {
 				case point.JSON, point.PBJSON:
 					return nil, uhttp.Errorf(httpapi.ErrInvalidJSONPoint, "%s: %s", arr[0].Type, arr[0].Msg)
@@ -190,7 +194,7 @@ func getRequestData(req *http.Request) (*ptsData, error) {
 
 	pData := &ptsData{
 		inputName: input,
-		cat:       point.CatString(categoryStr),
+		cat:       cat,
 		pts:       pts,
 	}
 

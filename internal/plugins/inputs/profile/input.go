@@ -71,10 +71,10 @@ const (
   body_size_limit_mb = 32 # MB
 
   ## Shared limits across all Kubernetes discovery rules in this input.
-  kubernetes_max_concurrency = 2
-  kubernetes_delta_cache_mb = 32
+  kubernetes_max_concurrency = 1
 
-  ## set false to stop generating apm metrics from ddtrace output.
+  ## Generate metrics for SDK uploads and static Go pulls.
+  ## Kubernetes discovery always uploads raw snapshots without derived metrics.
   generate_metrics = true
 
   ## io_config is used to control profiling uploading behavior.
@@ -142,25 +142,19 @@ const (
   #scheduled_types = ["heap", "goroutine"]
   #trigger_types = ["cpu", "heap", "goroutine"]
   #profile_duration = "30s"
-  #emergency_duration = "10s"
   #request_timeout = "45s"
 
   ## Resource triggers use this node's kubelet /stats/summary data.
   #monitor_interval = "10s"
   #trigger_window = "1m"
   #cooldown = "10m"
-  #max_concurrency = 2
-  ## Parsing complexity budget; 0 uses 1000000. Range: 1-8388608.
-  ## Decoded-size and 64 MiB resource estimates remain enforced.
-  #max_profile_fields = 1000000
+  #max_concurrency = 1
+  ## Raw snapshots use bounded streaming validation (16 MiB decoded).
+  ## No local delta baseline or profiling_metrics is generated for discovery.
   #cpu_usage_base_limit = 80
   #cpu_usage_millicores = 0
   #mem_usage_base_limit = 80
   #mem_usage_bytes = 0
-  #cpu_emergency_base_limit = 95
-  #cpu_emergency_millicores = 0
-  #mem_emergency_base_limit = 95
-  #mem_emergency_bytes = 0
 
 #[inputs.profile.kubernetes.tags]
   # team = "database"
@@ -247,7 +241,6 @@ func defaultDiskCachePath() string {
 func DefaultInput() *Input {
 	return &Input{
 		KubernetesMaxConcurrency: defaultKubernetesProfileConcurrency,
-		KubernetesDeltaCacheMB:   defaultKubernetesDeltaCacheMB,
 		BodySizeLimitMB:          defaultProfileMaxSize,
 		IOConfig: ioConfig{
 			CachePath:         defaultDiskCachePath(),
@@ -365,6 +358,9 @@ func cacheRequest(w http.ResponseWriter, r *http.Request, bodySizeLimit int64) *
 		observeProfileReceived("read_error", int64(len(bodyBytes)))
 		return dkhttp.NewErr(fmt.Errorf("unable to read profile body: %w", err), http.StatusBadRequest)
 	}
+	// Only internal producers may suppress extraction. Never trust this marker
+	// from an SDK HTTP request.
+	r.Header.Del(profileSourceHeader)
 	return cacheProfileBytes(r.Header, bodyBytes, bodySizeLimit)
 }
 
@@ -511,6 +507,8 @@ func (ipt *Input) sendRequestToDW(ctx context.Context, pbBytes []byte) error {
 		}
 	}
 
+	rawSnapshot := req.Header.Get(profileSourceHeader) == kubernetesSnapshotSource
+	req.Header.Del(profileSourceHeader)
 	metadata, attrs, profileSize, err := ipt.parseProfileMetadata(req, int64(len(reqPB.Body)))
 	if err != nil {
 		return err
@@ -523,7 +521,7 @@ func (ipt *Input) sendRequestToDW(ctx context.Context, pbBytes []byte) error {
 
 	globalHostTags := datakit.GlobalHostTags()
 	language := metrics.ResolveLang(metadata)
-	if ipt.GenerateMetrics {
+	if ipt.GenerateMetrics && !rawSnapshot {
 		var (
 			start         = time.Now()
 			pts           []*point.Point
@@ -980,6 +978,7 @@ type pushProfileDataOpt struct {
 	inputTags       map[string]string
 	inputNameSuffix string
 	Input           *Input
+	rawSnapshot     bool
 }
 
 func pushProfileData(opt *pushProfileDataOpt, event *metrics.Metadata, bodySizeLimit int64) error {
@@ -1040,6 +1039,9 @@ func pushProfileData(opt *pushProfileDataOpt, event *metrics.Metadata, bodySizeL
 	}
 
 	header := make(http.Header)
+	if opt.rawSnapshot {
+		header.Set(profileSourceHeader, kubernetesSnapshotSource)
+	}
 	header.Set("Content-Type", mw.FormDataContentType())
 	header.Set(XDataKitVersionHeader, datakit.Version)
 	header.Set(timestampHeaderKey, strconv.FormatInt(opt.startTime.UnixNano(), 10))

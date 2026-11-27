@@ -10,9 +10,9 @@ package inputs
 
 import (
 	"context"
-	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/goroutine"
+	"sync"
 
-	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/goroutine"
 )
 
 func RunInputs(iptInfos map[string][]*InputInfo) error {
@@ -20,7 +20,7 @@ func RunInputs(iptInfos map[string][]*InputInfo) error {
 	defer mtx.RUnlock()
 	g := goroutine.G("inputs")
 
-	envs := getEnvs()
+	envs := sync.OnceValue(getEnvs)
 
 	for name, arr := range iptInfos {
 		if len(arr) > 1 {
@@ -37,9 +37,7 @@ func RunInputs(iptInfos map[string][]*InputInfo) error {
 				continue
 			}
 
-			if inp, ok := ii.Input.(ReadEnv); ok && datakit.Docker {
-				inp.ReadEnv(envs)
-			}
+			ii.applyEnv(envs)
 
 			if inp, ok := ii.Input.(HTTPInput); ok {
 				inp.RegHTTPHandler()

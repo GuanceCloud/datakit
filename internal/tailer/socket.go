@@ -16,7 +16,6 @@ import (
 	"github.com/GuanceCloud/cliutils/logger"
 	"github.com/GuanceCloud/cliutils/point"
 	"github.com/GuanceCloud/pipeline-go/constants"
-	"github.com/GuanceCloud/pipeline-go/lang"
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/encoding"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/goroutine"
@@ -53,9 +52,6 @@ func NewSocketLogging(opts ...Option) (*SocketLogger, error) {
 	}
 
 	sk.feedName = dkio.FeedSource("socketLog", sk.cfg.source)
-	if sk.cfg.storageIndex != "" {
-		sk.feedName = dkio.FeedSource(sk.feedName, sk.cfg.storageIndex)
-	}
 
 	sk.tags = buildTags(sk.cfg.extraTags)
 	sk.log = logger.SLogger("socketLog/" + sk.cfg.source)
@@ -199,13 +195,7 @@ func (sk *SocketLogger) feedMessages(pending []socketMessage) {
 		return
 	}
 
-	if err := sk.cfg.feeder.Feed(point.Logging, points,
-		dkio.WithSource(sk.feedName),
-		dkio.WithStorageIndex(sk.cfg.storageIndex),
-		dkio.WithPipelineOption(&lang.LogOption{
-			ScriptMap: map[string]string{sk.cfg.source: sk.cfg.pipeline},
-		}),
-	); err != nil {
+	if err := sk.cfg.feedLogs(sk.feedName, points); err != nil {
 		sk.log.Errorf("feed %d pts failed: %s, logging block-mode off, ignored", len(points), err)
 	}
 }

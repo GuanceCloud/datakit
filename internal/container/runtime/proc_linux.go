@@ -16,89 +16,35 @@ import (
 	linuxproc "github.com/c9s/goprocinfo/linux"
 )
 
-const (
-	cpuInfoPath     = "%s/proc/cpuinfo"
-	memInfoPath     = "%s/proc/meminfo"
-	networkStatPath = "%s/proc/%s/net/dev"
-)
-
-type cpuInfoProc struct {
-	info *linuxproc.CPUInfo
-}
-
-func newCPUInfo(mountPoint string) (cpuInfo, error) {
-	path := fmt.Sprintf(cpuInfoPath, mountPoint)
-	info, err := linuxproc.ReadCPUInfo(filepath.Clean(path))
+func getCPUCores(mountPoint string) (int64, error) {
+	info, err := linuxproc.ReadCPUInfo(filepath.Join(mountPoint, "/proc/cpuinfo"))
 	if err != nil {
-		return nil, fmt.Errorf("read info fail, err: %w", err)
+		return 0, fmt.Errorf("read info fail, err: %w", err)
 	}
-
-	return &cpuInfoProc{
-		info: info,
-	}, nil
+	return int64(info.NumCore()), nil
 }
 
-func (c *cpuInfoProc) cores() int64 {
-	return int64(c.info.NumCore())
-}
-
-type memInfoProc struct {
-	info *linuxproc.MemInfo
-}
-
-func newMemInfo(mountPoint string) (memInfo, error) {
-	path := fmt.Sprintf(memInfoPath, mountPoint)
-	info, err := linuxproc.ReadMemInfo(filepath.Clean(path))
+func getHostMemory(mountPoint string) (int64, error) {
+	info, err := linuxproc.ReadMemInfo(filepath.Join(mountPoint, "/proc/meminfo"))
 	if err != nil {
-		return nil, fmt.Errorf("read meminfo fail, err: %w", err)
+		return 0, fmt.Errorf("read meminfo fail, err: %w", err)
 	}
-
-	return &memInfoProc{
-		info: info,
-	}, nil
+	// MemTotal is expressed in KiB.
+	return int64(info.MemTotal << 10), nil
 }
 
-func (m *memInfoProc) total() int64 {
-	// While the file shows kilobytes (kB; 1 kB equals 1000 B), it
-	// is actually kibibytes (KiB; 1 KiB equals 1024 B)
-	// https://access.redhat.com/documentation/en-us/red_hat_enterprise_linux/6/html/deployment_guide/s2-proc-meminfo
-	return int64(m.info.MemTotal << 10)
-}
-
-type networkStatProc struct {
-	stats []linuxproc.NetworkStat
-}
-
-func newNetworkStat(mountPoint string, pid int) (networkStat, error) {
-	path := fmt.Sprintf(networkStatPath, mountPoint, strconv.Itoa(pid))
-	stats, err := linuxproc.ReadNetworkStat(filepath.Clean(path))
+func getNetworkStat(mountPoint string, pid int) (int64, int64, error) {
+	stats, err := linuxproc.ReadNetworkStat(filepath.Join(mountPoint, "/proc", strconv.Itoa(pid), "net/dev"))
 	if err != nil {
-		return nil, fmt.Errorf("read network stat fail, err: %w", err)
+		return 0, 0, fmt.Errorf("read network stat fail, err: %w", err)
 	}
-
-	return &networkStatProc{
-		stats: stats,
-	}, nil
-}
-
-func (n *networkStatProc) rxBytes(skipLoopback bool) int64 {
-	var rx uint64
-	for _, stat := range n.stats {
-		if skipLoopback && stat.Iface == "lo" {
+	var rx, tx uint64
+	for _, stat := range stats {
+		if stat.Iface == "lo" {
 			continue
 		}
 		rx += stat.RxBytes
-	}
-	return int64(rx)
-}
-
-func (n *networkStatProc) txBytes(skipLoopback bool) int64 {
-	var tx uint64
-	for _, stat := range n.stats {
-		if skipLoopback && stat.Iface == "lo" {
-			continue
-		}
 		tx += stat.TxBytes
 	}
-	return int64(tx)
+	return int64(rx), int64(tx), nil
 }

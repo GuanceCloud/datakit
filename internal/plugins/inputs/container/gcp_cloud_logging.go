@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	dkio "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io"
 	k8sclient "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/kubernetes/client"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/kubernetes/podutil"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/logtail"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/logtail/ansi"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/pipeline"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs"
@@ -48,6 +50,7 @@ type gcpCloudLoggingCollector struct {
 }
 
 type cloudLogFeedGroup struct {
+	outputs      logtail.Outputs
 	source       string
 	pipeline     string
 	storageIndex string
@@ -144,7 +147,7 @@ type cloudLogPodLookup struct {
 }
 
 func (c *gcpCloudLoggingCollector) collect() {
-	ctx, cancel := cloudCollectionContext(c.ipt.leaderGate().Context())
+	ctx, cancel := collectionContext(c.ipt.leaderGate().Context())
 	defer cancel()
 	now := time.Now()
 	start := now.Add(-c.ipt.GCPCloudLoggingLookback)
@@ -157,11 +160,13 @@ func (c *gcpCloudLoggingCollector) collect() {
 		c.state.Watermark = start
 	}
 	evicted := c.state.Evicted
-	c.state.Prune(now, c.ipt.GCPCloudLoggingOverlap)
 	if err := c.collectWindow(ctx, start, now); err != nil {
 		l.Warnf("collect GCP Cloud Logging failed: %s", err)
 	} else {
 		gcplogging.AdvanceWatermark(&c.state, now)
+		// Retain accepted destinations while replaying an unfinished window.
+		// Remember still enforces the entry and byte limits on every insert.
+		c.state.Prune(now, c.ipt.GCPCloudLoggingOverlap)
 	}
 	// Persist accepted batches even when a later page fails, without advancing
 	// the watermark past entries that have not been processed.
@@ -190,7 +195,6 @@ func (c *gcpCloudLoggingCollector) collectWindow(ctx context.Context, start, end
 		clear(groups)
 		clear(pending)
 		count, bytes = 0, 0
-		c.state.Prune(time.Now(), c.ipt.GCPCloudLoggingOverlap)
 		return nil
 	}
 	err := gcplogging.WalkEntries(ctx, c.client, gcplogging.Config{
@@ -207,10 +211,11 @@ func (c *gcpCloudLoggingCollector) collectWindow(ctx context.Context, start, end
 		if _, ok := pending[key]; ok {
 			return nil
 		}
-		cfg, info, ok := c.resolveCachedLogConfig(ctx, entry, timestamp, cache)
+		cfg, info, enabled := c.resolveCachedLogConfig(ctx, entry, timestamp, cache)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		outputs, ok := c.remainingLogOutputs(key, cfg, enabled)
 		if !ok {
 			return nil
 		}
@@ -222,7 +227,11 @@ func (c *gcpCloudLoggingCollector) collectWindow(ctx context.Context, start, end
 			message = string(ansi.Strip([]byte(message)))
 		}
 		pt := c.buildLogPoint(entry, timestamp, message, cfg, info)
-		groupKey := strings.Join([]string{cfg.Source, cfg.Pipeline, cfg.StorageIndex}, "\x00")
+		index := cfg.StorageIndex
+		if outputs == logtail.SecurityOnly {
+			index = ""
+		}
+		groupKey := strings.Join([]string{cfg.Source, cfg.Pipeline, index, strconv.Itoa(int(outputs))}, "\x00")
 		// Point validation may shorten tag strings without copying their backing
 		// storage. Charge the original values, not just the visible Point size.
 		size := pt.Size() + len(key) + len(groupKey) + len(cfg.Service) + 256
@@ -233,7 +242,12 @@ func (c *gcpCloudLoggingCollector) collectWindow(ctx context.Context, start, end
 			datakit.PutbackPoints(pt)
 			return fmt.Errorf("cloud logging point exceeds %d byte budget", cloudLogPointBytes)
 		}
-		if count > 0 && (count >= cloudLogBatchPoints || bytes+size > cloudLogBatchBytes) {
+		copies := 1
+		if outputs == logtail.Both {
+			copies = 2
+		}
+		size *= copies
+		if count > 0 && (count+copies > cloudLogBatchPoints || bytes+size > cloudLogBatchBytes) {
 			if err := flush(); err != nil {
 				datakit.PutbackPoints(pt)
 				return err
@@ -241,13 +255,13 @@ func (c *gcpCloudLoggingCollector) collectWindow(ctx context.Context, start, end
 		}
 		group := groups[groupKey]
 		if group == nil {
-			group = &cloudLogFeedGroup{source: cfg.Source, pipeline: cfg.Pipeline, storageIndex: cfg.StorageIndex}
+			group = &cloudLogFeedGroup{source: cfg.Source, pipeline: cfg.Pipeline, storageIndex: index, outputs: outputs}
 			groups[groupKey] = group
 		}
 		group.points = append(group.points, pt)
 		group.keys = append(group.keys, key)
 		pending[key] = struct{}{}
-		count++
+		count += copies
 		bytes += size
 		if count >= cloudLogBatchPoints || bytes >= cloudLogBatchBytes {
 			return flush()
@@ -261,6 +275,28 @@ func (c *gcpCloudLoggingCollector) collectWindow(ctx context.Context, start, end
 		return err
 	}
 	return flush()
+}
+
+// remainingLogOutputs applies the current rule to the unfinished part of a dual write.
+func (c *gcpCloudLoggingCollector) remainingLogOutputs(key string, cfg *logConfig, enabled bool) (logtail.Outputs, bool) {
+	var pending logtail.Outputs
+	if _, sent := c.state.Seen[point.CL+":"+key]; sent {
+		pending = logtail.SecurityOnly
+	} else if _, sent := c.state.Seen[point.CSL+":"+key]; sent {
+		pending = logtail.LoggingOnly
+	} else if enabled {
+		return cfg.OutputCategories, true
+	} else {
+		return logtail.LoggingOnly, false
+	}
+
+	if enabled && (cfg.OutputCategories == logtail.Both || cfg.OutputCategories == pending) {
+		return pending, true
+	}
+	// The current rule discarded the remaining copy. Finish the entry so an
+	// overlapping query cannot revive it after another configuration change.
+	c.state.Remember(key, time.Now().Unix())
+	return pending, false
 }
 
 func (c *gcpCloudLoggingCollector) advanceWatermark(now time.Time) {
@@ -445,37 +481,55 @@ func (c *gcpCloudLoggingCollector) feedGroups(ctx context.Context, groups map[st
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		feedName := dkio.FeedSource("logging", group.source)
-		if group.storageIndex != "" {
-			feedName = dkio.FeedSource(feedName, group.storageIndex)
-		}
-		opts := []dkio.FeedOption{
-			dkio.WithQueueContext(ctx),
-			dkio.WithPipelineContext(ctx),
-			dkio.WithElection(true),
-			dkio.WithSource(feedName),
-		}
-		if group.storageIndex != "" {
-			opts = append(opts, dkio.WithStorageIndex(group.storageIndex))
-		}
-		if group.pipeline != "" {
-			opts = append(opts, dkio.WithPipelineOption(&lang.LogOption{
-				ScriptMap: map[string]string{group.source: group.pipeline},
-			}))
-		}
-
 		pts := group.points
-		group.points = nil // Feeder owns them even on error.
-		if err := c.ipt.Feeder.Feed(point.Logging, pts, opts...); err != nil {
+		group.points = nil // Feeder owns the batch even on error.
+		var succeeded point.Category
+		err := group.outputs.Feed(pts, func(cat point.Category, batch []*point.Point) error {
+			if err := c.feedLogCategory(ctx, group, cat, batch); err != nil {
+				return err
+			}
+			succeeded = cat
+			return nil
+		})
+		seenAt := time.Now().Unix()
+		if err != nil {
+			if succeeded != point.UnknownCategory {
+				for _, key := range group.keys {
+					c.state.Remember(succeeded.Alias()+":"+key, seenAt)
+				}
+			}
 			return err
 		}
-		seenAt := time.Now().Unix()
 		for _, key := range group.keys {
 			c.state.Remember(key, seenAt)
 		}
 		collectPtsVec.WithLabelValues("cloud-logging").Add(float64(len(pts)))
 	}
 	return nil
+}
+
+func (c *gcpCloudLoggingCollector) feedLogCategory(ctx context.Context, group *cloudLogFeedGroup, cat point.Category, batch []*point.Point) error {
+	if err := ctx.Err(); err != nil {
+		datakit.PutbackPoints(batch...)
+		return err
+	}
+	feedName := dkio.FeedSource("logging", group.source)
+	opts := []dkio.FeedOption{
+		dkio.WithQueueContext(ctx),
+		dkio.WithPipelineContext(ctx),
+		dkio.WithElection(true),
+	}
+	if cat == point.Logging && group.storageIndex != "" {
+		feedName = dkio.FeedSource(feedName, group.storageIndex)
+		opts = append(opts, dkio.WithStorageIndex(group.storageIndex))
+	}
+	if group.pipeline != "" {
+		opts = append(opts, dkio.WithPipelineOption(&lang.LogOption{
+			ScriptMap: map[string]string{group.source: group.pipeline},
+		}))
+	}
+
+	return c.ipt.Feeder.Feed(cat, batch, append(opts, dkio.WithSource(feedName))...)
 }
 
 func (c *gcpCloudLoggingCollector) loadState() error {

@@ -9,7 +9,7 @@
 - `input.go` 定义 `Input`、默认值、配置保护范围和采集器生命周期。
 - `impl.go` 选择普通 Docker/CRI、ECS Fargate、GCP Cloud API 及 Kubernetes 资源采集模式，并组装共享依赖。
 - `gcp_setup.go` 负责 Cloud API 客户端组装、配置发现和共用生命周期；`gcp_setup_test.go` 覆盖配置发现与启动重试，鉴权协议测试归属 `internal/cloudprovider/gcp/auth/`。
-- `container.go` 负责 runtime collector、指标/对象循环和日志发现调度；`container_gather.go` 构造容器指标与对象。
+- `container.go` 负责 runtime collector、指标/对象循环和日志发现调度。`container_gather.go` 负责列出容器、并发采样和按类别提交；`container_point.go` 构造指标与对象的字段和标签。
 - `pod_watcher.go` 提供本节点 Pod informer、事件队列和日志扫描信号；`pod_metadata.go` 隔离 informer/API 两种 Pod 元数据来源并记录 cache miss。
 - `container_log.go` 完成 runtime 容器扫描、Pod 元数据合并和有效日志配置选择；`log_config.go` 解析、补全和规范化配置。
 - `log_coordinator.go` 拥有按 container ID 建立的日志任务、CRD 配置、tailer 创建/更新/关闭以及扫描信号广播。
@@ -23,10 +23,11 @@
 - ECS Fargate 模式只采集 runtime 指标和对象，不启用本地文件日志 tailer。
 - GCP Cloud API 模式使用 Cloud Monitoring/Logging；collector 受选举控制，其 Pod 元数据可能走直接 API provider，不应套用普通节点模式“完全不 GET”的假设。
 - Cloud 容器指标和对象通过已有 Pod 元数据的 `spec.nodeName` 获取 Node Capacity，CPU/内存共用最多 4096 节点的 LRU 缓存：成功结果保留 5 分钟，失败 GET 保留 30 秒；过期后查询失败不能继续使用旧容量。节点请求服从 `datakit.Exit`，退出时取消正在进行的 GET，停止发起后续容量查询。Cloud runtime 显式标记 CPU/内存缺样本，公共 builder 不能将缺样本转成零用量或 0%；非 Cloud runtime 的零值兼容行为保持不变。来源继续使用 `container_runtime=cloud_monitoring`，不新增来源 tag。
-- Cloud API 自动发现 metadata 暂时失败时每 30 秒重试，服从退出取消。Cloud Monitoring/List、Pod/Node GET、构建批次和 Feed 共同使用当前任期上下文；Pod GET 最多 5 秒。普通 runtime 保持原接口与采集行为，Cloud runtime 通过可选 context 接口进入查询。鉴权刷新等待可取消，禁止向重定向目标发送 Bearer，不记录原始 API 错误正文。
+- Cloud API 自动发现 metadata 暂时失败时每 30 秒重试，服从退出取消。Cloud Monitoring/List、Pod/Node GET、构建批次和 Feed 共同使用当前任期上下文；Pod GET 最多 5 秒。Cloud runtime 通过可选 context 接口进入查询。鉴权刷新等待可取消，禁止向重定向目标发送 Bearer，不记录原始 API 错误正文。
 - Cloud Monitoring 查询明确限定 project/cluster/location；FULL 分页按完整 metric/resource identity 合并，只保留每条序列最新两个有效样本，网络不同 interface 等 metric label 不合并。单个响应上限 8 MiB，每类指标的保留序列上限 100000 条/约 32 MiB（计费值，不等于 RSS）；超限显式报错，部分指标失败需记录诊断，取消则不发布未完成快照。
 - 同一次 `newContainerCollectors` 创建的 runtime collectors 共享一个 `containerLogCoordinator`。每个 collector 注册独立的容量为 1 的扫描信号 channel，`requestLoggingScan` 广播且合并尚未消费的信号。
-- `containerTasks` 以 container ID 为 key；`taskMutex` 保护任务表，`containerLogTask.mu` 串行化单任务 reconciliation。不要在持有任务表锁时调用可能阻塞的 tailer 关闭逻辑。
+- Docker/CRI 指标和对象先列运行中的容器摘要，再按 `container_max_concurrent` 限制在途任务。worker 只查一次详情，再采 stats。宿主机容量按轮读取。Docker 的等待随退出取消，CRI 的采样等待可取消，已发出的 CRI RPC 受客户端超时约束。
+- `containerTasks` 以 container ID 为 key。各 endpoint 先独立查询列表，再持有 `scanMutex` 更新任务和本 endpoint 的存活集合。同一容器共享一个日志任务。
 - 包内存在 informer、metrics 注册表、`existingRuntimes` 和 goroutine group 等进程级状态。测试若替换这些对象必须恢复，未经审查不得 `t.Parallel()`。
 
 ## Kubernetes 元数据与 APIServer 约束
@@ -80,7 +81,7 @@ Docker 和 CRI 的 `ListContainers` 只返回 Running 容器。因此 0、1、3 
 5. 收集本次成功扫描看到的 active container IDs。
 6. 全部容器处理完后，关闭 active set 中缺失的任务。
 
-配置多个可用 runtime endpoint 时，当前会并行启动多个 collector，并共用同一个 coordinator。`cleanMissingContainerLog` 却只收到当前 collector 的 active set，因此一个 collector 可能误删另一个 runtime 的日志任务。这是当前可触发的已知缺陷，不是未来扩展才需要处理的问题；修复前不得把多 endpoint 视为日志采集安全的并行模式。
+配置多个可用 runtime endpoint 时，coordinator 分别保留每个 endpoint 最近一次成功扫描的 active set。容器从最后一个记录它的集合消失后才关闭任务。扫描失败保留该 endpoint 上一次的结果。
 
 ## 普通 Docker/CRI 日志配置优先级与规范化
 
@@ -92,11 +93,11 @@ Docker 和 CRI 的 `ListContainers` 只返回 Running 容器。因此 0、1、3 
 4. 第一个匹配的 `ClusterLoggingConfig`；CRD 顺序必须保持稳定。
 5. 通过 `container_include_log`/`container_exclude_log` 后的默认 stdout 配置。
 
-显式 Env、Annotation 或匹配的 CRD 优先于默认日志过滤，并且整组覆盖低优先级来源，不做跨来源合并。需要同时采集 stdout 和容器内文件时，必须在同一个配置数组中声明。空字符串视为未配置。删除 Annotation 后通常会在下一次成功 reconciliation 回退到 CRD 或默认 stdout；若 fallback 又被过滤，当前存在下述旧 tailer 残留缺陷。
+显式 Env、Annotation 或匹配的 CRD 优先于默认日志过滤，并且整组覆盖低优先级来源，不做跨来源合并。需要同时采集 stdout 和容器内文件时，必须在同一个配置数组中声明。空字符串视为未配置。删除 Annotation 后在下一次成功 reconciliation 回退到 CRD 或按日志过滤规则决定是否建立默认 stdout。
 
 GCP Cloud Logging 不遵循上述优先级：它先执行 image/namespace include/exclude，只读取 Pod 通用和容器专属 Annotation，不读取 `DATAKIT_LOGS_CONFIG` 或 CRD；容器专属 Annotation 覆盖 Pod 通用 Annotation，`cloudStdoutLogConfig` 只选取数组中第一个 stdout-compatible 配置。
 
-Cloud Logging 日志按固定窗口串行分页、逐条有界解码，各 source/Pipeline/storage index 分组共用 500 条或约 1 MiB 批次预算。单个输入 JSON 值上限 4 MiB、构造 Point 的计费上限 8 MiB；异常超限停止本轮并保留未完成进度。去重状态插入时执行 100000 条/约 16 MiB 限额，过期记录增量清理；状态文件流式读写且加载上限 128 MiB。每个 Feed 成功分组记录自己的去重键，完整窗口成功后才推进完成水位；首次请求先建立起始下界，避免第一次失败后窗口滑动。Feed 接收不等于后端确认。Pod 查询的本轮缓存限制 256 项/约 4 MiB；字节预算是计费值，不能直接当作 RSS 上限。采集上下文随退出或任期失效取消；WithQueueContext 仅取消等待入队，已交给 IO 的 Point 不得撤回或复用。保持重叠去重键和已有 JSON 状态格式兼容，容量淘汰可能带来重复，必须记录有界诊断。上述限制使用内部常量。
+Cloud Logging 日志按固定窗口串行分页、逐条有界解码，各 source/Pipeline/目标类别/有效 storage index 分组共用 500 条或约 1 MiB 批次预算。单个输入 JSON 值上限 4 MiB、构造 Point 的计费上限 8 MiB；异常超限停止本轮并保留未完成进度。去重状态插入时执行 100000 条/约 16 MiB 限额，窗口成功后清理过期记录；状态文件流式读写且加载上限 128 MiB。双写部分成功时记录已接收的类别；重试时仅补投当前有效配置仍允许的另一份。每个完整成功的分组记录原有去重键，完整窗口成功后才推进完成水位；首次请求先建立起始下界，避免第一次失败后窗口滑动。Feed 接收不等于后端确认。Pod 查询的本轮缓存限制 256 项/约 4 MiB；字节预算是计费值，不能直接当作 RSS 上限。采集上下文随退出或任期失效取消；WithQueueContext 仅取消等待入队，已交给 IO 的 Point 不得撤回或复用。保持重叠去重键和已有 JSON 状态格式兼容，容量淘汰可能带来重复，必须记录有界诊断。上述限制使用内部常量。
 
 Cloud Logging 另有仅运行时使用的已解析 Pod 配置 LRU 缓存，上限 4096 个 Pod/约 16 MiB，不持久化。每个集群 collector 独立持有，按 namespace/Pod 组织各 container 配置，只保留最新 UID/ResourceVersion；成功查询发现版本变化时整体失效，明确删除 Annotation 后恢复默认配置，disable/过滤结果也缓存。TTL 为 max(10 分钟, logging_search_interval + 2 × gcp_cloud_logging_overlap)，仅实际成功 GET 刷新，命中或失败不续期。查询失败只复用有效缓存；日志早于当前 Pod 创建时间、容器身份未知、缓存过期/淘汰或从未获取过时回退默认配置并限速诊断。API 单轮缓存与配置缓存分别计费，长轮次中已过期的成功 GET 结果必须重新查询。重启后不能恢复此前已删除 Pod 的配置。
 
@@ -104,7 +105,9 @@ Cloud Logging 可选元数据默认关闭；开启后按精确白名单作为 fi
 
 `newLogConfigs` 在正常路径上会把空 type 或 `stdout` 转为 runtime 类型和 runtime 日志路径，并补齐 source、容器/Pod/owner/global/label tags、多行选项及宿主机路径。多个配置解析为同一逻辑 path 时，后出现的配置获胜；修改该规则属于兼容性变更。
 
-容器内文件路径的目标约束是：经 mount 映射或受约束的 merged rootfs fallback 转成宿主机路径，再加 `HOST_ROOT`/`/rootfs` 前缀，且不允许 `..` 逃逸 rootfs。当前实现尚未完整强制该约束，见下述已知边界。不要把容器内 path、宿主机 path 和 tailer recorder key 混为同一概念。
+多行规则按最终 source 选择。非空精确映射优先，其次是日志自身的 `multiline_match`。两者都未指定有效规则且 `logging_enable_multiline=true` 时，使用环境变量 JSON 中首个匹配且非空的 glob，最后使用自动规则。空精确映射跳过 glob。环境变量中任一 source glob 编译失败时，记录告警并忽略本次整组配置，保留已有规则。TOML 仅按 source 精确匹配。
+
+容器内文件路径经 mount 映射或受约束的 merged rootfs fallback 转成宿主机路径，再加 `HOST_ROOT`/`/rootfs` 前缀。映射失败拒绝整次配置更新并保留现有任务。容器内 path、宿主机 path 和 tailer recorder key 各有独立用途。
 
 ## 任务与 tailer reconciliation
 
@@ -116,8 +119,8 @@ Cloud Logging 可选元数据默认关闭；开启后按精确白名单作为 fi
 | metadata 从未知变为已知 | 刷新 `task.info`，重新计算 CRD、tags 和 config hash。 |
 | enabled path 集合和 hash 均不变 | 不操作现有 tailer。 |
 | enabled path 集合不变，但规范化 config hash 改变 | 对对应 path 调用异步 `Tailer.UpdateOptions`；不重开文件、不重置 offset。 |
-| enabled path 集合变化，包括新增、删除或首次 disable 活跃 path | 当前实现关闭所有旧 tailer、清空切片，然后立即为所有 enabled path 重建。 |
-| container ID 不再出现在一次成功的 runtime 扫描中 | 从任务表删除，并关闭其全部 tailer。 |
+| enabled path 集合变化 | 保留未变化的 tailer，只新增或关闭对应路径。新路径初始化失败时，下次扫描重试，原有未明确禁用的路径继续采集。 |
+| container ID 从最后一个看到它的 endpoint 的成功扫描结果中消失 | 从任务表删除，并关闭其全部 tailer。 |
 
 path 是任务内 tailer 的身份键。只改 source、service、pipeline、tags、编码、ANSI 或 multiline 等且 path 不变时应走 options 更新；`from_beginning` 对已经打开的文件不做回溯 seek，只影响以后打开的文件。
 
@@ -125,23 +128,18 @@ path 是任务内 tailer 的身份键。只改 source、service、pipeline、tag
 
 ## 当前已知边界，不得固化为目标行为
 
-- enabled path 集合只要变化，未变化的 path 也会被关闭并重建。旧 tailer 异步 drain，新 tailer 不等待其 recorder offset 落盘便可能打开相同文件，存在重复读取或边界不确定性。若修复，应按 path 做 retained/update、added/create、removed/close 的增量 diff，并设计明确交接。
-- path 集合变化不是 failure-atomic：当前实现先关闭全部旧 tailer，再逐个创建新 tailer；任一新路径创建失败都可能留下部分配置甚至零 tailer，且无法自动恢复已关闭的旧任务。修复时应先验证/构建新状态，或提供明确 rollback/重试语义。
-- 非 stdout 路径映射失败时，`newLogConfigs` 当前只记录 warning 并跳过该配置后续的 source、tags 和 multiline 补全，但不会从结果中移除该配置。`createTailer` 随后可能把原始 `cfg.Path` 加上 `HOST_ROOT`/`/rootfs` 后继续尝试，包含 `..` 时可能绕过预期 rootfs 边界。修复时应拒绝该配置，并保证旧任务不被破坏。
-- 已有显式配置或 CRD 配置被删除后，如果容器又被 include/exclude 过滤，`addTask` 当前会在 reconciliation 前提前返回，旧 tailer 可能继续运行。过滤只应决定是否建立默认 stdout，不应让已失效的旧配置永久残留。
-- `Tailer.UpdateOptions` 和 `Single.UpdateOptions` 使用有限容量的非阻塞 channel。channel 满时更新会被丢弃，但当前 coordinator 仍会推进 config hash，后续相同配置不会自动重试。
-- `Single.applyOptions` 会重建 multiline parser，未先 flush 旧 parser 的待聚合内容；任意 options 热更新撞上未 flush 多行缓存时存在丢失风险。
+- 删除路径后重新加入同一路径，仍有可能与此前异步 drain 重叠。保留路径的选项更新会先输出旧 multiline 缓存，再应用最新待处理选项。
 - Annotation-only Update 不触发即时扫描；亚秒级 Running 窗口可能完全避开 runtime 扫描。
 - 同一 Pod 内 container restart 时 Pod phase 可能一直是 Running，当前 Pod Update 条件不一定发出扫描请求，新 container ID 可能要等周期或其他事件扫描。
 - Pod metadata 按 namespace/name 查询，当前未核对 cache 中 Pod UID 与 runtime label 的 Pod UID；同名 Pod 快速重建时，旧容器理论上可能短暂关联到新 Pod 元数据。
-- 空数组 `[]` 和 `null` 当前等价于全部 disable；`[null]` 会在配置补全时触发 nil 解引用。修改解析逻辑时必须把这些输入作为回归用例，不能让用户配置导致采集器 panic。
+- 空数组 `[]` 和 `null` 等价于全部 disable，`[null]` 是无效配置。
 - 上述风险必须在变更说明和测试结论中如实区分。不得用提高 APIServer QPS、无限提高扫描频率、绕过 channel 上限或取消资源边界的方式掩盖日志完整性问题。
 
 ## 并发、关闭与数据边界
 
 - 新 goroutine 必须服从 `datakit.Exit` 或显式 context/channel，并由对应 group 等待；watcher 的 queue、informer、stop channel 和 runtime client 必须有单一所有者且可重复安全地收尾。
 - `requestLoggingScan` 只表达“需要重新扫描”，不携带 Pod 快照。不要依赖事件对象仍存在，也不要把多个触发信号误认为必须执行相同次数的扫描。
-- 任务创建失败必须可在下一次扫描重试，且不得留下不可重试或状态错位的占位任务。过滤、解析失败和全部 disable 的新任务应回滚；tailer 创建失败若保留空任务，后续扫描必须能够再次创建。对于已有任务，“失败不破坏最后一次可用状态”是修改目标；当前 path 全量重建尚不满足该目标。
+- 任务创建失败可在下一次扫描重试。过滤、解析失败和全部 disable 的新任务不写入任务表；已有任务的无效配置更新保留最近已生效的 tailer。
 - 采集数据继续经过现有 `io.Feeder`，保留 category、source、election、pipeline、global tags 和 point 所有权语义。
 - measurement、字段/tag 类型、Annotation/Env/TOML key、默认值、过滤优先级和 metrics 名称/label 都是兼容性接口；变更时同步 sample、measurement、环境变量说明及中英文文档。
 - 不得在日志中输出完整 Annotation、Env 日志配置、Authorization header、token、证书或原始日志载荷；诊断信息只记录必要的资源标识和有界错误原因。

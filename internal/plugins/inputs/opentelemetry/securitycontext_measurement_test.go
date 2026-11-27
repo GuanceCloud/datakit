@@ -31,7 +31,7 @@ func TestSecurityContextMeasurementMatchesProjectedPoints(t *testing.T) {
 
 	eventInfo := (&securityContextEventMeasurement{}).Info()
 	objectInfo := (&securityContextObjectMeasurement{}).Info()
-	assert.Equal(t, point.KeyEvent, eventInfo.Cat)
+	assert.Equal(t, point.SecurityLogging, eventInfo.Cat)
 	assert.Equal(t, point.CustomObject, objectInfo.Cat)
 	assertPointDescribedByMeasurement(t, batch.events[0], eventInfo)
 	assertPointDescribedByMeasurement(t, batch.objects[0], objectInfo)

@@ -190,6 +190,14 @@ describe('RunInfo', () => {
     expect(screen.getByText(/"feed_total":1000/)).toBeInTheDocument();
   });
 
+  it('displays the security log category as SL', () => {
+    renderRunInfo({ datakit: { version: '2.0.0' }, datakitStat: {
+      enabled_input_list: {}, inputs_status: { audit: { category: 'security_logging' } },
+    } });
+    const row = JSON.parse(screen.getByText(/"name":"audit"/).textContent!);
+    expect(row.dataType).toBe('SL');
+  });
+
   it('supports legacy enabled_inputs data and unknown categories', () => {
     renderRunInfo({
       datakit: {

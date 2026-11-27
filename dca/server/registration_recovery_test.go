@@ -59,7 +59,7 @@ func TestRegistrationKeepsOwnerWhenStoredStatusIsOffline(t *testing.T) {
 func TestKeepaliveRepliesBeforeDatabaseWrite(t *testing.T) {
 	db := withTestDatakitDB(t)
 	replaceManagerState(t, make(chan *Client, 10), make(chan *Client, 10),
-		map[string]*Client{}, map[string]chan *websocket.Conn{})
+		map[string]*Client{}, map[string]*pendingWebsocketConn{})
 	startTestManager(t)
 
 	gin.SetMode(gin.TestMode)

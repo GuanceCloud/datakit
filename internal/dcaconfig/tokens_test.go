@@ -28,7 +28,7 @@ func TestDatawayConfigRoundTrip(t *testing.T) {
 		require.NoError(t, err)
 		require.NotEmpty(t, view.Revision)
 		require.Contains(t, view.Content, Mask)
-		require.NotContains(t, view.Content, "secret-")
+		require.NotRegexp(t, `secret-(one|two|escaped|legacy|%26one|bom)`, view.Content)
 		saved, err := Merge(view.Content+"\n# edited", config, view.Revision)
 		require.NoError(t, err)
 		require.Equal(t, config+"\n# edited", saved)
@@ -147,4 +147,45 @@ func TestEscapedPlaceholder(t *testing.T) {
 	got, err := Merge(edit.Config, current, "")
 	require.NoError(t, err)
 	require.Equal(t, current, got)
+}
+
+func TestTokenPreviewMerge(t *testing.T) {
+	const token = "tkn_12c6abcd01234567890123456789f153"
+	const preview = "tkn_12c6******f153"
+	const config = `dataway.token = 'TOKEN'
+dataway.urls = ['https://example.invalid?token=TOKEN']
+aggregator.endpoints = ['https://example.invalid?token=TOKEN']`
+	current := strings.ReplaceAll(config, "TOKEN", token)
+	view, err := Read(current)
+	require.NoError(t, err)
+	require.Equal(t, strings.ReplaceAll(config, "TOKEN", preview), view.Content)
+	for _, placeholder := range []string{preview, Mask} {
+		edit := strings.ReplaceAll(config, "TOKEN", placeholder)
+		require.True(t, Edit{Config: edit}.NeedsMerge())
+		got, err := Merge(edit, current, view.Revision)
+		require.NoError(t, err)
+		require.Equal(t, current, got)
+	}
+
+	rotated := strings.Replace(view.Content, preview, "replacement", 1)
+	got, err := Merge(rotated, current, view.Revision)
+	require.NoError(t, err)
+	require.Equal(t, strings.Replace(current, token, "replacement", 1), got)
+	_, err = Merge(strings.Replace(view.Content, "f153", "f154", 1), current, view.Revision)
+	require.ErrorIs(t, err, ErrUnmatched)
+}
+
+func TestReorderTokenPreviewsOnSameEndpoint(t *testing.T) {
+	const first = "tkn_12c6privatevaluef153"
+	const second = "tkn_abcdprivatevalue2026"
+	config := func(a, b string) string {
+		return "dataway.urls = ['https://a?token=" + a + "', 'https://a?token=" + b + "']"
+	}
+	current := config(first, second)
+	swapped := config("tkn_abcd******2026", "tkn_12c6******f153")
+	got, err := Merge(swapped, current, "")
+	require.NoError(t, err)
+	require.Equal(t, config(second, first), got)
+	_, err = Merge(strings.Replace(swapped, "https://a", "https://b", 1), current, "")
+	require.ErrorIs(t, err, ErrUnmatched)
 }

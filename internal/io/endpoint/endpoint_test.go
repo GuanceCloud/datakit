@@ -71,7 +71,8 @@ func TestRetryLogsExcludeCredentials(t *T.T) {
 		assert.Equal(t, "test-query-secret", r.URL.Query().Get("token"))
 		return nil, errors.New("test-transport-secret")
 	})
-	ep := EndPoint{maxRetryCount: 2, httpCli: &http.Client{Transport: transport}}
+	ep := EndPoint{maxRetryCount: 2}
+	ep.httpCli.Store(&http.Client{Transport: transport})
 	_, err = ep.SendReq(req)
 	require.EqualError(t, err, "all-retry-failed")
 	require.Equal(t, 2, attempts)

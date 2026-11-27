@@ -277,4 +277,22 @@ java -javaagent:/path/to/agent.jar \
 
 默认 message 字段最大 500KB，超出部分会截断，tag 最大 32KB。
 
+#### Beacon 安全日志 {#beacon-security}
+
+Beacon schema v2 的安全发现通过 OTLP Logs 写入 `SL::beacon_security`。升级前，这些记录位于 `E::event`，使用 `df_source=beacon_security` 筛选。新日志的 source 和 measurement 均为 `beacon_security`。DataKit 提取 `event_name`、`rule` 等筛选 tag 以及 `instance_id`、`observed_at`、`fingerprint_version`、`precision` 等 field。`attack_evidence`、`sink` 和可选的 `request` 分别保存为紧凑 JSON 字符串 field。Point 时间取 LogRecord 原生 `time_unix_nano`，有效范围为 1 至 9223372036854775807 纳秒。
+
+| 存储位置 | SIEM 字段 |
+| --- | --- |
+| Point 时间 | `time` |
+| Tag | `event_class`、`source`、`service`、`tenant_id`、`action`、`target_type`、`outcome`、`status`、`severity` |
+| 字符串 field | `event_id`、`actor`、`ip`、`target`、`message` |
+
+LogRecord 的字符串 Body 必须是一个紧凑单行 JSON 对象，顶层保留 `schema_version=2` 和 `source`。生产端将时间写入 `time_unix_nano`，将本次发生的 ID 写入字符串属性 `event_id`。两者均为必填，缺失时拒收。对于其余校验均通过的 finding，DataKit 容许 Body 额外携带 `observed_at`、`occurrence_id`、`event_id` 及已废弃的 `server_span_id`、`current_span_id`。这些键只随原文保存在 `message` 中，即使值冲突也不参与时间、标识和 span 映射。SBOM 仅容许额外的 `observed_at`，组装与去重时忽略它。SIEM 外层封装仍会被拒收。
+
+`message` 逐字节保留收到的 Body。`event_id` 和用于查询的 `occurrence_id` 均取 LogRecord 属性 `event_id`。`observed_at` 由原生纳秒时间格式化为 UTC。`action` 和 `target` 分别取 `rule` 和 `finding_id`。服务和租户取 Resource 的 `service.name`、`tenant.id`，租户缺省为 `default`。`actor` 和 `ip` 默认为空字符串。
+
+SBOM 按 `instance_id` 和原生事件时间组装，同轮分片共用该时间。`CO::tracing_service` 的 `event_ids` 是按分片序号排列的 JSON 数组字符串，保存生产端上报的标识。Feed 失败会向生产端返回可重试错误；在分片缓存的时间和容量限制内，仅重传失败请求即可再次投递。成功确认的新轮次会抑制同一实例的较旧清单。
+
+可按 `service`、`env`、`rule` 和 `attack_evidence_status` 筛选，再用 `runtime_id` 关联同一实例的 `CO::tracing_service` 依赖清单。`finding_id` 用于聚合同一发现，`occurrence_id` 标识一次发生。`trace_id` 由发送端提供时可用于关联链路。处理这些日志的本地 Pipeline 脚本位于 `pipeline/security_logging/beacon_security.p`。
+
 :material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

@@ -27,23 +27,48 @@ type securityContextIdentity struct {
 	tags      map[string]string
 }
 
+// Wait for an outstanding Feed for this instance before checking its watermark.
+// Other instances can assemble and deliver while the feeder is busy.
+func (p *securityContextProcessor) handleInventory(record *securityContextRecord, ipt *Input, remoteIP string, onInventory func(*point.Point, securityContextInventoryKey) bool) error {
+	id := record.envelope.InstanceID
+	p.mu.Lock()
+	for p.feeding[id] != nil {
+		done := p.feeding[id]
+		p.mu.Unlock()
+		<-done
+		p.mu.Lock()
+	}
+	pt, key, err := p.securityContextObjectPoint(record, ipt, remoteIP)
+	if pt == nil {
+		p.mu.Unlock()
+		return err
+	}
+	digest := p.assemblies[*key].mergedDigest
+	done := make(chan struct{})
+	p.feeding[id] = done
+	p.mu.Unlock()
+
+	delivered := onInventory(pt, *key)
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if delivered {
+		p.ackInventoryLocked(*key, record.timestamp, digest)
+	}
+	delete(p.feeding, id)
+	close(done)
+	return nil
+}
+
 func (p *securityContextProcessor) securityContextObjectPoint(record *securityContextRecord, ipt *Input, remoteIP string) (*point.Point, *securityContextInventoryKey, error) {
 	identity, err := securityContextIdentityFromRecord(record)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	var completedKey *securityContextInventoryKey
-	var pendingPoint *point.Point
-	record, completedKey, pendingPoint, err = p.addInventoryPart(record, identity.objectKey)
+	record, completedKey, err := p.addInventoryPart(record, identity.objectKey)
 	if err != nil {
 		return nil, nil, err
-	}
-	if pendingPoint != nil {
-		if claimed := p.claimInventory(*completedKey); claimed != nil {
-			return claimed, completedKey, nil
-		}
-		return nil, nil, nil
 	}
 	if record == nil {
 		return nil, nil, nil
@@ -53,7 +78,8 @@ func (p *securityContextProcessor) securityContextObjectPoint(record *securityCo
 	kvs := point.NewTags(identity.tags).
 		Add(securityContextObjectFieldDependencies, string(record.canonical)).
 		Add(securityContextFieldSchemaVersion, int64(record.envelope.SchemaVersion)).
-		Add(securityContextFieldObservedAt, record.envelope.ObservedAt).
+		Add(securityContextObjectFieldEventIDs, record.inventoryIDs).
+		Add(securityContextFieldObservedAt, record.timestamp.Format(time.RFC3339Nano)).
 		Add(securityContextObjectFieldStartedAt, record.envelope.StartedAt).
 		Add(securityContextObjectFieldUptimeMS, *record.envelope.UptimeMS).
 		Add(securityContextObjectFieldComponents, int64(len(dependencies)))
@@ -63,15 +89,8 @@ func (p *securityContextProcessor) securityContextObjectPoint(record *securityCo
 	securityContextAddCollectorTags(&kvs, remoteIP)
 	pt := point.NewPoint(securityContextObjectClass, kvs,
 		append(point.DefaultObjectOptions(), point.WithTime(record.timestamp))...)
-	claimed, err := p.storePendingInventory(*completedKey, pt, len(record.canonical))
-	if err != nil {
-		return nil, nil, err
-	}
 	securityContextPoints.WithLabelValues(point.CustomObject.String(), "generated").Inc()
-	if claimed == nil {
-		return nil, nil, nil
-	}
-	return claimed, completedKey, nil
+	return pt, completedKey, nil
 }
 
 func securityContextIdentityFromRecord(record *securityContextRecord) (securityContextIdentity, error) {
@@ -131,8 +150,12 @@ func securityContextIdentityFromRecord(record *securityContextRecord) (securityC
 	}, nil
 }
 
+// securityContextObjectStateOverhead approximates the fixed part of a
+// securityContextObjectState beyond its digest and observed key.
+const securityContextObjectStateOverhead = sha256.Size + 32
+
 func (p *securityContextProcessor) recalculateObjectSizeLocked(state *securityContextObjectState) {
 	p.objectSize -= state.bytes
-	state.bytes = len(state.observedKey) + sha256.Size + 32
+	state.bytes = len(state.observedKey) + securityContextObjectStateOverhead
 	p.objectSize += state.bytes
 }

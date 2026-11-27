@@ -1,3 +1,5 @@
+# DataKit pprof dependency patch
+
 This directory carries a DataKit patch on top of
 `github.com/google/pprof v0.0.0-20230705174524-200ffdc848b8` for issue #3365.
 
@@ -12,8 +14,10 @@ a small delta cannot retain discarded slots from the parser's location pool.
 Parsing and copying allocate label maps only when the corresponding labels or
 units exist. Empty unit entries are not required by the serialized profile format.
 
-DataKit uses `MergeOwned` only when the next baseline is stored as independent
-Protobuf bytes. Static Go pull retains its parsed next baseline and uses `Merge`.
+After issue #3389, Kubernetes discovery uploads raw snapshots and no longer
+uses either profile merge entry point. Static Go pull retains its parsed next
+baseline and uses `Merge`. The owned merge patch and its dependency regression
+tests remain available; do not use it with a retained parsed baseline.
 
 Preserve these changes when updating this dependency or regenerating vendor.
 The consuming merge entry point should be kept separate from upstream `Merge`;

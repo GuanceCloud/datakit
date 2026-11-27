@@ -21,6 +21,7 @@ import (
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/git"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs"
+	"golang.org/x/mod/semver"
 )
 
 var l = logger.DefaultSLogger("export")
@@ -163,6 +164,12 @@ type Params struct {
 
 	ic             *installCmd
 	templateDelims [2]string
+}
+
+// VersionAtLeast selects instructions for the DataKit release being documented.
+func (p *Params) VersionAtLeast(minimum string) bool {
+	version, _, _ := strings.Cut(p.Version, "-")
+	return semver.Compare("v"+version, "v"+minimum) >= 0
 }
 
 func defaultParams(opt *exportOptions) *Params {

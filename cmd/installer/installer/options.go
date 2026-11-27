@@ -6,6 +6,7 @@
 package installer
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -149,92 +150,51 @@ type InstallerArgs struct {
 	DistDatakitURL string
 }
 
+func (args *InstallerArgs) artifactBaseURL() (*url.URL, error) {
+	raw := args.DistBaseURL
+	if raw == "" {
+		raw = args.DataKitBaseURL
+	}
+	if !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
+		raw = "https://" + raw
+	}
+	base, err := url.Parse(raw)
+	if err != nil {
+		return nil, errors.New("invalid installer base URL")
+	}
+	return base, nil
+}
+
 func (args *InstallerArgs) UpdateDownloadURLs() error {
-	var (
-		prefix   = "https://"
-		baseURL  = args.DataKitBaseURL
-		brandURL = args.BrandURL
-		err      error
-	)
-
-	if args.DistBaseURL != "" {
-		baseURL = args.DistBaseURL
-		if strings.HasPrefix(args.DistBaseURL, "http") {
-			prefix = "" // clear prefix
-		}
-	}
-
-	if _, err = url.Parse(baseURL); err != nil {
-		return fmt.Errorf("%q can not parse to URL: %w", baseURL, err)
-	}
-
-	if args.DistDataURL, err = url.JoinPath(prefix+baseURL, "data.tar.gz"); err != nil {
+	base, err := args.artifactBaseURL()
+	if err != nil {
 		return err
 	}
+	platform := runtime.GOOS + "-" + runtime.GOARCH
+	archive := "-" + platform + "-" + args.DataKitVersion + ".tar.gz"
+	args.DistDataURL = base.JoinPath("data.tar.gz").String()
+	args.DistDatakitURL = base.JoinPath("datakit" + archive).String()
+	args.DistDatakitLiteURL = base.JoinPath("datakit_lite" + archive).String()
+	args.DistDatakitELinkerURL = base.JoinPath("datakit_elinker" + archive).String()
+	args.DistDatakitAPMInjectURL = base.JoinPath("datakit-apm-inject" + archive).String()
+	args.DistDatakitAPMInjPHPLibURL = base.JoinPath("ddtrace-lib/dd-trace-php/").String()
 
-	upgraderName := fmt.Sprintf("%s-%s-%s", upgrader.BuildBinName, runtime.GOOS, runtime.GOARCH)
+	upgraderName := upgrader.BuildBinName + "-" + platform
 	args.DistDkUpgraderFallbackURL = ""
 	if args.DataKitVersion != "" {
-		if args.DistDkUpgraderFallbackURL, err = url.JoinPath(prefix+baseURL, upgraderName+".tar.gz"); err != nil {
-			return err
-		}
+		args.DistDkUpgraderFallbackURL = base.JoinPath(upgraderName + ".tar.gz").String()
 		upgraderName += "-" + args.DataKitVersion
 	}
-	if args.DistDkUpgraderURL, err = url.JoinPath(prefix+baseURL, upgraderName+".tar.gz"); err != nil {
-		return err
-	}
+	args.DistDkUpgraderURL = base.JoinPath(upgraderName + ".tar.gz").String()
 
-	if args.DistDatakitURL, err = url.JoinPath(prefix+baseURL,
-		fmt.Sprintf("datakit-%s-%s-%s.tar.gz",
-			runtime.GOOS,
-			runtime.GOARCH,
-			args.DataKitVersion)); err != nil {
-		return err
-	}
-
-	if args.DistDatakitLiteURL, err = url.JoinPath(prefix+baseURL,
-		fmt.Sprintf("datakit_lite-%s-%s-%s.tar.gz",
-			runtime.GOOS,
-			runtime.GOARCH,
-			args.DataKitVersion)); err != nil {
-		return err
-	}
-
-	if args.DistDatakitELinkerURL, err = url.JoinPath(prefix+baseURL,
-		fmt.Sprintf("datakit_elinker-%s-%s-%s.tar.gz",
-			runtime.GOOS,
-			runtime.GOARCH,
-			args.DataKitVersion)); err != nil {
-		return err
-	}
-
-	if args.DistDatakitAPMInjectURL, err = url.JoinPath(prefix+baseURL,
-		fmt.Sprintf("datakit-apm-inject-%s-%s-%s.tar.gz",
-			runtime.GOOS,
-			runtime.GOARCH,
-			args.DataKitVersion)); err != nil {
-		return err
-	}
-
-	if args.DistDatakitAPMInjJavaLibURL, err = url.JoinPath(prefix+brandURL,
-		"dd-image/dd-java-agent.jar"); err != nil {
-		return err
-	}
-
-	if args.DistDatakitAPMInjPHPLibURL, err = url.JoinPath(prefix+baseURL,
-		"ddtrace-lib/dd-trace-php/"); err != nil {
-		return err
-	}
-
-	// 如果命令行传入 -installer_base_url，则表明是离线安装，此刻离线的 java ddtrace 库地址
-	// 是用户自己本地下载的，根据已有[文档](https://docs.guance.com/datakit/datakit-offline-install/#offline-advanced)，
-	// 这个目录是 *apm_lib*，故此处调整一下 lib 的路径。
 	if args.DistBaseURL != "" {
-		if args.DistDatakitAPMInjJavaLibURL, err = url.JoinPath(prefix+args.DistBaseURL, "apm_lib/dd-java-agent.jar"); err != nil {
-			return err
+		args.DistDatakitAPMInjJavaLibURL = base.JoinPath("apm_lib/dd-java-agent.jar").String()
+	} else {
+		args.DistDatakitAPMInjJavaLibURL, err = url.JoinPath("https://"+args.BrandURL, "dd-image/dd-java-agent.jar")
+		if err != nil {
+			return errors.New("invalid Java agent base URL")
 		}
 	}
-
 	return nil
 }
 

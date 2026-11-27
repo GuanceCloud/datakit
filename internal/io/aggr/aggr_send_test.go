@@ -304,6 +304,7 @@ func TestSendTailSamplingPackageFallsBackFromZstdV2(t *testing.T) {
 		require.NoError(t, err)
 		packet := &aggregate.DataPacket{}
 		require.NoError(t, packet.Unmarshal(body))
+		assert.Equal(t, strconv.FormatInt(packet.TraceStartTimeUnixNano, 10), r.Header.Get("X-EdgeFlow-Trace-Start-Ns"))
 		received <- receivedRequest{
 			path:        r.URL.Path,
 			token:       r.URL.Query().Get("token"),

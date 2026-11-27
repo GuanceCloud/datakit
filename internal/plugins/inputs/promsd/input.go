@@ -37,9 +37,7 @@ type Input struct {
 
 	Tags map[string]string `toml:"tags"`
 
-	pauseChan      chan bool
-	isPaused       bool
-	isWorkerActive bool
+	pauseChan chan bool
 
 	feeder  dkio.Feeder
 	tagger  datakit.GlobalTagger
@@ -65,17 +63,26 @@ func (ipt *Input) ElectionEnabled() bool {
 func (ipt *Input) Run() {
 	ipt.logger = logger.SLogger(inputName + "/" + ipt.Source)
 	ipt.logger.Info("promsd input started")
-	ipt.setup()
+	setupErr := ipt.setup()
+	if setupErr != nil {
+		ipt.logger.Warnf("invalid promsd config: %s", setupErr)
+	}
 
-	var ctx context.Context
+	g := goroutine.G(inputName + "/" + ipt.Source)
+	var paused bool
 	var cancel context.CancelFunc
-	scraperChan := make(chan scraper, 10)
 
 	for {
-		if !ipt.isPaused && !ipt.isWorkerActive {
+		if setupErr == nil && !paused && cancel == nil {
+			// A reloaded input can receive its election role before Run.
+			select {
+			case paused = <-ipt.pauseChan:
+				continue
+			default:
+			}
+			var ctx context.Context
 			ctx, cancel = context.WithCancel(context.Background())
-			ipt.startWorker(ctx, scraperChan)
-			ipt.isWorkerActive = true
+			ipt.startWorker(ctx, g)
 		}
 
 		select {
@@ -93,16 +100,19 @@ func (ipt *Input) Run() {
 			ipt.logger.Info("promsd input stopped")
 			return
 
-		case ipt.isPaused = <-ipt.pauseChan:
-			if ipt.isPaused && cancel != nil {
+		case paused = <-ipt.pauseChan:
+			if paused && cancel != nil {
 				cancel()
-				ipt.isWorkerActive = false
+				cancel = nil
 			}
 		}
 	}
 }
 
-func (ipt *Input) setup() {
+func (ipt *Input) setup() error {
+	if ipt.Scrape == nil {
+		return fmt.Errorf("scrape config is required")
+	}
 	if ipt.HTTPSD != nil {
 		ipt.HTTPSD.RefreshInterval = config.ProtectedInterval(minRefreshInterval, maxRefreshInterval, ipt.HTTPSD.RefreshInterval)
 		ipt.HTTPSD.SetLogger(ipt.logger)
@@ -115,16 +125,17 @@ func (ipt *Input) setup() {
 		ipt.FileSD.RefreshInterval = config.ProtectedInterval(minRefreshInterval, maxRefreshInterval, ipt.FileSD.RefreshInterval)
 		ipt.FileSD.SetLogger(ipt.logger)
 	}
+	return ipt.Scrape.setupRelabelConfigs()
 }
 
-func (ipt *Input) startWorker(ctx context.Context, scraperChan chan scraper) {
+func (ipt *Input) startWorker(ctx context.Context, g *goroutine.Group) {
 	promOptions, err := ipt.buildPromOptions()
 	if err != nil {
 		ipt.logger.Warnf("failed to build prom options: %s", err)
 		return
 	}
 
-	g := goroutine.G(inputName + "/" + ipt.Source)
+	scraperChan := make(chan scraper, 10)
 
 	for i := 0; i < workerCount; i++ {
 		workerName := fmt.Sprintf("worker-%d", i)
@@ -143,36 +154,33 @@ func (ipt *Input) startWorker(ctx context.Context, scraperChan chan scraper) {
 }
 
 func (ipt *Input) startServiceDiscovery(ctx context.Context, g *goroutine.Group, promOptions []promscrape.Option, scraperChan chan scraper) {
+	// Each election term owns its discovery cache and scraper tasks.
 	if ipt.HTTPSD != nil {
+		sd := *ipt.HTTPSD
 		g.Go(func(_ context.Context) error {
-			ipt.HTTPSD.StartScraperProducer(ctx, ipt.Scrape, promOptions, scraperChan)
+			sd.StartScraperProducer(ctx, ipt.Scrape, promOptions, scraperChan)
 			return nil
 		})
 	}
 
 	if ipt.ConsulSD != nil {
+		sd := *ipt.ConsulSD
 		g.Go(func(_ context.Context) error {
-			ipt.ConsulSD.StartScraperProducer(ctx, ipt.Scrape, promOptions, scraperChan)
+			sd.StartScraperProducer(ctx, ipt.Scrape, promOptions, scraperChan)
 			return nil
 		})
 	}
 
 	if ipt.FileSD != nil {
+		sd := *ipt.FileSD
 		g.Go(func(_ context.Context) error {
-			ipt.FileSD.StartScraperProducer(ctx, ipt.Scrape, promOptions, scraperChan)
+			sd.StartScraperProducer(ctx, ipt.Scrape, promOptions, scraperChan)
 			return nil
 		})
 	}
 }
 
 func (ipt *Input) buildPromOptions() ([]promscrape.Option, error) {
-	if ipt.Scrape == nil {
-		return nil, fmt.Errorf("scrape config is required")
-	}
-	if err := ipt.Scrape.setupRelabelConfigs(); err != nil {
-		return nil, err
-	}
-
 	var globalTags map[string]string
 	if ipt.Election {
 		globalTags = ipt.tagger.ElectionTags()
@@ -252,7 +260,6 @@ func init() {
 		return &Input{
 			Source:    "not-set",
 			Election:  true,
-			isPaused:  false,
 			pauseChan: make(chan bool, 8),
 			Tags:      make(map[string]string),
 			feeder:    dkio.DefaultFeeder(),

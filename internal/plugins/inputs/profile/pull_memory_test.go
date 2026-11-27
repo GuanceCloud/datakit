@@ -8,11 +8,11 @@ package profile
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,14 +27,14 @@ import (
 func TestGoPullQueuesPrecomputedMetrics(t *testing.T) {
 	data, err := os.ReadFile("metrics/testdata/delta-heap.pprof")
 	require.NoError(t, err)
-	testGoPullQueuesPrecomputedMetrics(t, data, 0)
+	testGoPullQueuesPrecomputedMetrics(t, data)
 }
 
 func TestGoPullLargeHeapQueuesPrecomputedMetrics(t *testing.T) {
-	testGoPullQueuesPrecomputedMetrics(t, writeTestProfile(t, largeHeapProfile(26000)), 2000000)
+	testGoPullQueuesPrecomputedMetrics(t, writeTestProfile(t, largeHeapProfile(26000)))
 }
 
-func testGoPullQueuesPrecomputedMetrics(t *testing.T, data []byte, fieldLimit int) {
+func testGoPullQueuesPrecomputedMetrics(t *testing.T, data []byte) {
 	t.Helper()
 	queuePath := t.TempDir()
 	queue, err := diskcache.Open(diskcache.WithPath(queuePath), diskcache.WithBatchSize(1))
@@ -45,14 +45,13 @@ func testGoPullQueuesPrecomputedMetrics(t *testing.T, data []byte, fieldLimit in
 		diskQueue = previousQueue
 		require.NoError(t, queue.Close())
 	})
-	current, _, err := parseBoundedProfile(data, 32*MiB, fieldLimit)
+	current, err := pprofile.ParseData(data)
 	require.NoError(t, err)
 	current.TimeNanos += int64(10 * time.Minute)
 	advanceHeapAllocations(current)
 	responses := [][]byte{data, writeTestProfile(t, current)}
 	profiler := &GoProfiler{
-		URL: "http://profile.test", input: DefaultInput(), validateResponse: true,
-		deltaCache: newProfileDeltaCache(32 * MiB), maxProfileFields: fieldLimit,
+		URL: "http://profile.test", input: DefaultInput(),
 	}
 	require.NoError(t, profiler.init())
 	responseIndex := 0
@@ -174,56 +173,32 @@ func compareOwnedDelta(t *testing.T, previous, current *pprofile.Profile, types 
 }
 
 func TestGoPullBaselineAcrossThreeCollections(t *testing.T) {
-	for _, kubernetes := range []bool{false, true} {
-		t.Run(fmt.Sprint(kubernetes), func(t *testing.T) {
-			profiler := &GoProfiler{URL: "http://profile.test", input: DefaultInput()}
-			if kubernetes {
-				profiler.validateResponse = true
-				profiler.deltaCache = newProfileDeltaCache(32 * MiB)
-			}
-			require.NoError(t, profiler.init())
-			var snapshots []*pprofile.Profile
-			profiler.client.Transport = profileRoundTripper(func(*http.Request) (*http.Response, error) {
-				current := deltaTestProfile(uint64(100 * len(snapshots)))
-				current.TimeNanos = int64(len(snapshots)+1) * int64(time.Second)
-				current.Sample[0].Value[0] += int64(len(snapshots)) * 3
-				snapshots = append(snapshots, current)
-				data := writeTestProfile(t, current)
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(data))}, nil
-			})
-			for index := 0; index < 3; index++ {
-				data, err := profiler.pullProfileItem(context.Background(), "heap", profileConfigMap["heap"], time.Second)
-				require.NoError(t, err)
-				if index == 0 {
-					require.Nil(t, data)
-					continue
-				}
-				want, err := getDeltaProfile(snapshots[index-1].Copy(), snapshots[index].Copy(), profileConfigMap["heap"].deltaValues)
-				require.NoError(t, err)
-				want.TimeNanos = snapshots[index].TimeNanos
-				want.DurationNanos = int64(time.Second)
-				got, err := pprofile.ParseData(data.buf.Bytes())
-				require.NoError(t, err)
-				require.Equal(t, writeTestProfile(t, want), writeTestProfile(t, got))
-			}
-		})
+	profiler := &GoProfiler{URL: "http://profile.test", input: DefaultInput()}
+	require.NoError(t, profiler.init())
+	var snapshots []*pprofile.Profile
+	profiler.client.Transport = profileRoundTripper(func(*http.Request) (*http.Response, error) {
+		current := deltaTestProfile(uint64(100 * len(snapshots)))
+		current.TimeNanos = int64(len(snapshots)+1) * int64(time.Second)
+		current.Sample[0].Value[0] += int64(len(snapshots)) * 3
+		snapshots = append(snapshots, current)
+		data := writeTestProfile(t, current)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(data))}, nil
+	})
+	for index := 0; index < 3; index++ {
+		data, err := profiler.pullProfileItem(context.Background(), "heap", profileConfigMap["heap"], time.Second)
+		require.NoError(t, err)
+		if index == 0 {
+			require.Nil(t, data)
+			continue
+		}
+		want, err := getDeltaProfile(snapshots[index-1].Copy(), snapshots[index].Copy(), profileConfigMap["heap"].deltaValues)
+		require.NoError(t, err)
+		want.TimeNanos = snapshots[index].TimeNanos
+		want.DurationNanos = int64(time.Second)
+		got, err := pprofile.ParseData(data.buf.Bytes())
+		require.NoError(t, err)
+		require.Equal(t, writeTestProfile(t, want), writeTestProfile(t, got))
 	}
-}
-
-func TestProfileDeltaCacheOwnsCapacity(t *testing.T) {
-	owner := new(GoProfiler)
-	cache := newProfileDeltaCache(1024 + profileDeltaEntryOverhead)
-	tooLarge := make([]byte, 8, 2048)
-	require.Nil(t, cache.exchange(owner, "heap", tooLarge))
-	require.Zero(t, cache.used)
-	data := make([]byte, 8, 1024)
-	require.Nil(t, cache.exchange(owner, "heap", data))
-	require.EqualValues(t, 1024+profileDeltaEntryOverhead, cache.used)
-	entry := cache.entries[profileDeltaKey{owner: owner, kind: "heap"}].Value.(profileDeltaEntry)
-	require.Same(t, &data[0], &entry.data[0], "cache must take ownership without copying")
-	cache.release(owner)
-	require.Zero(t, cache.used)
-	require.Empty(t, cache.entries)
 }
 
 func TestProfileMetricExtractionCancellation(t *testing.T) {
@@ -327,8 +302,7 @@ func TestGoPullMetricsCanBeDisabled(t *testing.T) {
 			data, err := os.ReadFile("metrics/testdata/" + name)
 			require.NoError(t, err)
 			profiler := &GoProfiler{
-				URL: "http://profile.test", input: DefaultInput(), validateResponse: true,
-				deltaCache: newProfileDeltaCache(32 * MiB),
+				URL: "http://profile.test", input: DefaultInput(),
 			}
 			profiler.input.GenerateMetrics = false
 			require.NoError(t, profiler.init())
@@ -366,4 +340,48 @@ func TestOwnedMergeDoesNotPinUnusedLocationSlots(t *testing.T) {
 	require.NotSame(t, oldSlot, &got.Sample[0].Location[0], "survivors must not retain the parser's pool of discarded stack slots")
 	require.Equal(t, len(got.Sample[0].Location), cap(got.Sample[0].Location))
 	require.NoError(t, got.CheckValid())
+}
+
+func largeHeapProfile(sampleCount int) *pprofile.Profile {
+	parsed := &pprofile.Profile{
+		TimeNanos: time.Unix(1700000000, 0).UnixNano(),
+		SampleType: []*pprofile.ValueType{
+			{Type: "alloc_objects", Unit: "count"}, {Type: "alloc_space", Unit: "bytes"},
+			{Type: "inuse_objects", Unit: "count"}, {Type: "inuse_space", Unit: "bytes"},
+		},
+	}
+	for index := 0; index < 24; index++ {
+		function := &pprofile.Function{ID: uint64(index + 1), Name: strings.Repeat("sharedSymbol", 100), Filename: "service.go"}
+		location := &pprofile.Location{ID: uint64(index + 1), Line: []pprofile.Line{{Function: function, Line: int64(index + 1)}}}
+		parsed.Function = append(parsed.Function, function)
+		parsed.Location = append(parsed.Location, location)
+	}
+	for index := 0; index < sampleCount; index++ {
+		locations := append([]*pprofile.Location(nil), parsed.Location...)
+		value := index
+		for position := 0; position < 4; position++ {
+			locations[position] = parsed.Location[value%24]
+			value /= 24
+		}
+		parsed.Sample = append(parsed.Sample, &pprofile.Sample{
+			Location: locations, Value: []int64{1 << 20, 1 << 30, 0, 0},
+			NumLabel: map[string][]int64{"bytes": {64}},
+		})
+	}
+	parsed.Sample[0].Value[2], parsed.Sample[0].Value[3] = 1, 64
+	return parsed
+}
+
+func advanceHeapAllocations(parsed *pprofile.Profile) int64 {
+	var size int64
+	for _, sample := range parsed.Sample {
+		blockSize := int64(64)
+		if values := sample.NumLabel["bytes"]; len(values) > 0 && values[0] > 0 {
+			blockSize = values[0]
+		}
+		sample.Value[0]++
+		sample.Value[1] += blockSize
+		size += blockSize
+	}
+	return size
 }

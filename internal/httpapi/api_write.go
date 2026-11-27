@@ -82,58 +82,35 @@ func apiWrite(c http.ResponseWriter, req *http.Request, x ...interface{}) (inter
 }
 
 func HandleWriteBody(body []byte, encTyp point.Encoding, opts ...point.Option) ([]*point.Point, error) {
+	return HandleWriteBodyForCategory(point.UnknownCategory, body, encTyp, opts...)
+}
+
+// HandleWriteBodyForCategory keeps security log payloads out of decoder diagnostics.
+func HandleWriteBodyForCategory(cat point.Category, body []byte, encTyp point.Encoding, opts ...point.Option) ([]*point.Point, error) {
+	var kind *uhttp.HttpError
 	switch encTyp {
-	case point.JSON, point.PBJSON:
-		dec := point.GetDecoder(point.WithDecEncoding(point.JSON))
-		defer point.PutDecoder(dec)
-
-		if pts, err := dec.Decode(body, opts...); err != nil {
-			l.Warnf("dec.Decode: %s", err.Error())
-
-			return nil, uhttp.Errorf(ErrInvalidJSONPoint, "%s", err)
-		} else {
-			return pts, nil
-		}
-
-	case point.Protobuf:
-		dec := point.GetDecoder(
-			point.WithDecEncoding(point.Protobuf),
-
-			// do NOT enable easyproto for memory safe.
-			point.WithDecEasyproto(false),
-		)
-
-		defer point.PutDecoder(dec)
-
-		pts, err := dec.Decode(body, opts...)
-		if err != nil {
-			l.Warnf("dec.Decode: %s", err.Error())
-			return nil, uhttp.Errorf(ErrInvalidProtobufPoint, "%s", err)
-		}
-		return pts, nil
-
 	case point.LineProtocol:
-		dec := point.GetDecoder(point.WithDecEncoding(point.LineProtocol))
-		defer point.PutDecoder(dec)
-
-		pts, err := dec.Decode(body, opts...)
-		if err != nil {
-			l.Warnf("dec.Decode: %s", err.Error())
-			return nil, uhttp.Errorf(ErrInvalidLinePoint, "%s", err)
-		}
-		return pts, nil
-
+		kind = ErrInvalidLinePoint
+	case point.JSON, point.PBJSON:
+		encTyp, kind = point.JSON, ErrInvalidJSONPoint
+	case point.Protobuf:
+		kind = ErrInvalidProtobufPoint
 	default:
-		dec := point.GetDecoder(point.WithDecEncoding(point.LineProtocol))
-		defer point.PutDecoder(dec)
-
-		pts, err := dec.Decode(body, opts...)
-		if err != nil {
-			l.Warnf("dec.Decode: %s", err.Error())
-			return nil, uhttp.Errorf(ErrInvalidLinePoint, "%s", err)
-		}
+		encTyp, kind = point.LineProtocol, ErrInvalidLinePoint
+	}
+	// Keep protobuf decoding memory-safe.
+	dec := point.GetDecoder(point.WithDecEncoding(encTyp), point.WithDecEasyproto(false))
+	defer point.PutDecoder(dec)
+	pts, err := dec.Decode(body, opts...)
+	if err == nil {
 		return pts, nil
 	}
+	if cat == point.SecurityLogging {
+		l.Warnf("dec.Decode: %s", kind.ErrCode)
+		return nil, kind
+	}
+	l.Warnf("dec.Decode: %s", err)
+	return nil, uhttp.Errorf(kind, "%s", err)
 }
 
 // GetPointEncoding performs additional processing of request headers
@@ -328,7 +305,7 @@ func (wr *APIWriteResult) APIV1Write(req *http.Request) (err error) {
 	case point.Object:
 		opts = append(opts, point.DefaultObjectOptions()...)
 
-	case point.Network, point.Tracing, point.KeyEvent,
+	case point.Network, point.Tracing, point.KeyEvent, point.SecurityLogging,
 		point.CustomObject, point.Security: // pass
 
 	case point.RUM:
@@ -443,7 +420,7 @@ func (wr *APIWriteResult) APIV1Write(req *http.Request) (err error) {
 		return ErrDecodeBody
 	}
 
-	if pts, err = HandleWriteBody(body, cntTyp, opts...); err != nil {
+	if pts, err = HandleWriteBodyForCategory(wr.Category, body, cntTyp, opts...); err != nil {
 		if errors.Is(err, point.ErrInvalidLineProtocol) {
 			return uhttp.Errorf(ErrInvalidLinePoint, "%s: body(%d bytes)", err.Error(), len(body))
 		} else {
@@ -466,6 +443,9 @@ func (wr *APIWriteResult) APIV1Write(req *http.Request) (err error) {
 	if q.Get(argStrict) != "" {
 		for _, pt := range pts {
 			if arr := pt.Warns(); len(arr) > 0 {
+				if wr.Category == point.SecurityLogging {
+					return ErrStrictPoint
+				}
 				switch cntTyp {
 				case point.JSON, point.PBJSON:
 					l.Warnf("point warnning: %s", arr[0].Msg)

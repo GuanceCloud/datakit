@@ -8,6 +8,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -15,9 +16,11 @@ import (
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/filters"
 	docker "github.com/docker/docker/client"
+	"github.com/docker/docker/errdefs"
 )
 
 const DockerRuntime = "docker"
+const dockerRequestTimeout = 10 * time.Second
 
 var (
 	defaultHeaders   = map[string]string{"User-Agent": "engine-api-cli-1.0"}
@@ -37,11 +40,12 @@ type dockerClient struct {
 }
 
 func VerifyDockerRuntime(endpoint string) error {
-	client, err := docker.NewClientWithOpts(docker.WithHost(endpoint))
+	client, err := docker.NewClientWithOpts(docker.WithHost(endpoint), docker.WithTimeout(dockerRequestTimeout))
 	if err != nil {
 		return err
 	}
-	_, err = client.Ping(context.TODO())
+	defer func() { _ = client.Close() }()
+	_, err = client.Ping(context.Background())
 	return err
 }
 
@@ -49,6 +53,7 @@ func NewDockerRuntime(endpoint string, procMountPoint string) (ContainerRuntime,
 	client, err := docker.NewClientWithOpts(
 		docker.WithHTTPHeaders(defaultHeaders),
 		docker.WithAPIVersionNegotiation(),
+		docker.WithTimeout(dockerRequestTimeout),
 		docker.WithHost(endpoint))
 	if err != nil {
 		return nil, err
@@ -56,11 +61,13 @@ func NewDockerRuntime(endpoint string, procMountPoint string) (ContainerRuntime,
 
 	_, err = client.Ping(context.TODO())
 	if err != nil {
+		_ = client.Close()
 		return nil, err
 	}
 
 	info, err := client.Info(context.Background())
 	if err != nil {
+		_ = client.Close()
 		return nil, fmt.Errorf("query docker info fail, err: %w", err)
 	}
 
@@ -72,6 +79,8 @@ func NewDockerRuntime(endpoint string, procMountPoint string) (ContainerRuntime,
 		procMountPoint: procMountPoint,
 	}, nil
 }
+
+func (d *dockerClient) Close() error { return d.client.Close() }
 
 func (d *dockerClient) Version() (*VersionInfo, error) {
 	info, err := d.client.ServerVersion(context.TODO())
@@ -85,13 +94,26 @@ func (d *dockerClient) Version() (*VersionInfo, error) {
 }
 
 func (d *dockerClient) ListContainers() ([]*Container, error) {
-	cList, err := d.client.ContainerList(context.Background(), dockerListOption)
+	return d.ListContainersWithContext(context.Background())
+}
+
+func (d *dockerClient) ListContainersWithContext(ctx context.Context) ([]*Container, error) {
+	return d.listContainers(ctx, true)
+}
+
+func (d *dockerClient) listContainersForStats(ctx context.Context) ([]*Container, error) {
+	return d.listContainers(ctx, false)
+}
+
+func (d *dockerClient) listContainers(ctx context.Context, withDetails bool) ([]*Container, error) {
+	cList, err := d.client.ContainerList(ctx, dockerListOption)
 	if err != nil {
 		return nil, err
 	}
 
 	var containers []*Container
 	var lastErr error
+	host := &hostCapacity{}
 
 	for _, c := range cList {
 		container := &Container{
@@ -106,7 +128,22 @@ func (d *dockerClient) ListContainers() ([]*Container, error) {
 			Status:         c.Status,
 		}
 
-		status, err := d.ContainerStatus(c.ID)
+		if !withDetails {
+			container.host = host
+			containers = append(containers, container)
+			continue
+		}
+
+		status, err := d.containerStatus(ctx, c.ID)
+		if errdefs.IsNotFound(err) {
+			continue // The container exited between list and inspect.
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if errors.Is(err, context.DeadlineExceeded) || docker.IsErrConnectionFailed(err) {
+			return nil, err
+		}
 		if err != nil {
 			lastErr = err
 		} else {
@@ -125,9 +162,16 @@ func (d *dockerClient) ListContainers() ([]*Container, error) {
 }
 
 func (d *dockerClient) ContainerStatus(id string) (*ContainerStatus, error) {
-	inspect, err := d.client.ContainerInspect(context.Background(), id)
+	return d.containerStatus(context.Background(), id)
+}
+
+func (d *dockerClient) containerStatus(ctx context.Context, id string) (*ContainerStatus, error) {
+	inspect, err := d.client.ContainerInspect(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("inspect docker fail, err: %w", err)
+	}
+	if inspect.ContainerJSONBase == nil {
+		return nil, fmt.Errorf("docker returned no inspect details for container %s", id)
 	}
 
 	status := ContainerStatus{
@@ -176,19 +220,28 @@ func (d *dockerClient) ContainerStatus(id string) (*ContainerStatus, error) {
 }
 
 func (d *dockerClient) ContainerTop(id string) (*ContainerTop, error) {
-	status, err := d.ContainerStatus(id)
+	return d.containerTopFor(context.Background(), &Container{ID: id})
+}
+
+func (d *dockerClient) containerTopFor(ctx context.Context, item *Container) (*ContainerTop, error) {
+	status, err := d.containerStatus(ctx, item.ID)
 	if err != nil {
+		if errdefs.IsNotFound(err) {
+			return nil, ErrContainerGone
+		}
 		return nil, err
 	}
+	item.Pid = status.Pid
+	item.StartedAt = status.StartedAt
 
 	if status.Pid <= 0 {
 		return nil, fmt.Errorf("unexpected pid %d for container %s", status.Pid, status.Name)
 	}
 
 	pid := status.Pid
-	top := ContainerTop{ID: id, Pid: pid}
+	top := ContainerTop{ID: item.ID, Pid: pid}
 
-	stats, err := d.ContainerStats(id)
+	stats, err := d.containerStats(ctx, item.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -204,8 +257,6 @@ func (d *dockerClient) ContainerTop(id string) (*ContainerTop, error) {
 	top.BlockRead, top.BlockWrite = calculateBlockIO(stats.BlkioStats)
 
 	// network
-	var rx, tx int64
-
 	if len(stats.Networks) != 0 {
 		var rx, tx uint64
 		for name, network := range stats.Networks {
@@ -216,27 +267,24 @@ func (d *dockerClient) ContainerTop(id string) (*ContainerTop, error) {
 			rx += network.RxBytes
 			tx += network.TxBytes
 		}
+		top.NetworkRcvd = int64(rx)
+		top.NetworkSent = int64(tx)
 	} else {
-		rx, tx, _ = getNetworkStat(d.procMountPoint, pid)
+		top.NetworkRcvd, top.NetworkSent, _ = getNetworkStat(d.procMountPoint, pid)
 	}
-
-	top.NetworkRcvd = rx
-	top.NetworkSent = tx
 
 	// memory usage
 	top.MemoryWorkingSet = calculateMemUsageUnixNoCache(stats.MemoryStats)
 	// memory limit
 	top.MemoryLimitInBytes = status.MemoryLimitInBytes
 	// memory capacity
-	if hostMemory, err := getHostMemory(d.procMountPoint); err == nil {
-		top.MemoryCapacity = hostMemory
-	}
+	top.MemoryCapacity = item.hostStats(d.procMountPoint, false).memory
 
 	return &top, nil
 }
 
-func (d *dockerClient) ContainerStats(id string) (*types.StatsJSON, error) {
-	resp, err := d.client.ContainerStats(context.Background(), id, false /*no stream*/)
+func (d *dockerClient) containerStats(ctx context.Context, id string) (*types.StatsJSON, error) {
+	resp, err := d.client.ContainerStats(ctx, id, false /*no stream*/)
 	if err != nil {
 		return nil, err
 	}
@@ -251,6 +299,9 @@ func (d *dockerClient) ContainerStats(id string) (*types.StatsJSON, error) {
 	var v *types.StatsJSON
 	if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
 		return nil, err
+	}
+	if v == nil {
+		return nil, fmt.Errorf("docker returned null stats for container %s", id)
 	}
 
 	return v, nil

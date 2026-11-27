@@ -91,6 +91,8 @@ type Input struct {
 
 	localNodeName    string
 	localPodInformer cache.SharedIndexInformer
+
+	loggingSourceMultilineRules sourceMultilineRules
 }
 
 func (*Input) SampleConfig() string              { return sampleCfg }

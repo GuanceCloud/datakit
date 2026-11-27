@@ -19,6 +19,7 @@ import (
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/config"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/goroutine"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/logtail"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/tailer"
 	timex "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/time"
@@ -42,6 +43,7 @@ type Input struct {
 	Source                string   `toml:"source"`
 	Service               string   `toml:"service"`
 	Pipeline              string   `toml:"pipeline"`
+	OutputCategories      []string `toml:"output_categories,omitempty"`
 	StorageIndex          string   `toml:"storage_index"`
 	IgnoreStatus          []string `toml:"ignore_status"`
 	FieldWhitelist        []string `toml:"field_white_list"`
@@ -83,7 +85,13 @@ func (ipt *Input) Run() {
 	fieldWhitelist := ipt.parseFieldWhitelist()
 	ignoreDuration := ipt.parseIgnoreDuration()
 
+	outputs, err := logtail.ParseOutputs(ipt.OutputCategories)
+	if err != nil {
+		l.Errorf("invalid logging configuration: %v", err)
+		return
+	}
 	opts := ipt.buildTailerOptions(fieldWhitelist, ignoreDuration)
+	opts = append(opts, tailer.WithOutputs(outputs))
 	opts = append(opts, ipt.setupMultilineOptions()...)
 
 	ipt.startFileTailer(opts)

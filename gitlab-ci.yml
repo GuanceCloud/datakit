@@ -1,8 +1,8 @@
 variables:
   PROJECT: "datakit"
-  CI_VERSION: "2.19.2"
+  CI_VERSION: "2.20.0"
   CI_TESTING_VERSION: $CI_VERSION-testing_$CI_COMMIT_BRANCH
-  DCA_CI_VERSION: "0.5.0"
+  DCA_CI_VERSION: "0.6.0"
   DCA_CI_TESTING_VERSION: $DCA_CI_VERSION-testing_$CI_COMMIT_BRANCH
   DISABLED_MR_TARGET_BRANCHES: "/^master|main/"
   DISABLED_MR_TITLE: '/^(\[Draft\]|\(Draft\)|Draft:)/'
@@ -20,7 +20,7 @@ before_script:
   - uname -a
   - echo $DK_BPF_KERNEL_SRC_PATH
   - echo $CC_HTTP_PROXY
-  - |
+  - &install_go |
     export GO_DIST_ARCH="$(uname -m)"
     case "$GO_DIST_ARCH" in
       x86_64|amd64) export GO_DIST_ARCH="amd64" ;;
@@ -319,6 +319,7 @@ release-prod-guance: # CI for guance packages
       FLAMESHOT_VERSION="$FLAMESHOT_VERSION" \
       BRAND="guance" \
       DOCKER_IMAGE_REPO="pubrepo.guance.com/datakit" \
+      DOCKER_BUILDX_CACHE_REPO="pubrepo.guance.com/datakit/build-cache-prod-v2" \
       DOCKERFILE_SUFFIX="guance"
     - make uos_image_production VERSION="$CI_VERSION" \
       DOCKER_IMAGE_REPO="pubrepo.guance.com/uos-dataflux"
@@ -363,6 +364,7 @@ release-prod-tw: # CI for truewatch packages
       VERSION="$CI_VERSION" \
       BRAND="truewatch" \
       DOCKER_IMAGE_REPO="pubrepo.guance.com/truewatch" \
+      DOCKER_BUILDX_CACHE_REPO="pubrepo.guance.com/truewatch/build-cache-prod-v2" \
       DOCKERFILE_SUFFIX="tw"
   tags:
     - cloudcare-ft
@@ -391,111 +393,28 @@ build-profiling-image-tw:
   tags:
     - cloudcare-ft
 
-build-dca-testing-image-guance:
+.release-dca:
   stage: _deploy_guance
-  resource_group: production
-  only:
-    - /^dca-testing.*$/
-  script:
+  resource_group: dca-release
+  before_script:
+    - *install_go
+    - go version
     - nvm use v22.19.0
-    - make clean
-    - export OSS_HOST="$OSS_HOST_TESTING"
-    - export OSS_BUCKET="$OSS_BUCKET_TESTING"
-    - export OSS_ACCESS_KEY="$OSS_ACCESS_KEY_TESTING"
-    - export OSS_SECRET_KEY="$OSS_SECRET_KEY_TESTING"
-    - export OSS_PATH="dca"
-    - make build_dca DCA_VERSION="$DCA_CI_TESTING_VERSION" BRAND="guance"
-    - make build_dca_image_test \
-      DOCKER_IMAGE_REPO="pubrepo.guance.com/tools/dca" \
-      DOCKERFILE_SUFFIX="guance" \
-      DOCKER_BUILDX_CACHE_REPO="pubrepo.guance.com/tools/dca-build-cache" \
-      DCA_VERSION="$DCA_CI_TESTING_VERSION"
-    - make build_dca_image_test \
-      DOCKER_IMAGE_REPO="pubrepo.guance.com/tools/dca-uos" \
-      DOCKERFILE_SUFFIX="uos" \
-      DOCKER_BUILDX_CACHE_REPO="pubrepo.guance.com/tools/dca-uos-build-cache" \
-      DCA_VERSION="$DCA_CI_TESTING_VERSION"
+  when: manual
+  allow_failure: true
   tags:
     - cloudcare-ft
 
-build-dca-testing-image-tw:
-  stage: _deploy_truewatch
-  resource_group: production
-  only:
-    - /^dca-testing.*$/
-  script:
-    - nvm use v22.19.0
-    - make clean
-    - export OSS_HOST="$OSS_HOST_TESTING" # we also upload truewatch DCA testing dist to the same OSS as guance, but with different subdir(dca-tw).
-    - export OSS_BUCKET="$OSS_BUCKET_TESTING"
-    - export OSS_ACCESS_KEY="$OSS_ACCESS_KEY_TESTING"
-    - export OSS_SECRET_KEY="$OSS_SECRET_KEY_TESTING"
-    - export OSS_PATH="dca-tw"
-    - make build_dca DCA_VERSION="$DCA_CI_TESTING_VERSION" BRAND="truewatch"
-    - make build_dca_image_test \
-      DOCKER_IMAGE_REPO="pubrepo.guance.com/truewatch/dca" \
-      DOCKERFILE_SUFFIX="tw" \
-      DOCKER_BUILDX_CACHE_REPO="pubrepo.guance.com/truewatch/dca-build-cache" \
-      DCA_VERSION="$DCA_CI_TESTING_VERSION"
-      # NOTE: no UOS image for truewatch
-  tags:
-    - cloudcare-ft
-
-build-dca-production-image-guance:
-  stage: _deploy_guance
-  resource_group: production
-  rules: # We do not replease DCA related image on each release of datakit.
-    - if: "$CI_COMMIT_BRANCH == 'master'"
-      changes: # And if one of these files changed, we are going to release new version of DCA images.
-        - dca/package.json
-        - dca/Dockerfile.guance
-        - dca/Dockerfile.uos
-    - if: "$CI_COMMIT_BRANCH =~ /^dca-master-.*$/"
-  script:
-    - nvm use v22.19.0
-    - make clean
-    - export OSS_HOST="$OSS_HOST_PROD"
-    - export OSS_BUCKET="$OSS_BUCKET_PROD"
-    - export OSS_ACCESS_KEY="$OSS_ACCESS_KEY_PROD"
-    - export OSS_SECRET_KEY="$OSS_SECRET_KEY_PROD"
-    - export OSS_PATH="datakit/dca"
-    - make build_dca DCA_VERSION="$DCA_CI_VERSION" BRAND="guance"
-    - export DCA_MANIFEST_BASE_URL="https://${OSS_BUCKET}.${OSS_HOST}/${OSS_PATH}"
-    - curl --fail --silent --show-error --retry 3 "${DCA_MANIFEST_BASE_URL}/dca.yaml" | grep -F "pubrepo.guance.com/tools/dca:${DCA_CI_VERSION}"
-    - curl --fail --silent --show-error --retry 3 "${DCA_MANIFEST_BASE_URL}/dca-${DCA_CI_VERSION}.yaml" | grep -F "pubrepo.guance.com/tools/dca:${DCA_CI_VERSION}"
-    - make build_dca_image DOCKER_IMAGE_REPO="pubrepo.guance.com/tools/dca" \
-      DOCKERFILE_SUFFIX="guance" \
-      DCA_VERSION="$DCA_CI_VERSION"
-    - make build_dca_image DOCKER_IMAGE_REPO="pubrepo.guance.com/tools/dca-uos" \
-      DOCKERFILE_SUFFIX="uos" \
-      DCA_VERSION="$DCA_CI_VERSION"
-  tags:
-    - cloudcare-ft
-
-build-dca-production-image-tw:
-  stage: _deploy_truewatch
-  resource_group: production
+release-dca-testing:
+  extends: .release-dca
   rules:
-    - if: "$CI_COMMIT_BRANCH == 'master'"
-      changes:
-        - dca/package.json
-        - dca/Dockerfile.tw
-    - if: "$CI_COMMIT_BRANCH =~ /^dca-master-.*$/"
+    - if: '$CI_COMMIT_BRANCH =~ /^testing/'
   script:
-    - nvm use v22.19.0
-    - make clean
-    - export OSS_HOST="$OSS_HOST_TW"
-    - export OSS_BUCKET="$OSS_BUCKET_TW"
-    - export OSS_ACCESS_KEY="$OSS_ACCESS_KEY_TW"
-    - export OSS_SECRET_KEY="$OSS_SECRET_KEY_TW"
-    - export OSS_PATH="datakit/dca"
-    - make build_dca DCA_VERSION="$DCA_CI_VERSION" BRAND="truewatch"
-    - export DCA_MANIFEST_BASE_URL="https://${OSS_BUCKET}.${OSS_HOST}/${OSS_PATH}"
-    - curl --fail --silent --show-error --retry 3 "${DCA_MANIFEST_BASE_URL}/dca.yaml" | grep -F "pubrepo.truewatch.com/truewatch/dca:${DCA_CI_VERSION}"
-    - curl --fail --silent --show-error --retry 3 "${DCA_MANIFEST_BASE_URL}/dca-${DCA_CI_VERSION}.yaml" | grep -F "pubrepo.truewatch.com/truewatch/dca:${DCA_CI_VERSION}"
-    - make build_dca_image DOCKER_IMAGE_REPO="pubrepo.guance.com/truewatch/dca" \
-      DOCKERFILE_SUFFIX="tw" \
-      DCA_VERSION="$DCA_CI_VERSION"
-      # NOTE: no UOS image for truewatch
-  tags:
-    - cloudcare-ft
+    - bash scripts/release-dca.sh testing
+
+release-dca-production:
+  extends: .release-dca
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "master"'
+  script:
+    - bash scripts/release-dca.sh production

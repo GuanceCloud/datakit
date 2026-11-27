@@ -27,6 +27,9 @@ const (
   localhostAddr = "http://localhost/zabbix/api_jsonrpc.php"
   user_name = "Admin"
   user_pw = "zabbix"
+
+  ## Set true for Zabbix 7.x: username + Bearer. Default false: user + JSON auth.
+  use_modern_api_auth = false
   
   ## measurement yaml Dir
   measurement_config_dir = "/data/zbx/yaml"
@@ -43,12 +46,22 @@ const (
     # key2 = "value2"
     # ...
 
+  ## Configure exactly one of mysql or postgresql.
   ## mysql database:zabbix , tables: items,interface.
   #[inputs.zabbix_exporter.mysql]
   #  db_host = "192.168.10.12"
   #  db_port = "3306"
   #  user = "root"
   #  pw = "123456"
+
+  ## PostgreSQL metadata database (defaults shown for port, database and SSL mode).
+  #[inputs.zabbix_exporter.postgresql]
+  #  db_host = "192.168.10.12"
+  #  db_port = "5432"
+  #  database = "zabbix"
+  #  user = "zabbix_reader"
+  #  pw = "your-password"
+  #  sslmode = "disable"
 
   # Zabbix server version 4.x - 7.x
   [inputs.zabbix_exporter.export_v5]
@@ -66,15 +79,18 @@ type Input struct {
 	LocalhostAddr        string            `toml:"localhostAddr"`
 	UserName             string            `toml:"user_name"`
 	UserPW               string            `toml:"user_pw"`
+	UseModernAPIAuth     bool              `toml:"use_modern_api_auth"`
 	MeasurementConfigDir string            `toml:"measurement_config_dir"`
 	Tags                 map[string]string `toml:"tags"`
 	Ex                   *ExporterV5       `toml:"export_v5"`
 	Mysql                *Mysql            `toml:"mysql"`
+	Postgresql           *Postgresql       `toml:"postgresql"`
 	Objects              string            `toml:"objects"`
 	Crontab              string            `toml:"crontab"`
 
-	feeder  dkio.Feeder
-	semStop *cliutils.Sem
+	feeder    dkio.Feeder
+	semStop   *cliutils.Sem
+	cacheData *CacheData
 }
 
 func (ipt *Input) Catalog() string {
@@ -83,29 +99,31 @@ func (ipt *Input) Catalog() string {
 
 func (ipt *Input) Run() {
 	log = logger.SLogger(inputName)
+	defer ipt.exit()
 	if ipt.feeder == nil {
 		ipt.feeder = dkio.DefaultFeeder()
 	}
 	// 先初始化缓存对象。在初始化 exporterV5.
-	cd := &CacheData{
+	ipt.cacheData = &CacheData{
 		api: &ZabbixAPI{
-			server: ipt.LocalhostAddr,
-			user:   ipt.UserName,
-			pw:     ipt.UserPW,
+			server:        ipt.LocalhostAddr,
+			user:          ipt.UserName,
+			pw:            ipt.UserPW,
+			useModernAuth: ipt.UseModernAPIAuth,
 		},
 		Items:        make(map[int64]*ItemC),
 		Interfaces:   make(map[int64]*InterfaceC),
 		Measurements: make(map[string]*Measurement),
 	}
 
-	err := cd.start(ipt.Mysql, ipt.MeasurementConfigDir, ipt.Crontab)
+	err := ipt.cacheData.start(ipt.Mysql, ipt.Postgresql, ipt.MeasurementConfigDir, ipt.Crontab)
 	if err != nil {
 		log.Errorf("start zabbix_exporter err =%v", err)
 		return
 	}
 
 	if ipt.Ex != nil {
-		err := ipt.Ex.InitExporter(ipt.feeder, ipt.Tags, cd, ipt.Objects)
+		err := ipt.Ex.InitExporter(ipt.feeder, ipt.Tags, ipt.cacheData, ipt.Objects)
 		if err != nil {
 			log.Errorf("init exporter err = %v", err)
 		} else {
@@ -119,11 +137,9 @@ func (ipt *Input) Run() {
 
 	select {
 	case <-datakit.Exit.Wait():
-		ipt.Terminate()
 		log.Infof("%s exit", inputName)
 		return
 	case <-ipt.semStop.Wait():
-		ipt.Terminate()
 		log.Infof("%s exit", inputName)
 		return
 	}
@@ -141,10 +157,18 @@ func (ipt *Input) AvailableArchs() []string {
 	return []string{datakit.OSLabelLinux}
 }
 
-func (ipt *Input) Terminate() {
-	if ipt.Ex != nil {
+// exit is called only by Run, which owns the exporter and refresh task lifetimes.
+func (ipt *Input) exit() {
+	if ipt.Ex != nil && ipt.Ex.stopChan != nil {
 		close(ipt.Ex.stopChan)
 	}
+	if ipt.cacheData != nil && ipt.cacheData.cron != nil {
+		// Stop scheduling new refreshes and wait for any running refresh to finish.
+		<-ipt.cacheData.cron.Stop().Done()
+	}
+}
+
+func (ipt *Input) Terminate() {
 	if ipt.semStop != nil {
 		ipt.semStop.Close()
 	}

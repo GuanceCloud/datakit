@@ -583,7 +583,7 @@ func testDatakitPipelineAction(_ *ws.Client, response *ws.DCAResponse, data *ws.
 
 	for _, data := range body.Data {
 		switch category {
-		case point.Logging:
+		case point.Logging, point.SecurityLogging:
 			kvs := point.NewTags(datakit.DataKitRuntimeInfo.GlobalHostTags)
 			kvs = append(kvs, point.NewKVs(map[string]interface{}{
 				constants.FieldMessage: data,
@@ -857,7 +857,7 @@ func getDatakitLogTailAction(conn *websocket.Conn, data any, dk *ws.DataKit) {
 	buffer = make([]byte, 1024)
 
 	if messageData.Query.Get("format") == "lines-v2" {
-		initialPage, err = readLogPage(file, 1000, nil, "")
+		initialPage, err = readLogPage(file, ws.MaxLogPageLines, nil, "")
 		if err == nil {
 			response.SetSuccess(initialPage)
 			message.Data = response

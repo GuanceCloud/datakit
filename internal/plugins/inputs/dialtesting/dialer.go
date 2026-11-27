@@ -44,6 +44,7 @@ var (
 
 type dialer struct {
 	task                 dt.ITask
+	externalID           string // Stable across task updates, used by the debug task list.
 	ipt                  *Input
 	ticker               *time.Ticker
 	cronTicker           *cronTicker
@@ -296,6 +297,7 @@ func newDialer(t dt.ITask, ipt *Input) *dialer {
 
 	d := &dialer{
 		task:                 t,
+		externalID:           t.GetExternalID(),
 		updateCh:             make(chan dt.ITask, 1),
 		initTime:             time.Now(),
 		tags:                 tags,

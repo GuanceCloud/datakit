@@ -12,6 +12,7 @@ import (
 
 	"github.com/GuanceCloud/cliutils/point"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type pullMock struct{ pullCount int }
@@ -130,5 +131,19 @@ func TestGetConds(t *testing.T) {
 			}
 			assert.Equal(t, tc.out, str)
 		})
+	}
+}
+
+func TestSecurityLoggingFilterByInstance(t *testing.T) {
+	conds, err := GetConds([]string{`{ source = "beacon_security" and service = "checkout" and env = "prod" and rule = "sql_injection" and attack_evidence_status = "suspected" and runtime_id = "instance-a" }`})
+	require.NoError(t, err)
+	for _, id := range []string{"instance-a", "instance-b"} {
+		pt := point.NewPoint("beacon_security", point.NewTags(map[string]string{
+			"runtime_id": id, "service": "checkout", "env": "prod",
+			"rule": "sql_injection", "attack_evidence_status": "suspected",
+		}).Add("message", "{}"))
+		matched, err := CheckPointFiltered(conds, point.SecurityLogging, pt)
+		require.NoError(t, err)
+		assert.Equal(t, id == "instance-a", matched)
 	}
 }

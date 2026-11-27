@@ -178,6 +178,8 @@ github.com/GuanceCloud/cliutils v1.1.22-0.20261104084525-3bcf8dd8ed98 h1:aVKDhu3
 github.com/GuanceCloud/cliutils v1.1.22-0.20261104084525-3bcf8dd8ed98/go.mod h1:Kr2vthW1loTTr29Hw1Ua+gVsRfdklkziaGkboEKrk54=
 github.com/GuanceCloud/cliutils v1.1.22-0.20261117062740-45bd4e52191f h1:PQ2d+3CjYXonDIObqsAGYpkzJwWTAVerT2q3Ime3hgQ=
 github.com/GuanceCloud/cliutils v1.1.22-0.20261117062740-45bd4e52191f/go.mod h1:Kr2vthW1loTTr29Hw1Ua+gVsRfdklkziaGkboEKrk54=
+github.com/GuanceCloud/cliutils v1.1.22-0.20261120023225-caca8ad97b12 h1:gDhErtAYuG+EIJLbXBlFtSHJpj4atqqGjgGQcCUmRnM=
+github.com/GuanceCloud/cliutils v1.1.22-0.20261120023225-caca8ad97b12/go.mod h1:Kr2vthW1loTTr29Hw1Ua+gVsRfdklkziaGkboEKrk54=
 github.com/GuanceCloud/confd v0.1.101 h1:yjHgfl6YzAlTbFOFMTE4ERpFJzIyovOW7ZFc2/ZssL0=
 github.com/GuanceCloud/confd v0.1.101/go.mod h1:o0opIwOX+yNwV9nh56x5ymFMJ+YBD8JuPxBJ7a1mEmo=
 github.com/GuanceCloud/dockertest/v3 v3.9.4 h1:ScSNhfA2HSNLfrYoNd1KSRxkrymlKiBE60g4f6eUoOk=
@@ -597,6 +599,8 @@ github.com/containerd/containerd v1.5.0-beta.4/go.mod h1:GmdgZd2zA2GYIBZ0w09Zvgq
 github.com/containerd/containerd v1.5.0-rc.0/go.mod h1:V/IXoMqNGgBlabz3tHD2TWDoTJseu1FGOKuoA4nNb2s=
 github.com/containerd/containerd v1.5.1/go.mod h1:0DOxVqwDy2iZvrZp2JUx/E+hS0UNTVn7dJnIOwtYR4g=
 github.com/containerd/containerd v1.5.3/go.mod h1:sx18RgvW6ABJ4iYUw7Q5x7bgFOAB9B6G7+yO0XBc4zw=
+github.com/containerd/containerd/api v1.7.19 h1:VWbJL+8Ap4Ju2mx9c9qS1uFSB1OVYr5JJrW2yT5vFoA=
+github.com/containerd/containerd/api v1.7.19/go.mod h1:fwGavl3LNwAV5ilJ0sbrABL44AQxmNjDRcwheXDb6Ig=
 github.com/containerd/continuity v0.0.0-20190426062206-aaeac12a7ffc/go.mod h1:GL3xCUCBDV3CZiTSEKksMWbLE66hEyuu9qyDOOqM47Y=
 github.com/containerd/continuity v0.0.0-20190815185530-f2a389ac0a02/go.mod h1:GL3xCUCBDV3CZiTSEKksMWbLE66hEyuu9qyDOOqM47Y=
 github.com/containerd/continuity v0.0.0-20191127005431-f65d91d395eb/go.mod h1:GL3xCUCBDV3CZiTSEKksMWbLE66hEyuu9qyDOOqM47Y=

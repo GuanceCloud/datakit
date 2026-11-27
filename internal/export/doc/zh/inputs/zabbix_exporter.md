@@ -96,14 +96,16 @@ systemctl restart zabbix-server
 2. `measurement_config_dir` 是 yaml 配置
 3. `objects`: zabbix 导出的数据共三种，现在仅 item 接入最完善
 4. `crontab`: 必填字段，全量更新数据的时间表达式
-5. `mysql`: 必填字段，需要从数据库中获取全量的 item 表数据
+5. `mysql` 和 `postgresql` 必须且只能配置一个，数据库账号需有 `items` 和 `interface` 表的 SELECT 权限。
 6. `module_version`: 必填字段，版本 5.0 到 7.0+ 为 `v5`, Zabbix 版本低于 5.0 的时候为：`v4`
+7. 使用 `postgresql` 时，填写 `db_host`、`user`、`pw`；`db_port`、`database`、`sslmode` 默认分别为 `5432`、`zabbix`、`disable`。默认不使用 TLS，需要加密连接时可设置 `sslmode = "require"`，需要校验服务器证书及主机名时使用 `verify-full`。
+8. `use_modern_api_auth`: 默认 `false`（省略时相同），使用 `user` 登录参数及请求体中的 `auth` 字段，保留旧版认证方式。Zabbix 7.x 请设置为 `true`，使用 `username` 登录参数及 `Authorization: Bearer` 请求头。两种方式均使用 `user_name`、`user_pw` 登录获取 token。参见 [Zabbix API 认证文档](https://www.zabbix.com/documentation/7.4/en/manual/api){:target="_blank"}。
 
 配置好后，[重启 DataKit](../datakit/datakit-service-how-to.md#manage-service) 即可。
 
 ## 数据缓存 {#cache}
 
-1 从 mysql 中将 items 表全盘取出，存入到内存中。从 zabbix 导出数据后需要用 item id 从 items 中查询，所以 全表数据使用 `map[itemid]itemc` 进行存储
+1 从 MySQL 或 PostgreSQL 中将 items 表全盘取出，存入到内存中。从 zabbix 导出数据后需要用 item id 从 items 中查询，所以 全表数据使用 `map[itemid]itemc` 进行存储
 
 ```text
 mysql> select itemid,name,type,key_,hostid,units from items where itemid=29167;
@@ -116,7 +118,7 @@ mysql> select itemid,name,type,key_,hostid,units from items where itemid=29167;
 
 type 有一个映射表。使用 item_type 作为 tag 的 key.
 
-2 从 mysql 中取出 interface 表存入内存中。
+2 从 MySQL 或 PostgreSQL 中取出 interface 表存入内存中。
 
 ```text
 mysql> select * from zabbix.interface;

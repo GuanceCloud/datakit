@@ -1,3 +1,4 @@
+# dk_upgrader: supports mirror query parameters
 # DataKit install script for Windows
 # Tue Aug 10 22:47:16 PDT 2021
 # Author: tanb
@@ -7,7 +8,7 @@ $ErrorActionPreference = 'Stop'
 
 
 # The bootstrap script must be trusted before this function is executed.
-function Verify-InstallerArtifact($ArtifactUrl, $ArtifactFile, $ArtifactArch, $DownloadOptions) {
+function Verify-InstallerArtifact($ArtifactUrl, $ArtifactFile, $ArtifactArch, $DownloadOptions, $UrlSuffix) {
 	# Windows treats <executable>.manifest as an application manifest; keep signature metadata separate.
 	$manifestFile = "$ArtifactFile.artifact-manifest"
 	$signatureFile = "$ArtifactFile.manifest.sig"
@@ -18,8 +19,8 @@ function Verify-InstallerArtifact($ArtifactUrl, $ArtifactFile, $ArtifactArch, $D
 	$metadataOptions = @{}
 	if ($DownloadOptions.ContainsKey('ProxyUsage')) { $metadataOptions.ProxyUsage = $DownloadOptions.ProxyUsage }
 	if ($DownloadOptions.ContainsKey('ProxyList')) { $metadataOptions.ProxyList = $DownloadOptions.ProxyList }
-	Start-BitsTransfer -Source "$ArtifactUrl.manifest" -Destination $manifestFile -ErrorAction Stop @metadataOptions
-	Start-BitsTransfer -Source "$ArtifactUrl.manifest.sig" -Destination $signatureFile -ErrorAction Stop @metadataOptions
+	Start-InstallerTransfer "$ArtifactUrl.manifest$UrlSuffix" $manifestFile $metadataOptions
+	Start-InstallerTransfer "$ArtifactUrl.manifest.sig$UrlSuffix" $signatureFile $metadataOptions
 	if ((Get-Item $manifestFile).Length -gt 4096 -or (Get-Item $signatureFile).Length -gt 1024) { throw 'Artifact signature metadata exceeds limit' }
 	$manifest = [System.IO.File]::ReadAllBytes($manifestFile)
 	$signature = [System.IO.File]::ReadAllBytes($signatureFile)
@@ -44,6 +45,14 @@ function Verify-InstallerArtifact($ArtifactUrl, $ArtifactFile, $ArtifactArch, $D
 	}
 	if ($fields[6] -notmatch '^\d+$' -or [long]$fields[6] -ne (Get-Item $ArtifactFile).Length) { throw 'Installer size mismatch' }
 	if ((Get-FileHash -Algorithm SHA256 -LiteralPath $ArtifactFile).Hash -ine $fields[7]) { throw 'Installer SHA-256 mismatch' }
+}
+function Start-InstallerTransfer($Source, $Destination, $Options) {
+	try {
+		Start-BitsTransfer -Source $Source -Destination $Destination -ErrorAction Stop @Options
+	} catch {
+		if ($Source -match '[?@]' -or $Options.ProxyList -match '[?@]') { throw 'Download from configured source failed.' }
+		throw
+	}
 }
 # End of artifact verification.
 
@@ -112,8 +121,11 @@ $x = [Environment]::GetEnvironmentVariable("DK_INSTALLER_BASE_URL")
 if ($x -ne $null) {
 	$installer_base_url = $x
 	$cmd += "--installer_base_url=$x"
-	Write-COutput green "* Set installer_base_url => $x"
+	Write-COutput green "* Set installer_base_url"
 }
+
+$mirrorPath = ($installer_base_url -split '[?#]', 2)[0]
+$mirrorSuffix = $installer_base_url.Substring($mirrorPath.Length)
 
 $domain = @(
 	"static.guance.com"
@@ -168,7 +180,7 @@ if ( ($x -ne $null) -and ($x -gt 0) ) {
 $x = [Environment]::GetEnvironmentVariable("DK_DATAWAY")
 if ($x -ne $null) {
 	$cmd += "--dataway=$x"
-	Write-COutput green ("* Set dataway => $x" )
+	Write-COutput green ("* Set dataway" )
 }
 
 $x = [Environment]::GetEnvironmentVariable("DK_HTTP_LISTEN")
@@ -211,13 +223,13 @@ $proxy=""
 $x = [Environment]::GetEnvironmentVariable("HTTP_PROXY")
 if ($x -ne $null) {
 	$proxy = $x
-	Write-COutput green "* Set proxy(HTTP) => $x"
+	Write-COutput green "* Set HTTP proxy"
 }
 
 $x = [Environment]::GetEnvironmentVariable("HTTPS_PROXY")
 if ($x -ne $null) {
 	$proxy = $x
-	Write-COutput green "* Set proxy(HTTPS) => $x"
+	Write-COutput green "* Set HTTPS proxy"
 }
 
 # check nginx proxy
@@ -251,19 +263,20 @@ if ($proxy -ne "") {
 }
 
 if ($windowsMajorVersion -lt 10) {
-	$v1_base_url = $installer_base_url.TrimEnd('/')
+	$v1_base_url = $mirrorPath.TrimEnd('/')
 	if (-not $v1_base_url.EndsWith('/datakit-v2')) {
 		Write-CErr "Cannot derive the 1.x source: installer base URL must end with /datakit-v2"
 		exit 1
 	}
 	$v1_base_url = $v1_base_url.Substring(0, $v1_base_url.Length - '/datakit-v2'.Length) + '/datakit'
-	Write-COutput green "* Windows version $([Environment]::OSVersion.VersionString) requires DataKit 1.x; using $v1_base_url/install.ps1"
+	Write-COutput green "* Windows version $([Environment]::OSVersion.VersionString) requires DataKit 1.x; using the 1.x install script"
 
 	$v1_tmp_dir = Join-Path $env:TEMP ("dk-v1-" + [Guid]::NewGuid().ToString())
 	$v1_script_path = Join-Path $v1_tmp_dir "install.ps1"
 	$v1_previous_source = $env:DK_INSTALLER_BASE_URL
 	$v1_previous_error_action = $ErrorActionPreference
 	$v1_exit_code = 1
+	$quietV1 = $false
 	try {
 		New-Item -ItemType Directory -Path $v1_tmp_dir -ErrorAction Stop | Out-Null
 		Import-Module BitsTransfer -ErrorAction Stop
@@ -273,19 +286,27 @@ if ($windowsMajorVersion -lt 10) {
 		} elseif ($proxy_type -eq "nginx" -and $env:DK_NGINX_IP) {
 			$v1_download_args = @{ ProxyUsage = "NoProxy" }
 		}
-		Start-BitsTransfer -Source "$v1_base_url/install.ps1" -Destination $v1_script_path -ErrorAction Stop @v1_download_args
+		Start-InstallerTransfer "$v1_base_url/install.ps1$mirrorSuffix" $v1_script_path $v1_download_args
 		if ((Get-Item $v1_script_path -ErrorAction Stop).Length -eq 0) {
 			throw "Downloaded 1.x install script is empty"
 		}
 
 		# Inherit installation/upgrade settings, but use the v1 download source.
-		$env:DK_INSTALLER_BASE_URL = $v1_base_url
+		$env:DK_INSTALLER_BASE_URL = $v1_base_url + $mirrorSuffix
 		$ErrorActionPreference = "Stop"
 		$LASTEXITCODE = 0
-		& $v1_script_path
+		# The 1.x script prints these URLs and settings verbatim.
+		$quietV1 = "$installer_base_url $env:DK_DATAWAY $env:DK_GIT_URL $env:HTTP_PROXY $env:HTTPS_PROXY" -match '[?@]' -or
+			$env:DK_INPUT_CONFIGS -or $env:DK_GIT_KEY_PW -or $env:DK_CRYPTO_AES_KEY
+		if ($quietV1) {
+			& $v1_script_path *> $null
+		} else {
+			& $v1_script_path
+		}
 		$v1_exit_code = $LASTEXITCODE
 	} catch {
-		Write-CErr "DataKit 1.x fallback failed: $_"
+		if ($quietV1) { Write-CErr "DataKit 1.x fallback failed" }
+		else { Write-CErr "DataKit 1.x fallback failed: $_" }
 	} finally {
 		$ErrorActionPreference = $v1_previous_error_action
 		$env:DK_INSTALLER_BASE_URL = $v1_previous_source
@@ -345,7 +366,7 @@ if ($x -ne $null) {
 $x = [Environment]::GetEnvironmentVariable("DK_DCA_WEBSOCKET_SERVER")
 if ($x -ne $null) {
 	$cmd += "--dca-websocket-server=$x"
-	Write-COutput green "* Set dca_websocket_server => $x"
+	Write-COutput green "* Set dca_websocket_server"
 }
 
 $x = [Environment]::GetEnvironmentVariable("DK_DCA_ENABLE")
@@ -464,7 +485,7 @@ if ($x -ne $null) {
 $x = [Environment]::GetEnvironmentVariable("DK_GIT_URL")
 if ($x -ne $null) {
 	$cmd += "--git-url=$x"
-	Write-COutput green "* Set git_url => $x"
+	Write-COutput green "* Set git_url"
 }
 
 $x = [Environment]::GetEnvironmentVariable("DK_GIT_KEY_PATH")
@@ -476,7 +497,7 @@ if ($x -ne $null) {
 $x = [Environment]::GetEnvironmentVariable("DK_GIT_KEY_PW")
 if ($x -ne $null) {
 	$cmd += "--git-key-pw=$x"
-	Write-COutput green "* Set git_key_pw => $x"
+	Write-COutput green "* Set git_key_pw"
 }
 
 $x = [Environment]::GetEnvironmentVariable("DK_GIT_BRANCH")
@@ -548,7 +569,7 @@ if ($x -ne $null) {
 $x = [Environment]::GetEnvironmentVariable("DK_CRYPTO_AES_KEY")
 if ($x -ne $null) {
 	$cmd += "--crypto-aes_key=$x"
-	Write-COutput green "* Set crypto_aes_key => $x"
+	Write-COutput green "* Set crypto_aes_key"
 }
 
 $x = [Environment]::GetEnvironmentVariable("DK_CRYPTO_AES_KEY_FILE")
@@ -560,7 +581,7 @@ if ($x -ne $null) {
 $x = [Environment]::GetEnvironmentVariable("DK_INPUT_CONFIGS")
 if ($x -ne $null) {
 	$cmd += "--input-configs=$x"
-	Write-COutput green "* Set input_configs => $x"
+	Write-COutput green "* Set input_configs"
 }
 
 Write-COutput green "* Apply all DK_* envs done."
@@ -574,7 +595,8 @@ if ([Environment]::Is64BitProcess -or [Environment]::Is64BitOperatingSystem -or 
 	$arch = "amd64"
 }
 
-$installer_url = "$installer_base_url/installer-windows-$arch-{{.Version}}.exe"
+$installerName = "installer-windows-$arch-{{.Version}}.exe"
+$installer_url = $mirrorPath.TrimEnd('/') + '/' + $installerName
 
 # create temp dir
 $timestamp = Get-Date -UFormat "%Y%m%d%H%M%S"
@@ -589,21 +611,22 @@ $ps1_script=Join-Path $tmpDir ".install-{{.Version}}.ps1"
 ##########################
 # try install...
 ##########################
-Write-COutput green "* Downloading $installer_url from $installer_base_url..."
+if ($mirrorPath -match '@') { Write-COutput green "* Downloading $installerName" }
+else { Write-COutput green "* Downloading $installer_url" }
 
 if (Test-Path $installer) {
 	Remove-Item $installer -Recurse -Force
 }
 
 Import-Module bitstransfer
-$downloadOptions = @{ Source = $installer_url; Destination = $installer }
+$downloadOptions = @{}
 if ($proxy -ne "") {
 	$downloadOptions.ProxyUsage = 'Override'
 	$downloadOptions.ProxyList = $proxy
 }
 
-Start-BitsTransfer @downloadOptions
-Verify-InstallerArtifact $installer_url $installer $arch $downloadOptions
+Start-InstallerTransfer ($installer_url + $mirrorSuffix) $installer $downloadOptions
+Verify-InstallerArtifact $installer_url $installer $arch $downloadOptions $mirrorSuffix
 
 if ($upgrade -ne $null) { # upgrade
 	Write-COutput green "* Upgrading DataKit...\n"
@@ -611,7 +634,6 @@ if ($upgrade -ne $null) { # upgrade
 	Write-COutput green "* Installing DataKit...\n"
 }
 
-Write-COutput green "* Action: $installer $cmd"
 & $installer @cmd
 if ($LASTEXITCODE -ne 0) {
 	throw "DataKit installer failed with exit code $LASTEXITCODE. Installer files: $tmpDir"

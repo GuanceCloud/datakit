@@ -64,8 +64,8 @@ func (*containerMetric) Info() *inputs.MeasurementInfo {
 			"mem_request":                   &inputs.FieldInfo{DataType: inputs.Int, Type: inputs.Gauge, Unit: inputs.SizeByte, Desc: "The memory request of the container (only supported in Kubernetes)."},
 			"network_bytes_rcvd":            &inputs.FieldInfo{DataType: inputs.Int, Type: inputs.Gauge, Unit: inputs.SizeByte, Desc: "Total number of bytes received from the network (only count the usage of the main process in the container, excluding loopback)."},
 			"network_bytes_sent":            &inputs.FieldInfo{DataType: inputs.Int, Type: inputs.Gauge, Unit: inputs.SizeByte, Desc: "Total number of bytes send to the network (only count the usage of the main process in the container, excluding loopback)."},
-			"block_read_byte":               &inputs.FieldInfo{DataType: inputs.Int, Type: inputs.Gauge, Unit: inputs.SizeByte, Desc: "Total number of bytes read from the container file system (only supported docker)."},
-			"block_write_byte":              &inputs.FieldInfo{DataType: inputs.Int, Type: inputs.Gauge, Unit: inputs.SizeByte, Desc: "Total number of bytes wrote to the container file system (only supported docker)."},
+			"block_read_byte":               &inputs.FieldInfo{DataType: inputs.Int, Type: inputs.Gauge, Unit: inputs.SizeByte, Desc: "Cumulative block I/O bytes read by the container (Docker and Linux containerd with cgroup v1/v2)."},
+			"block_write_byte":              &inputs.FieldInfo{DataType: inputs.Int, Type: inputs.Gauge, Unit: inputs.SizeByte, Desc: "Cumulative block I/O bytes written by the container (Docker and Linux containerd with cgroup v1/v2)."},
 		},
 	}
 }
@@ -125,8 +125,8 @@ func (*containerObject) Info() *inputs.MeasurementInfo {
 			"mem_request":                   &inputs.FieldInfo{DataType: inputs.Int, Type: inputs.Gauge, Unit: inputs.SizeByte, Desc: "The memory request of the container (only supported in Kubernetes)."},
 			"network_bytes_rcvd":            &inputs.FieldInfo{DataType: inputs.Int, Type: inputs.Gauge, Unit: inputs.SizeByte, Desc: "Total number of bytes received from the network (only count the usage of the main process in the container, excluding loopback)."},
 			"network_bytes_sent":            &inputs.FieldInfo{DataType: inputs.Int, Type: inputs.Gauge, Unit: inputs.SizeByte, Desc: "Total number of bytes send to the network (only count the usage of the main process in the container, excluding loopback)."},
-			"block_read_byte":               &inputs.FieldInfo{DataType: inputs.Int, Type: inputs.Gauge, Unit: inputs.SizeByte, Desc: "Total number of bytes read from the container file system (only supported docker)."},
-			"block_write_byte":              &inputs.FieldInfo{DataType: inputs.Int, Type: inputs.Gauge, Unit: inputs.SizeByte, Desc: "Total number of bytes wrote to the container file system (only supported docker)."},
+			"block_read_byte":               &inputs.FieldInfo{DataType: inputs.Int, Type: inputs.Gauge, Unit: inputs.SizeByte, Desc: "Cumulative block I/O bytes read by the container (Docker and Linux containerd with cgroup v1/v2)."},
+			"block_write_byte":              &inputs.FieldInfo{DataType: inputs.Int, Type: inputs.Gauge, Unit: inputs.SizeByte, Desc: "Cumulative block I/O bytes written by the container (Docker and Linux containerd with cgroup v1/v2)."},
 			"message":                       &inputs.FieldInfo{DataType: inputs.String, Type: inputs.String, Unit: inputs.NoUnit, Desc: "Serialized container object details collected from the runtime and orchestration metadata."},
 		},
 	}

@@ -191,7 +191,7 @@ func compactCloudLogRoute(cfg *logConfig, info *containerLogInfo, enabled bool) 
 		return cloudLogRoute{}, 32
 	}
 	copied := &logConfig{Source: strings.Clone(cfg.Source), Service: strings.Clone(cfg.Service), Pipeline: strings.Clone(cfg.Pipeline),
-		StorageIndex: strings.Clone(cfg.StorageIndex), RemoveAnsiEscapeCodes: cfg.RemoveAnsiEscapeCodes, Tags: make(map[string]string, len(cfg.Tags))}
+		OutputCategories: cfg.OutputCategories, StorageIndex: strings.Clone(cfg.StorageIndex), RemoveAnsiEscapeCodes: cfg.RemoveAnsiEscapeCodes, Tags: make(map[string]string, len(cfg.Tags))}
 	size := len(copied.Source) + len(copied.Service) + len(copied.Pipeline) + len(copied.StorageIndex) + 512
 	for k, v := range cfg.Tags {
 		copied.Tags[strings.Clone(k)] = strings.Clone(v)

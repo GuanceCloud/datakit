@@ -323,7 +323,7 @@ func decodeDataAndConv2Point(category point.Category, name string, req *pipeline
 	switch {
 	case strings.Contains(req.DataType, "text/plain"):
 		messageOnly = true
-	case req.DataType == "" && category == point.Logging:
+	case req.DataType == "" && (category == point.Logging || category == point.SecurityLogging):
 		messageOnly = true
 	default:
 		enc = point.HTTPContentType(req.DataType)
@@ -360,6 +360,10 @@ func decodeDataAndConv2Point(category point.Category, name string, req *pipeline
 
 		if !messageOnly {
 			if pts, err := dec.Decode(data, opts...); err != nil {
+				if category == point.SecurityLogging {
+					// Decoder errors can contain every record in the sample.
+					return nil, fmt.Errorf("invalid %s security log sample", enc)
+				}
 				if category == point.Logging && enc == point.LineProtocol {
 					messageOnly = true
 				} else {

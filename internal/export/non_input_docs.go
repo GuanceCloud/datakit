@@ -239,6 +239,13 @@ func envDataway() []*inputs.ENVInfo {
 			DescZh:  "设置 DataWay HTTP Keep-Alive 时长 [:octicons-tag-24: Version-1.7.0](changelog.md#cl-1.7.0)",
 		},
 		{
+			ENVName: "ENV_DATAWAY_EDGEFLOW_SLOT_ROUTING",
+			Type:    doc.Boolean,
+			Default: "false",
+			Desc:    "Send keyed writes directly to the slot owner discovered from a single EdgeFlow seed.",
+			DescZh:  "通过单个 EdgeFlow 种子地址发现槽位属主，直接投递带分片键的写入。",
+		},
+		{
 			ENVName: "ENV_DATAWAY_MAX_RETRY_COUNT",
 			Type:    doc.Int,
 			Default: `4`,

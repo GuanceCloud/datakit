@@ -295,7 +295,7 @@ Golang Version : %s
 BaseUrl        : %s
 Data           : %s
 `, DataKitVersion, git.BuildAt, git.Golang,
-			DataKitBaseURL, args.DistDataURL)
+			dl.DisplayURL(DataKitBaseURL), dl.DisplayURL(args.DistDataURL))
 		os.Exit(0)
 	}
 
@@ -319,9 +319,9 @@ Data           : %s
 		}
 
 		if _, err := url.Parse(args.Proxy); err != nil {
-			l.Warnf("bad proxy config expect http://ip:port given %s", args.Proxy)
+			l.Warn("invalid HTTP proxy configuration")
 		} else {
-			l.Infof("set proxy to %s", args.Proxy)
+			l.Info("HTTP proxy configured")
 		}
 	}
 

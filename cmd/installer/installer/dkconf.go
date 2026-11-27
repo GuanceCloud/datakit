@@ -284,7 +284,7 @@ func (args *InstallerArgs) loadDataway(mc *config.Config) (*config.Config, error
 			return mc, fmt.Errorf("getDataway: %w", err)
 		}
 
-		l.Infof("Set dataway to %s", args.DatawayURLs)
+		l.Info("Set dataway")
 
 		mc.Dataway.GlobalCustomerKeys = dataway.ParseGlobalCustomerKeys(args.SinkerGlobalCustomerKeys)
 		mc.Dataway.EnableSinker = (args.EnableSinker != "")
@@ -293,7 +293,6 @@ func (args *InstallerArgs) loadDataway(mc *config.Config) (*config.Config, error
 	}
 
 	if args.Proxy != "" {
-		l.Debugf("set proxy to %s", args.Proxy)
 		mc.Dataway.HTTPProxy = args.Proxy
 	}
 
@@ -463,7 +462,7 @@ func (args *InstallerArgs) LoadInstallerArgs(mc *config.Config) (*config.Config,
 	if args.DCAWebsocketServer != "" {
 		config.Cfg.DCAConfig.WebsocketServer = args.DCAWebsocketServer
 		config.Cfg.DCAConfig.Enable = true // enable dca if websocket server is set
-		l.Infof("set dca enabe: %v, websocket server: %s", config.Cfg.DCAConfig.Enable, config.Cfg.DCAConfig.WebsocketServer)
+		l.Info("DCA enabled with configured WebSocket server")
 	}
 
 	if args.PProfListen != "" {
@@ -528,7 +527,7 @@ func (args *InstallerArgs) LoadInstallerArgs(mc *config.Config) (*config.Config,
 		if mc.Crypto != nil {
 			mc.Crypto.AESKey = args.CryptoAESKey
 			mc.Crypto.AESKeyFile = args.CryptoAESKeyFile
-			l.Infof("set datakit crypto key=%s or crypto key file=%s", mc.Crypto.AESKey, mc.Crypto.AESKeyFile)
+			l.Info("set datakit crypto key")
 		}
 	}
 
@@ -608,14 +607,14 @@ func (args *InstallerArgs) processInputConfigs() error {
 		// Split filename and base64 content
 		parts := strings.SplitN(item, ":", 2)
 		if len(parts) != 2 {
-			l.Warnf("invalid input config format: %s, expected 'filename:base64'", item)
+			l.Warn("invalid input config format, expected 'filename:base64'")
 			continue
 		}
 
 		filename := strings.TrimSpace(parts[0])
 		base64Content := strings.TrimSpace(parts[1])
 		if filename == "" || base64Content == "" {
-			l.Warnf("empty filename or content in: %s", item)
+			l.Warn("empty input config filename or content")
 			continue
 		}
 

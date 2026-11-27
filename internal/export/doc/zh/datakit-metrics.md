@@ -301,6 +301,8 @@ datakit_cpu_usage 4.9920266849857144
 
 已有 `datakit_io_endpoint_point_total` 和 HTTP 延迟指标继续表示实际 HTTP 状态，200 不等于通过上传校验。`datakit_io_http_retry_total{status="upload"}` 统计上传再次尝试（包括 FC 补发）。等待 `Retry-After` 期间还没有发出请求，不增加请求计数。
 
+`datakit_io_security_logging_upload_points_total{result}` 在每次 SL 上传结束时按响应校验结果统计点数。`accepted` 和 `failed` 分别对应 `SL_send_pts` 和 `SL_fail_pts`。同次上传的内部重试只计一次，失败缓存重放另计一次。
+
 积压沿用 `diskcache_size{path}`（FC 路径以 `/fc` 结尾）和 WAL 队列指标。最终丢弃沿用 `datakit_io_dataway_http_drop_point_total{category,error}`，补充固定原因 `expired`、`not_cached`、`fail_cache_full`、`fail_cache_write`；永久 4xx 仍使用 `write point 4xx`。这些是不同阶段的统计，不应直接相加推算唯一批次数或接收条数。
 
 ### Golang 运行时指标 {#go-runtime-metrics}

@@ -36,21 +36,15 @@ type resourceTrigger struct {
 	value     float64
 	threshold float64
 	unit      string
-	emergency bool
 }
 
 func (t *resourceTrigger) tags() map[string]string {
-	level := "normal"
-	if t.emergency {
-		level = "emergency"
-	}
 	return map[string]string{
 		"trigger_metric":    t.metric,
 		"trigger_value":     strconv.FormatFloat(t.value, 'f', -1, 64),
 		"trigger_threshold": strconv.FormatFloat(t.threshold, 'f', -1, 64),
 		"trigger_unit":      t.unit,
 		"trigger_source":    kubeletStatsSummarySource,
-		"trigger_level":     level,
 	}
 }
 
@@ -59,7 +53,6 @@ type triggerCandidate struct {
 	value     float64
 	threshold float64
 	unit      string
-	emergency bool
 	available bool
 }
 
@@ -68,25 +61,14 @@ func (t *kubernetesProfileTarget) evaluateResourceTrigger(usage resourceUsage, n
 	cpuPercent, cpuPercentAvailable := usagePercent(usage.cpuMillicores, usage.cpuLimit)
 	memoryPercent, memoryPercentAvailable := usagePercent(usage.memoryBytes, usage.memoryLimit)
 	candidates := []triggerCandidate{
-		{"cpu_usage_base_limit", cpuPercent, cfg.CPUUsageBaseLimit, "percent", false, cpuPercentAvailable},
-		{"cpu_usage_millicores", float64(usage.cpuMillicores), float64(cfg.CPUUsageMillicores), "millicores", false, true},
-		{"mem_usage_base_limit", memoryPercent, cfg.MemUsageBaseLimit, "percent", false, memoryPercentAvailable},
-		{"mem_usage_bytes", float64(usage.memoryBytes), float64(cfg.MemUsageBytes), "bytes", false, true},
-		{"cpu_emergency_base_limit", cpuPercent, cfg.CPUEmergencyBaseLimit, "percent", true, cpuPercentAvailable},
-		{"cpu_emergency_millicores", float64(usage.cpuMillicores), float64(cfg.CPUEmergencyMillicores), "millicores", true, true},
-		{"mem_emergency_base_limit", memoryPercent, cfg.MemEmergencyBaseLimit, "percent", true, memoryPercentAvailable},
-		{"mem_emergency_bytes", float64(usage.memoryBytes), float64(cfg.MemEmergencyBytes), "bytes", true, true},
+		{"cpu_usage_base_limit", cpuPercent, cfg.CPUUsageBaseLimit, "percent", cpuPercentAvailable},
+		{"cpu_usage_millicores", float64(usage.cpuMillicores), float64(cfg.CPUUsageMillicores), "millicores", true},
+		{"mem_usage_base_limit", memoryPercent, cfg.MemUsageBaseLimit, "percent", memoryPercentAvailable},
+		{"mem_usage_bytes", float64(usage.memoryBytes), float64(cfg.MemUsageBytes), "bytes", true},
 	}
 
 	if t.triggerState.violations == nil {
 		t.triggerState.violations = make(map[string][]time.Time)
-	}
-
-	// Emergency conditions bypass the sliding window.
-	for _, candidate := range candidates {
-		if candidate.emergency && candidate.exceeded() {
-			return candidate.asTrigger()
-		}
 	}
 
 	// Normal conditions use a sliding window over recent monitor samples: a
@@ -97,7 +79,7 @@ func (t *kubernetesProfileTarget) evaluateResourceTrigger(usage resourceUsage, n
 	required := requiredTriggerSamples(cfg)
 	var triggered *resourceTrigger
 	for _, candidate := range candidates {
-		if candidate.emergency || candidate.threshold <= 0 {
+		if candidate.threshold <= 0 {
 			continue
 		}
 		samples := t.triggerState.violations[candidate.metric]
@@ -140,7 +122,6 @@ func (c triggerCandidate) asTrigger() *resourceTrigger {
 		value:     c.value,
 		threshold: c.threshold,
 		unit:      c.unit,
-		emergency: c.emergency,
 	}
 }
 
@@ -319,9 +300,6 @@ func (m *kubernetesProfileManager) monitorWithContext(ctx context.Context, now t
 		}
 
 		duration := target.rule.config.ProfileDuration
-		if trigger.emergency {
-			duration = target.rule.config.EmergencyDuration
-		}
 		m.dispatch(target, "resource_threshold", target.rule.config.TriggerTypes, duration, trigger, now)
 	}
 }

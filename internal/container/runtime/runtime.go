@@ -6,7 +6,14 @@
 // Package runtime wraps docker and CRI functions
 package runtime
 
-import "time"
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+// ErrContainerGone means the container disappeared after it was listed.
+var ErrContainerGone = errors.New("container disappeared")
 
 type ContainerRuntime interface {
 	ListContainers() ([]*Container, error)
@@ -42,6 +49,43 @@ type Container struct {
 
 	MergedDir string
 	Mounts    Mounts
+
+	// Shared by containers from one metric or object collection.
+	host *hostCapacity
+}
+
+// ListContainersForStats defers local container details to the stat workers.
+func ListContainersForStats(ctx context.Context, rt ContainerRuntime) ([]*Container, error) {
+	if local, ok := rt.(interface {
+		listContainersForStats(context.Context) ([]*Container, error)
+	}); ok {
+		return local.listContainersForStats(ctx)
+	}
+	return ListContainers(ctx, rt)
+}
+
+// ListContainers returns container details for discovery, passing ctx to runtimes that support cancellation.
+func ListContainers(ctx context.Context, rt ContainerRuntime) ([]*Container, error) {
+	if contextual, ok := rt.(interface {
+		ListContainersWithContext(context.Context) ([]*Container, error)
+	}); ok {
+		return contextual.ListContainersWithContext(ctx)
+	}
+	return rt.ListContainers()
+}
+
+// CollectContainerTop collects stats and fills fields from the same status
+// request on a local container from ListContainersForStats. The caller owns item.
+func CollectContainerTop(ctx context.Context, rt ContainerRuntime, item *Container) (*ContainerTop, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if local, ok := rt.(interface {
+		containerTopFor(context.Context, *Container) (*ContainerTop, error)
+	}); ok {
+		return local.containerTopFor(ctx, item)
+	}
+	return rt.ContainerTop(item.ID)
 }
 
 type ContainerStatus struct {
@@ -86,32 +130,6 @@ type ContainerTop struct {
 	NetworkSent int64
 	BlockRead   int64
 	BlockWrite  int64
-}
-
-func getCPUCores(procMountPoint string) (int64, error) {
-	cpuinfo, err := newCPUInfo(procMountPoint)
-	if err != nil {
-		return 0, err
-	}
-	return cpuinfo.cores(), nil
-}
-
-const skipLoopback = true
-
-func getNetworkStat(procMountPoint string, pid int) (rx int64, tx int64, err error) {
-	networkStat, err := newNetworkStat(procMountPoint, pid)
-	if err != nil {
-		return 0, 0, err
-	}
-	rx = networkStat.rxBytes(skipLoopback)
-	tx = networkStat.txBytes(skipLoopback)
-	return
-}
-
-func getHostMemory(procMountPoint string) (int64, error) {
-	meminfo, err := newMemInfo(procMountPoint)
-	if err != nil {
-		return 0, err
-	}
-	return meminfo.total(), nil
+	// Distinguish an explicitly measured zero from unavailable block I/O.
+	BlockIOAvailable bool
 }

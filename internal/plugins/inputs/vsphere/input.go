@@ -859,8 +859,9 @@ func (ipt *Input) ElectionEnabled() bool {
 func (ipt *Input) setup() {
 	l = logger.SLogger(inputName)
 
-	ipt.pause = atomic.Bool{}
-	ipt.semStop = cliutils.NewSem()
+	if ipt.semStop == nil {
+		ipt.semStop = cliutils.NewSem()
+	}
 }
 
 func (ipt *Input) Pause() error {

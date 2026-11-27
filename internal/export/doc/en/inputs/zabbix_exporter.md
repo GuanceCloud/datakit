@@ -95,14 +95,16 @@ Precautions when configuring:
 2. `measurement_config_dir` is a YAML configuration.
 3. `objects`: There are three types of data exported by Zabbix, and currently only the item access is the most complete.
 4. `crontab`: A required field, the time expression for full - scale data update.
-5. `mysql`: A required field, full-scale item table data needs to be obtained from the database.
+5. Configure exactly one of `mysql` or `postgresql`. The database account needs SELECT access to the `items` and `interface` tables.
 6. `module_version`: A required field. For versions from 5.0 to 7.0+ it is `v5`, and when the Zabbix version is lower than 5.0, it is `v4`.
+7. For `postgresql`, set `db_host`, `user`, and `pw`. Defaults for `db_port`, `database`, and `sslmode` are `5432`, `zabbix`, and `disable`. TLS is disabled by default. Set `sslmode = "require"` for an encrypted connection, or `verify-full` to also verify the server certificate and hostname.
+8. `use_modern_api_auth`: Defaults to `false` (also when omitted), using the `user` login parameter and the JSON `auth` property to preserve existing authentication behavior. For Zabbix 7.x, set it to `true` to use the `username` login parameter and the `Authorization: Bearer` header. Both modes obtain a token by logging in with `user_name` and `user_pw`. See the [Zabbix API authentication documentation](https://www.zabbix.com/documentation/7.4/en/manual/api){:target="_blank"}.
 
 Restart DataKit server.
 
 ## Data Caching {#cache}
 
-1 Retrieve the entire `items` table from MySQL and store it in memory. After exporting data from Zabbix, you need to query the `items` table using the item ID. Therefore, the entire table is stored using `map[itemid]itemc`.
+1 Retrieve the entire `items` table from MySQL or PostgreSQL and store it in memory. After exporting data from Zabbix, you need to query the `items` table using the item ID. Therefore, the entire table is stored using `map[itemid]itemc`.
 
 ```text
 mysql> select itemid, name, type, key_, hostid, units from items where itemid=29167;
@@ -115,7 +117,7 @@ mysql> select itemid, name, type, key_, hostid, units from items where itemid=29
 
 There is a mapping table for `type`, using `item_type` as the key for the tag.
 
-2 Retrieve the `interface` table from MySQL and store it in memory.
+2 Retrieve the `interface` table from MySQL or PostgreSQL and store it in memory.
 
 ```text
 mysql> select * from zabbix.interface;

@@ -30,6 +30,8 @@ Exception: With updated Linux and Windows scripts that support fallback, set `DK
 
 ## Installation artifact verification {#artifact-verification}
 
+During online installation, the bootstrap script and installer fetch the signature files automatically. For offline installation, see [offline bundles](datakit-offline-install.md#offline-simple).
+
 Signature-aware installers verify HTTPS certificates and authenticate DataKit packages and their installation/upgrade chain with RSA/SHA-256 signatures, version, platform, size, and SHA-256 checks before extraction, replacement, or execution. Missing or invalid signatures and untrusted certificates stop the affected installation operation; verification is never silently disabled. For private HTTPS mirrors, add the enterprise CA to the operating system trust store.
 
 The Linux/macOS bootstrap script requires `openssl`; Windows uses the system .NET implementation. Obtain the initial bootstrap script through a trusted channel: subsequent verification cannot establish that script's own authenticity. An already trusted Upgrader verifies release metadata and upgrade scripts before executing them. Automatic upgrades reject version downgrades; an explicitly requested version may still select an older signed release.

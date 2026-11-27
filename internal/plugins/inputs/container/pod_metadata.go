@@ -20,6 +20,18 @@ import (
 	"k8s.io/client-go/tools/cache"
 )
 
+// Labels supplied by the container runtime for Kubernetes workloads.
+const (
+	podNameLabel       = "io.kubernetes.pod.name"
+	podUIDLabel        = "io.kubernetes.pod.uid"
+	podNamespaceLabel  = "io.kubernetes.pod.namespace"
+	containerNameLabel = "io.kubernetes.container.name"
+)
+
+func containerIsFromKubernetes(labels map[string]string) bool {
+	return labels[podUIDLabel] != "" || (labels[podNameLabel] != "" && labels[podNamespaceLabel] != "")
+}
+
 type podCacheMissReason string
 
 type podMetadataUsage string

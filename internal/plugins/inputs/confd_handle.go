@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"sync"
 	"time"
 
 	"github.com/GuanceCloud/pipeline-go/constants"
@@ -136,7 +137,7 @@ func deleteInput(handles []handle, errs *[]error) {
 
 // Add collector list.
 func addInputs(confdInputs map[string][]*ConfdInfo, handles []handle, errs *[]error) {
-	envs := getEnvs()
+	envs := sync.OnceValue(getEnvs)
 	mtx.Lock()
 	defer mtx.Unlock()
 	g := goroutine.G("confd_inputs")
@@ -169,9 +170,7 @@ func addInputs(confdInputs map[string][]*ConfdInfo, handles []handle, errs *[]er
 				continue
 			}
 
-			if inp, ok := newInput.Input.(ReadEnv); ok && datakit.Docker {
-				inp.ReadEnv(envs)
-			}
+			newInput.applyEnv(envs)
 
 			if inp, ok := newInput.Input.(HTTPInput); ok {
 				inp.RegHTTPHandler()

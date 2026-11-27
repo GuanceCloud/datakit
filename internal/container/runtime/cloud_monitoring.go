@@ -135,7 +135,7 @@ func copyCloudContainers(containers map[string]*Container) []*Container {
 	result := make([]*Container, 0, len(keys))
 	for _, key := range keys {
 		item := *containers[key]
-		item.Labels = copyStringMap(item.Labels)
+		item.Labels = copyMap(item.Labels)
 		result = append(result, &item)
 	}
 	return result
@@ -353,14 +353,6 @@ func cloudContainerID(cluster, namespace, podName, containerName string) string 
 
 func cloudPodKey(namespace, podName string) string {
 	return namespace + "/" + podName
-}
-
-func copyStringMap(src map[string]string) map[string]string {
-	dst := make(map[string]string, len(src))
-	for key, value := range src {
-		dst[key] = value
-	}
-	return dst
 }
 
 type cloudTimeSeriesListResponse struct {

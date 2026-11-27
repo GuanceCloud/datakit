@@ -49,7 +49,10 @@ var sampleCfg = `
   # Pipeline script path, uses <source>.p if empty
   pipeline = ""
 
-  # Storage index name
+  # Defaults to ["logging"]. Use ["security_logging"] for security logs only, or list both.
+  # output_categories = ["logging", "security_logging"]
+
+  # Storage index for the logging output
   storage_index = ""
 
   # Parse a JSON root object as log fields

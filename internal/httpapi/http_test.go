@@ -34,6 +34,20 @@ import (
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io/dataway"
 )
 
+func TestGinAccessLogOmitsQuery(t *T.T) {
+	hs := defaultHTTPServerConf()
+	hs.ginLog = filepath.Join(t.TempDir(), "gin.log")
+	router := setupRouter(hs)
+	req := httptest.NewRequest(http.MethodGet, "/v1/ping?token=tkn_12c6privatef153", nil)
+	router.ServeHTTP(httptest.NewRecorder(), req)
+	require.Equal(t, "tkn_12c6privatef153", req.URL.Query().Get("token"))
+	log, err := os.ReadFile(hs.ginLog)
+	require.NoError(t, err)
+	require.Contains(t, string(log), "/v1/ping")
+	require.NotContains(t, string(log), "?token")
+	require.NotContains(t, string(log), "tkn_12c6privatef153")
+}
+
 func TestMetricsAPI(t *T.T) {
 }
 

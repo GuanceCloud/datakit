@@ -6,9 +6,15 @@
 package runtime
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +24,76 @@ import (
 	docker "github.com/docker/docker/client"
 	"github.com/stretchr/testify/require"
 )
+
+func TestDockerCollectUsesOneInspectPerContainer(t *testing.T) {
+	const count = 100
+	var listCalls, inspectCalls, statsCalls int
+	rt := newDockerTestClient(t, func(req *http.Request) interface{} {
+		switch {
+		case req.URL.Path == "/v1.44/containers/json":
+			listCalls++
+			items := make([]types.Container, count)
+			for i := range items {
+				items[i].ID = strconv.Itoa(i)
+			}
+			return items
+		case strings.HasSuffix(req.URL.Path, "/stats"):
+			statsCalls++
+			return types.StatsJSON{Networks: map[string]types.NetworkStats{"eth0": {RxBytes: 17}}}
+		case strings.HasSuffix(req.URL.Path, "/json"):
+			inspectCalls++
+			return types.ContainerJSON{ContainerJSONBase: &types.ContainerJSONBase{
+				State:      &types.ContainerState{Pid: 42, StartedAt: "2026-11-03T01:02:03Z"},
+				HostConfig: &dockercontainer.HostConfig{Resources: dockercontainer.Resources{Memory: 1024}},
+			}}
+		default:
+			t.Fatalf("unexpected Docker request: %s", req.URL.Path)
+			return nil
+		}
+	})
+	rt.procMountPoint = t.TempDir()
+	ctx := context.Background()
+	items, err := ListContainersForStats(ctx, rt)
+	require.NoError(t, err)
+	require.Len(t, items, count)
+	require.Zero(t, inspectCalls)
+	for _, item := range items {
+		top, err := CollectContainerTop(ctx, rt, item)
+		require.NoError(t, err)
+		require.False(t, item.StartedAt.IsZero())
+		require.EqualValues(t, 1024, top.MemoryLimitInBytes)
+		require.EqualValues(t, 17, top.NetworkRcvd)
+	}
+	require.Equal(t, 1, listCalls)
+	require.Equal(t, count, inspectCalls)
+	require.Equal(t, count, statsCalls)
+}
+
+func TestDockerListSkipsVanishedContainer(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch req.URL.Path {
+		case "/v1.44/containers/json":
+			_, _ = io.WriteString(w, `[{"Id":"healthy"},{"Id":"gone"}]`)
+		case "/v1.44/containers/healthy/json":
+			_, _ = io.WriteString(w, `{"State":{"Pid":42}}`)
+		case "/v1.44/containers/gone/json":
+			http.Error(w, `{"message":"container not found"}`, http.StatusNotFound)
+		default:
+			t.Errorf("unexpected request path %s", req.URL.Path)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client, err := docker.NewClientWithOpts(docker.WithHost(server.URL), docker.WithVersion("1.44"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+	rt := &dockerClient{client: client}
+	items, err := rt.ListContainers()
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, "healthy", items[0].ID)
+	require.Equal(t, 42, items[0].Pid)
+}
 
 type dockerTestTransport func(*http.Request) (*http.Response, error)
 
@@ -45,6 +121,55 @@ func newDockerTestClient(t *testing.T, reply func(*http.Request) interface{}) *d
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, client.Close()) })
 	return &dockerClient{client: client, runtimeName: DockerRuntime}
+}
+
+func TestDockerContainerTopNetworkBytes(t *testing.T) {
+	procRoot := t.TempDir()
+	netDir := filepath.Join(procRoot, "proc", "42", "net")
+	require.NoError(t, os.MkdirAll(netDir, 0o700))
+	const netDev = `Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+ eth0: 10 0 0 0 0 0 0 0 20 0 0 0 0 0 0 0
+ eth1: 7 0 0 0 0 0 0 0 3 0 0 0 0 0 0 0
+ lo: 100 0 0 0 0 0 0 0 200 0 0 0 0 0 0 0
+`
+	require.NoError(t, os.WriteFile(filepath.Join(netDir, "dev"), []byte(netDev), 0o600))
+
+	eth0 := types.NetworkStats{RxBytes: 1000, TxBytes: 2000}
+	eth1 := types.NetworkStats{RxBytes: 300, TxBytes: 40}
+	lo := types.NetworkStats{RxBytes: 5000, TxBytes: 8000}
+	for _, tc := range []struct {
+		name           string
+		networks       map[string]types.NetworkStats
+		wantRx, wantTx int64
+	}{
+		{"single interface", map[string]types.NetworkStats{"eth0": eth0}, 1000, 2000},
+		{"multiple interfaces and loopback", map[string]types.NetworkStats{"eth0": eth0, "eth1": eth1, "lo": lo}, 1300, 2040},
+		{"loopback only", map[string]types.NetworkStats{"lo": lo}, 0, 0},
+		{"empty networks use proc", nil, 17, 23},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if len(tc.networks) == 0 && runtime.GOOS != "linux" {
+				t.Skip("proc network stats require Linux")
+			}
+			rt := newDockerTestClient(t, func(req *http.Request) interface{} {
+				switch req.URL.Path {
+				case "/v1.44/containers/test-id/json":
+					return types.ContainerJSON{ContainerJSONBase: &types.ContainerJSONBase{State: &types.ContainerState{Pid: 42}}}
+				case "/v1.44/containers/test-id/stats":
+					return types.StatsJSON{Networks: tc.networks}
+				default:
+					t.Fatalf("unexpected Docker request: %s", req.URL)
+					return nil
+				}
+			})
+			rt.procMountPoint = procRoot
+			top, err := rt.ContainerTop("test-id")
+			require.NoError(t, err)
+			require.Equal(t, tc.wantRx, top.NetworkRcvd)
+			require.Equal(t, tc.wantTx, top.NetworkSent)
+		})
+	}
 }
 
 func TestDockerContainerStatusStartedAt(t *testing.T) {

@@ -356,3 +356,78 @@ func TestCloudLogRouteManyPodsBounded(t *testing.T) {
 		})
 	}
 }
+
+type partialCloudLogFeeder struct {
+	cloudLoggingTestFeeder
+	fail point.Category
+}
+
+func (f *partialCloudLogFeeder) Feed(cat point.Category, pts []*point.Point, opts ...dkio.FeedOption) error {
+	if cat == f.fail {
+		datakit.PutbackPoints(pts...)
+		return errors.New("simulated feed failure")
+	}
+	return f.cloudLoggingTestFeeder.Feed(cat, pts, opts...)
+}
+
+func TestCloudLogRetryMissingCategory(t *testing.T) {
+	const dual = `[{"source":"audit","storage_index":"archive","output_categories":["security_logging","logging"]}]`
+	for _, tc := range []struct {
+		name      string
+		failed    point.Category
+		retryRule string
+		wantRetry bool
+	}{
+		{"logging", point.Logging, dual, true},
+		{"security", point.SecurityLogging, dual, true},
+		{"only missing security allowed", point.SecurityLogging, `[{"output_categories":["security_logging"]}]`, true},
+		{"logging removed", point.Logging, `[{"output_categories":["security_logging"]}]`, false},
+		{"security removed", point.SecurityLogging, `[{"output_categories":["logging"]}]`, false},
+		{"disabled", point.Logging, `[{"disable":true}]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture, pods, entry := cloudRouteFixture(t)
+			pods.pod.Annotations["datakit/logs"] = dual
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"entries": []*cloudLogEntry{entry}}))
+			}))
+			defer srv.Close()
+			f := &partialCloudLogFeeder{fail: tc.failed}
+			t.Cleanup(func() { datakit.PutbackPoints(f.points...) })
+			c := newStreamingLogTestCollector(t, srv, f)
+			c.k8sClient = fixture.k8sClient
+			c.collect()
+			require.Len(t, f.categories, 1)
+			require.NotEqual(t, tc.failed, f.categories[0])
+			// Simulate restarting after a gap longer than the dedup TTL.
+			for key := range c.state.Seen {
+				c.state.Seen[key] = time.Now().Add(-3 * c.ipt.GCPCloudLoggingOverlap).Unix()
+			}
+			require.NoError(t, c.saveState())
+			c.state = cloudLoggingState{}
+			require.NoError(t, c.loadState())
+			f.fail = point.UnknownCategory
+			pods.pod.ResourceVersion = "2"
+			pods.pod.Annotations["datakit/logs"] = tc.retryRule
+			c.collect()
+			pods.pod.ResourceVersion = "3"
+			pods.pod.Annotations["datakit/logs"] = dual
+			c.collect()
+			if !tc.wantRetry {
+				require.Len(t, f.categories, 1)
+				return
+			}
+			require.Len(t, f.categories, 2)
+			require.Equal(t, tc.failed, f.categories[1])
+			for i, cat := range f.categories {
+				if cat == point.Logging {
+					require.Equal(t, "archive", f.indexes[i])
+				} else {
+					require.Empty(t, f.indexes[i])
+				}
+				require.Equal(t, "original body", f.points[i].Get("message"))
+			}
+			require.Equal(t, f.points[0].Time(), f.points[1].Time())
+		})
+	}
+}

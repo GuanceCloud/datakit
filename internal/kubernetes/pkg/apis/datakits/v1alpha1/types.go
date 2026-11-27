@@ -35,6 +35,7 @@ type Config struct {
 	Source                     string            `json:"source"`
 	Disable                    bool              `json:"disable,omitempty"`
 	Path                       string            `json:"path,omitempty"`
+	OutputCategories           []string          `json:"output_categories,omitempty"`
 	StorageIndex               string            `json:"storage_index,omitempty"`
 	Service                    string            `json:"service,omitempty"`
 	CharacterEncoding          string            `json:"character_encoding,omitempty"`

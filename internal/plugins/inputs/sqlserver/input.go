@@ -448,8 +448,8 @@ func (ipt *Input) runCustomQuery(query *customQuery) {
 			if res, err := ipt.query(query.Metric, query.SQL); err != nil {
 				l.Warnf("collect custom query [%s] failed: %s", query.SQL, err.Error())
 			} else {
-				opt := ipt.getKVsOpts()
-				opt = append(opt, point.WithTimestamp(ptsTime.UnixNano()))
+				opt := point.DefaultMetricOptions()
+				opt = append(opt, point.WithTime(ptsTime))
 				pts := []*point.Point{}
 				for _, row := range res {
 					kvs := ipt.getKVs()
@@ -1034,18 +1034,69 @@ func (ipt *Input) init() {
 }
 
 func (ipt *Input) getDatabaseFilesMetrics() error {
-	data, err := ipt.query("sqlserver_database_files", fmt.Sprintf(`use [%s];
-		select file_id,type as file_type_code,physical_name,state_desc,size,state
+	ctx, cancel := context.WithTimeout(context.Background(), ipt.timeoutDuration)
+	defer cancel()
+
+	if !ipt.DatabaseAutodiscovery {
+		return ipt.collectDatabaseFilesMetrics(ctx, ipt.Database)
+	}
+
+	databases, err := ipt.discoverDatabases(ctx)
+	if err != nil {
+		return fmt.Errorf("discover databases for file metrics: %w", err)
+	}
+
+	for _, database := range databases {
+		if ctx.Err() != nil {
+			break
+		}
+
+		if err := ipt.collectDatabaseFilesMetrics(ctx, database); err != nil {
+			l.Warnf("collect file metrics for database %q: %s", database, err.Error())
+		}
+	}
+	return nil
+}
+
+func (ipt *Input) discoverDatabases(ctx context.Context) ([]string, error) {
+	interval := ipt.DatabaseAutodiscoveryInterval
+	if interval <= 0 {
+		interval = defaultDatabaseAutodiscoveryInterval
+	}
+	if !ipt.lastDatabaseDiscovery.IsZero() && time.Since(ipt.lastDatabaseDiscovery).Seconds() < float64(interval) {
+		return ipt.discoveredDatabases, nil
+	}
+
+	rows, err := ipt.queryContext(ctx, "sqlserver_database_files:discover_databases", sqlServerDiscoverDatabases)
+	if err != nil {
+		return nil, err
+	}
+
+	databases := make([]string, 0, len(rows))
+	for _, row := range rows {
+		databases = append(databases, getStringField(row, "database_name"))
+	}
+	ipt.discoveredDatabases = databases
+	ipt.lastDatabaseDiscovery = time.Now()
+	return databases, nil
+}
+
+func (ipt *Input) collectDatabaseFilesMetrics(ctx context.Context, database string) error {
+	if ipt.filterOutDBName(database) {
+		return nil
+	}
+
+	data, err := ipt.queryContext(ctx, "sqlserver_database_files", fmt.Sprintf(`use [%s];
+		select file_id,type as file_type_code,physical_name,state_desc,size,state,
+		       CAST(FILEPROPERTY(name, 'SpaceUsed') AS bigint) AS space_used
 		from sys.database_files
-	`, ipt.Database))
+	`, strings.ReplaceAll(database, "]", "]]")))
 	if err != nil {
 		return err
 	}
 
-	m := &DatabaseFilesMeasurement{
-		MetricMeasurment: MetricMeasurment{},
-	}
-	info := m.Info()
+	info := DatabaseFilesMeasurementInfo
+	opts := ipt.getKVsOpts(point.Metric)
 
 	for _, row := range data {
 		tags := make(map[string]string)
@@ -1055,16 +1106,19 @@ func (ipt *Input) getDatabaseFilesMetrics() error {
 			tags[k] = v
 		}
 
-		tags["database_name"] = ipt.Database
+		tags["database_name"] = database
 
 		for k, v := range row {
 			switch k {
-			case "size":
-				if size, err := getValue[int64](v); err != nil {
-					return err
-				} else {
-					fields[k] = 8 * size
+			case "size", "space_used":
+				if *v == nil {
+					continue
 				}
+				pages, err := getValue[int64](v)
+				if err != nil {
+					return err
+				}
+				fields[k] = 8 * pages
 			default:
 				if _, ok := info.Tags[k]; ok {
 					tags[k] = fmt.Sprintf("%v", *v)
@@ -1072,15 +1126,8 @@ func (ipt *Input) getDatabaseFilesMetrics() error {
 			}
 		}
 
-		m.Measurement.fields = fields
-		m.Measurement.tags = tags
-		m.Measurement = Measurement{
-			tags:     tags,
-			fields:   fields,
-			name:     info.Name,
-			election: ipt.Election,
-		}
-		ipt.collectCache = append(ipt.collectCache, m.Point())
+		kvs := append(point.NewTags(tags), point.NewKVs(fields)...)
+		ipt.collectCache = append(ipt.collectCache, point.NewPoint(info.Name, kvs, opts...))
 	}
 
 	return nil
@@ -1136,7 +1183,13 @@ func (ipt *Input) getVersionAndUptime() error {
 	return nil
 }
 
-func (ipt *Input) query(name, sql string, dbs ...string) (resRows []map[string]*interface{}, err error) {
+func (ipt *Input) query(name, sql string, dbs ...string) ([]map[string]*interface{}, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), ipt.timeoutDuration)
+	defer cancel()
+	return ipt.queryContext(ctx, name, sql, dbs...)
+}
+
+func (ipt *Input) queryContext(ctx context.Context, name, sql string, dbs ...string) (resRows []map[string]*interface{}, err error) {
 	db := ""
 	if len(dbs) > 0 {
 		db = dbs[0]
@@ -1151,18 +1204,12 @@ func (ipt *Input) query(name, sql string, dbs ...string) (resRows []map[string]*
 			`, db, sql)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), ipt.timeoutDuration)
-	defer cancel()
 	start := time.Now()
 	rows, err := ipt.db.QueryContext(ctx, sql)
 	if err != nil {
 		return
 	}
 	defer rows.Close() //nolint:errcheck
-
-	if err = rows.Err(); err != nil {
-		return
-	}
 
 	metricName, sqlName := getMetricNames(name)
 
@@ -1194,7 +1241,7 @@ func (ipt *Input) query(name, sql string, dbs ...string) (resRows []map[string]*
 		resRows = append(resRows, columnMap)
 	}
 
-	return resRows, err
+	return resRows, rows.Err()
 }
 
 func (ipt *Input) initDBFilterMap() {

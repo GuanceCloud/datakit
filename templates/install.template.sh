@@ -1,3 +1,4 @@
+# dk_upgrader: supports mirror query parameters
 # DataKit install script for UNIX-like OS
 # Wed Aug 11 11:35:28 CST 2021
 # Author: tanb@jiagouyun.com
@@ -39,7 +40,7 @@ set -e
 # Verify the installer before granting it execution privileges. This script
 # itself must come from a trusted bootstrap channel.
 verify_installer() {
-	local artifact_url="$1" artifact_file="$2"
+	local artifact_url="$1" artifact_file="$2" url_suffix="${3-}"
 	local artifact_manifest="${artifact_file}.manifest"
 	local artifact_signature="${artifact_file}.manifest.sig"
 	local artifact_key_file="${artifact_file}.public-key.der"
@@ -54,8 +55,8 @@ verify_installer() {
 	fi
 	command -v openssl >/dev/null 2>&1 || { errorf 'OpenSSL is required to verify the installer.\n'; return 1; }
 	if [ -n "$proxy" ]; then artifact_curl_args=(-x "$proxy"); fi
-	curl "${artifact_curl_args[@]}" --fail --silent --show-error --max-time 30 --max-filesize 4096 "${artifact_url}.manifest" -o "$artifact_manifest" || return 1
-	curl "${artifact_curl_args[@]}" --fail --silent --show-error --max-time 30 --max-filesize 1024 "${artifact_url}.manifest.sig" -o "$artifact_signature" || return 1
+	installer_curl "${artifact_curl_args[@]}" --fail --silent --show-error --max-time 30 --max-filesize 4096 "${artifact_url}.manifest${url_suffix}" -o "$artifact_manifest" || return 1
+	installer_curl "${artifact_curl_args[@]}" --fail --silent --show-error --max-time 30 --max-filesize 1024 "${artifact_url}.manifest.sig${url_suffix}" -o "$artifact_signature" || return 1
 	[ "$(wc -c < "$artifact_manifest")" -le 4096 ] && [ "$(wc -c < "$artifact_signature")" -le 1024 ] || return 1
 	for artifact_key in "${artifact_keys[@]}"; do
 		printf '%s' "$artifact_key" | openssl base64 -d -A > "$artifact_key_file" || return 1
@@ -80,6 +81,19 @@ verify_installer() {
 	if [ "$artifact_size" -ne "$(wc -c < "$artifact_file")" ]; then errorf 'Installer size mismatch.\n'; return 1; fi
 	artifact_digest=$(openssl dgst -sha256 "$artifact_file" | awk '{print $NF}')
 	if [ "$artifact_digest" != "$(sed -n '8p' "$artifact_manifest")" ]; then errorf 'Installer SHA-256 mismatch.\n'; return 1; fi
+}
+# curl may echo mirror and proxy URLs on failure or in verbose mode.
+installer_curl() {
+	if [[ "$* $http_proxy $https_proxy $all_proxy $ALL_PROXY $HTTP_PROXY $HTTPS_PROXY" == *[?@]* ]]; then
+		local status
+		curl "$@" 2>/dev/null || {
+			status=$?
+			errorf 'Download failed (curl exit %s).' "$status"
+			return "$status"
+		}
+	else
+		curl "$@"
+	fi
 }
 # End of artifact verification.
 
@@ -239,13 +253,16 @@ installer_base_url="https://{{.InstallBaseURL}}"
 if [ -n "$DK_INSTALLER_BASE_URL" ]; then
 	installer_base_url=$DK_INSTALLER_BASE_URL
 	cmd+=("--installer_base_url=$DK_INSTALLER_BASE_URL")
-	printf "* Set installer_base_url => $DK_INSTALLER_BASE_URL\n"
+	printf '* Set installer_base_url\n'
 fi
 
 installer_file="installer-${os}-${arch}-{{.Version}}"
 printf "* Detect installer ${installer_file}\n"
 
-installer_url="${installer_base_url}/${installer_file}"
+# Keep the mirror query on requests, after each artifact path.
+mirror_path=${installer_base_url%%[?#]*}
+mirror_suffix=${installer_base_url#"$mirror_path"}
+installer_url="${mirror_path%/}/${installer_file}"
 
 tmpdir=$(mktemp -d -p .) # create tmpdir under current dir
 trap 'rm -rf "$tmpdir"' EXIT INT TERM
@@ -260,7 +277,7 @@ fi
 
 if [ -n "$DK_DATAWAY" ]; then
 	cmd+=("--dataway=$DK_DATAWAY")
-	printf "* Set dataway => $DK_DATAWAY\n"
+	printf "* Set dataway\n"
 fi
 
 if [ -n "$DK_WAL_WORKERS" ]; then
@@ -372,7 +389,7 @@ fi
 
 if [ -n "$DK_DCA_WEBSOCKET_SERVER" ]; then
 	cmd+=("--dca-websocket-server=$DK_DCA_WEBSOCKET_SERVER")
-	printf "* Set dca-websocket-server => ${DK_DCA_WEBSOCKET_SERVER} \n"
+	printf '* Set dca-websocket-server\n'
 fi
 
 if [ -n "$DK_DCA_ENABLE" ]; then
@@ -398,12 +415,12 @@ fi
 proxy=""
 if [ -n "$HTTP_PROXY" ]; then
 	proxy=$HTTP_PROXY
-	printf "* Set HTTP proxy => $HTTP_PROXY \n"
+	printf '* Set HTTP proxy\n'
 fi
 
 if [ -n "$HTTPS_PROXY" ]; then
 	proxy=$HTTPS_PROXY
-	printf "* Set HTTPS proxy => $HTTPS_PROXY \n"
+	printf '* Set HTTPS proxy\n'
 fi
 
 # check nginx proxy
@@ -434,7 +451,7 @@ if [ -n "$proxy" ]; then
 fi
 
 if [ "$v1_fallback" = "1" ]; then
-	v2_base_url="${installer_base_url%/}"
+	v2_base_url="${mirror_path%/}"
 	case "$v2_base_url" in
 		*/datakit-v2)
 			v1_base_url="${v2_base_url%/datakit-v2}/datakit"
@@ -445,14 +462,14 @@ if [ "$v1_fallback" = "1" ]; then
 			;;
 	esac
 
-	printf '* Linux kernel %s requires DataKit 1.x; using %s/install.sh\n' "$kernel_release" "$v1_base_url"
+	printf '* Linux kernel %s requires DataKit 1.x; using the 1.x install script\n' "$kernel_release"
 	v1_curl_args=()
 	if [ -n "$proxy" ]; then
 		v1_curl_args=(-x "$proxy")
 	elif [ "$proxy_type" = "nginx" ] && [ -n "$DK_NGINX_IP" ]; then
 		v1_curl_args=(--noproxy '*')
 	fi
-	v1_script=$(curl "${v1_curl_args[@]}" --fail --location --show-error "$v1_base_url/install.sh") || exit $?
+	v1_script=$(installer_curl "${v1_curl_args[@]}" --fail --location --show-error "$v1_base_url/install.sh$mirror_suffix") || exit $?
 	if [ -z "$v1_script" ]; then
 		errorf "Downloaded 1.x install script is empty"
 		exit 1
@@ -460,8 +477,14 @@ if [ "$v1_fallback" = "1" ]; then
 
 	# Run with the v1 source and return the child's status without continuing.
 	(
-		export DK_INSTALLER_BASE_URL="$v1_base_url"
-		eval "$v1_script"
+		export DK_INSTALLER_BASE_URL="$v1_base_url$mirror_suffix"
+		# The 1.x script prints these URLs and settings verbatim.
+		if [[ "$DK_INSTALLER_BASE_URL $DK_DATAWAY $DK_GIT_URL $HTTP_PROXY $HTTPS_PROXY $http_proxy $https_proxy $all_proxy $ALL_PROXY" == *[?@]* ||
+		      -n "$DK_INPUT_CONFIGS$DK_GIT_KEY_PW$DK_CRYPTO_AES_KEY" ]]; then
+			eval "$v1_script" >/dev/null 2>&1
+		else
+			eval "$v1_script"
+		fi
 	)
 	exit $?
 fi
@@ -562,7 +585,7 @@ fi
 
 if [ -n "$DK_GIT_URL" ]; then
 	cmd+=("--git-url=$DK_GIT_URL")
-	printf "* Set git-url => $DK_GIT_URL \n"
+	printf "* Set git-url\n"
 fi
 
 if [ -n "$DK_GIT_KEY_PATH" ]; then
@@ -572,7 +595,7 @@ fi
 
 if [ -n "$DK_GIT_KEY_PW" ]; then
 	cmd+=("--git-key-pw=$DK_GIT_KEY_PW")
-	printf "* Set git-key-pw => $DK_GIT_KEY_PW \n"
+	printf "* Set git-key-pw\n"
 fi
 
 if [ -n "$DK_GIT_BRANCH" ]; then
@@ -622,7 +645,7 @@ fi
 
 if [ -n "$DK_CRYPTO_AES_KEY" ]; then
 	cmd+=("--crypto-aes_key=$DK_CRYPTO_AES_KEY")
-	printf "* Set crypto-aes_key => $DK_CRYPTO_AES_KEY \n"
+	printf "* Set crypto-aes_key\n"
 fi
 
 if [ -n "$DK_CRYPTO_AES_KEY_FILE" ]; then
@@ -632,7 +655,7 @@ fi
 
 if [ -n "$DK_INPUT_CONFIGS" ]; then
 	cmd+=("--input-configs=$DK_INPUT_CONFIGS")
-	printf "* Set input-configs => $DK_INPUT_CONFIGS \n"
+	printf "* Set input-configs\n"
 fi
 
 printf "* Apply all DK_* envs done.\n"
@@ -642,18 +665,22 @@ printf "* Apply all DK_* envs done.\n"
 ##################
 # shellcheck disable=SC2059
 rm -rf $installer_bin
-printf "* Downloading installer ${installer_bin} from ${installer_url}\n"
+if [[ "$mirror_path" == *@* ]]; then
+	printf '* Downloading %s\n' "$installer_file"
+else
+	printf '* Downloading %s\n' "$installer_url"
+fi
 
 if [ "$proxy" ]; then # add proxy for curl
 	# shellcheck disable=SC2086
-	curl $verbose_mode -x "$proxy" --fail --progress-bar $installer_url > $installer_bin
+	installer_curl $verbose_mode -x "$proxy" --fail --progress-bar "$installer_url$mirror_suffix" > "$installer_bin"
 else
 	# shellcheck disable=SC2086
-	curl $verbose_mode --fail --progress-bar $installer_url > $installer_bin
+	installer_curl $verbose_mode --fail --progress-bar "$installer_url$mirror_suffix" > "$installer_bin"
 fi
 
 # Authenticate before execution, including private HTTP mirrors.
-verify_installer "$installer_url" "$installer_bin" || exit 1
+verify_installer "$installer_url" "$installer_bin" "$mirror_suffix" || exit 1
 
 # Set executable
 chmod +x $installer_bin

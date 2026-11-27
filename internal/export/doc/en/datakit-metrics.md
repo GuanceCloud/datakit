@@ -300,6 +300,8 @@ We can also playing other metrics too(change the `grep` string), all available m
 
 Existing `datakit_io_endpoint_point_total` and HTTP latency metrics retain the actual HTTP status: 200 does not mean the response passed upload validation. `datakit_io_http_retry_total{status="upload"}` counts repeated attempts, including FC replays. Waiting for `Retry-After` does not increment request counters until an attempt starts.
 
+`datakit_io_security_logging_upload_points_total{result}` counts SL points once per completed upload, after response validation. `accepted` and `failed` populate `SL_send_pts` and `SL_fail_pts`. Internal retries share one result. A failure-cache replay is a new upload.
+
 Use existing `diskcache_size{path}` (FC paths end in `/fc`) and WAL queue metrics to monitor backlog. Final drops use `datakit_io_dataway_http_drop_point_total{category,error}`, with fixed reasons `expired`, `not_cached`, `fail_cache_full`, and `fail_cache_write`; permanent 4xx drops retain `write point 4xx`. These metrics describe different stages and must not be added together to infer unique packages or accepted points.
 
 ### Golang Runtime Metrics {#go-runtime-metrics}

@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/gorilla/websocket"
+
 	"github.com/stretchr/testify/require"
 	ws "gitlab.jiagouyun.com/cloudcare-tools/datakit/dca/websocket"
 )
@@ -143,7 +143,7 @@ func TestOpenAPITaskIdempotencyExecutionAndRecovery(t *testing.T) {
 	a, router := newTestOpenAPI(t)
 	dk := newTestDataKit("local")
 	require.NoError(t, a.db.Insert(dk))
-	replaceManagerState(t, Manager.Register, Manager.Unregister, map[string]*Client{"local": {DataKit: dk}}, map[string]chan *websocket.Conn{})
+	replaceManagerState(t, Manager.Register, Manager.Unregister, map[string]*Client{"local": {DataKit: dk}}, map[string]*pendingWebsocketConn{})
 	content := "[[inputs.cpu]]\n  percpu = true\n"
 	body, err := json.Marshal(openAPITaskRequest{Operation: "create", Input: "cpu", FileName: "cpu.conf", Content: content, Targets: []openAPITarget{{HostID: "local"}}})
 	require.NoError(t, err)
@@ -199,7 +199,7 @@ func TestOpenAPITaskSeparatesWriteAndApplyFailure(t *testing.T) {
 	a, router := newTestOpenAPI(t)
 	dk := newTestDataKit("local")
 	require.NoError(t, a.db.Insert(dk))
-	replaceManagerState(t, Manager.Register, Manager.Unregister, map[string]*Client{"local": {DataKit: dk}}, map[string]chan *websocket.Conn{})
+	replaceManagerState(t, Manager.Register, Manager.Unregister, map[string]*Client{"local": {DataKit: dk}}, map[string]*pendingWebsocketConn{})
 	response := callOpenAPI(router, "POST", "/openapi/v1/tasks", `{"operation":"create","input":"cpu","file_name":"cpu.conf","content":"[[inputs.cpu]]","apply":"reload","targets":[{"host_id":"local"}]}`, "secret")
 	require.Equal(t, 202, response.Code)
 	a.execute = func(ctx context.Context, action string, target *ws.DataKit, data ws.ActionData) (*ws.DCAResponse, error) {
@@ -260,7 +260,7 @@ func TestOpenAPIBatchContinuesAfterIndividualFailure(t *testing.T) {
 	}
 	replaceManagerState(t, Manager.Register, Manager.Unregister, map[string]*Client{
 		"good": {DataKit: good}, "bad": {DataKit: bad},
-	}, map[string]chan *websocket.Conn{})
+	}, map[string]*pendingWebsocketConn{})
 	a.execute = func(ctx context.Context, action string, target *ws.DataKit, data ws.ActionData) (*ws.DCAResponse, error) {
 		if target.ConnID == "bad" {
 			return &ws.DCAResponse{Code: 409, ErrorCode: "collector.config.exists"}, nil
@@ -293,7 +293,7 @@ func TestOpenAPIRestartVerifiesNewProcess(t *testing.T) {
 	a, router := newTestOpenAPI(t)
 	dk := newTestDataKit("local")
 	require.NoError(t, a.db.Insert(dk))
-	replaceManagerState(t, Manager.Register, Manager.Unregister, map[string]*Client{"local": {DataKit: dk}}, map[string]chan *websocket.Conn{})
+	replaceManagerState(t, Manager.Register, Manager.Unregister, map[string]*Client{"local": {DataKit: dk}}, map[string]*pendingWebsocketConn{})
 	a.execute = func(ctx context.Context, action string, target *ws.DataKit, data ws.ActionData) (*ws.DCAResponse, error) {
 		require.Equal(t, ws.RestartDatakitAction, action)
 		_, err := a.db.Exec("UPDATE datakit SET start_time=?,status=? WHERE conn_id=?", target.StartTime+1000, ws.StatusRunning, target.ConnID)

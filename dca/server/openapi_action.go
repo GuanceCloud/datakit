@@ -17,11 +17,8 @@ func (manager *ClientManager) Execute(ctx context.Context, action string, dk *ws
 	if dk == nil {
 		return nil, fmt.Errorf("datakit is required")
 	}
-	manager.RLock()
-	client, ok := manager.Clients[dk.ConnID]
-	valid := ok && client.DataKit != nil && client.DataKit.WorkspaceUUID == dk.WorkspaceUUID
-	manager.RUnlock()
-	if !valid {
+	client, ok := manager.getWorkspaceClient(dk)
+	if !ok {
 		return nil, ErrDatakitOffline
 	}
 	if action == ws.RestartDatakitAction {

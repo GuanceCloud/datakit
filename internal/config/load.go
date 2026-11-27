@@ -16,13 +16,13 @@ import (
 	"strings"
 
 	"github.com/GuanceCloud/cliutils/point"
-	plmanager "github.com/GuanceCloud/pipeline-go/manager"
-	apmInstaller "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/apminject/installer"
-	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs"
 
+	apmInstaller "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/apminject/installer"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/dkstring"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/path"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/pipeline/plval"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs"
 )
 
 var (
@@ -233,7 +233,7 @@ func GetPipelinePath(category point.Category, pipeLineName string) (string, erro
 	}
 
 	{
-		files := plmanager.SearchWorkspaceScripts(datakit.GitReposRepoFullPath)
+		files := plval.SearchWorkspaceScripts(datakit.GitReposRepoFullPath)
 		if f, ok := files[category]; ok {
 			if plPath, ok := f[pipeLineName]; ok {
 				if _, err := os.Stat(plPath); err != nil {
@@ -245,7 +245,7 @@ func GetPipelinePath(category point.Category, pipeLineName string) (string, erro
 		}
 	}
 
-	files := plmanager.SearchWorkspaceScripts(datakit.PipelineDir)
+	files := plval.SearchWorkspaceScripts(datakit.PipelineDir)
 	if f, ok := files[category]; ok {
 		if plPath, ok := f[pipeLineName]; ok {
 			if _, err := os.Stat(plPath); err != nil {

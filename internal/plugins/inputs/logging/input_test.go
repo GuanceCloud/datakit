@@ -10,6 +10,8 @@ import (
 
 	bstoml "github.com/BurntSushi/toml"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/logtail"
 )
 
 func TestEmpty(t *T.T) {
@@ -84,4 +86,29 @@ func TestMultilineCompatibility(t *T.T) {
 		assert.True(t, ipt.enableMultiline())
 		assert.Len(t, ipt.setupMultilineOptions(), 1)
 	})
+}
+
+func TestOutputCategoriesConfig(t *T.T) {
+	for _, tc := range []struct {
+		value   string
+		want    logtail.Outputs
+		invalid bool
+	}{
+		{"", logtail.LoggingOnly, false},
+		{`output_categories=["security_logging"]`, logtail.SecurityOnly, false},
+		{`output_categories=["security_logging","logging","logging"]`, logtail.Both, false},
+		{`output_categories=[]`, logtail.LoggingOnly, true},
+		{`output_categories=["unknown"]`, logtail.LoggingOnly, true},
+	} {
+		ipt := defaultInput()
+		_, err := bstoml.Decode(tc.value, ipt)
+		require.NoError(t, err)
+		got, err := logtail.ParseOutputs(ipt.OutputCategories)
+		if tc.invalid {
+			require.Error(t, err)
+			continue
+		}
+		require.NoError(t, err)
+		require.Equal(t, tc.want, got)
+	}
 }

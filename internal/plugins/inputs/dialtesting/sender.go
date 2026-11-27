@@ -35,9 +35,9 @@ func (s *emptySender) checkToken(token, scheme, host string) (bool, error) {
 	return true, nil
 }
 
-func (s *emptySender) send(url string, pt *pt.Point) error {
+func (s *emptySender) send(_ string, pt *pt.Point) error {
 	cp.Printf("%s\n", pt.LineProto())
-	cp.Infof("# Got 1 point for dataway(%s) | Ctrl+c to exit.\n", url)
+	cp.Infof("# Got 1 point | Ctrl+c to exit.\n")
 	return nil
 }
 

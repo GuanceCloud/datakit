@@ -47,6 +47,7 @@ const (
 	Metric                   = "/v1/write/metric"
 	Network                  = "/v1/write/network"
 	KeyEvent                 = "/v1/write/keyevent"
+	SecurityLogging          = point.URLSecurityLogging
 	Object                   = "/v1/write/object"
 	CustomObject             = "/v1/write/custom_object"
 	Logging                  = "/v1/write/logging"
@@ -66,16 +67,17 @@ const (
 	DynamicDatawayCategory = "dynamicDatawayCategory"
 
 	// data category pure name.
-	CategoryMetric       = "metric"
-	CategoryNetwork      = "network"
-	CategoryKeyEvent     = "keyevent"
-	CategoryObject       = "object"
-	CategoryCustomObject = "custom_object"
-	CategoryLogging      = "logging"
-	CategoryTracing      = "tracing"
-	CategoryRUM          = "rum"
-	CategorySecurity     = "security"
-	CategoryProfiling    = "profiling"
+	CategoryMetric          = "metric"
+	CategoryNetwork         = "network"
+	CategoryKeyEvent        = "keyevent"
+	CategorySecurityLogging = point.SSecurityLogging
+	CategoryObject          = "object"
+	CategoryCustomObject    = "custom_object"
+	CategoryLogging         = "logging"
+	CategoryTracing         = "tracing"
+	CategoryRUM             = "rum"
+	CategorySecurity        = "security"
+	CategoryProfiling       = "profiling"
 
 	// other APIS.
 	HeartBeat          = "/v1/write/heartbeat"
@@ -119,17 +121,18 @@ const (
 	ModeNormal        = 0
 	ModeDev           = 1
 
-	SinkTargetExample        = "example only, will not working"
-	SinkCategoryMetric       = "M"
-	SinkCategoryNetwork      = "N"
-	SinkCategoryKeyEvent     = "K"
-	SinkCategoryObject       = "O"
-	SinkCategoryCustomObject = "CO"
-	SinkCategoryLogging      = "L"
-	SinkCategoryTracing      = "T"
-	SinkCategoryRUM          = "R"
-	SinkCategorySecurity     = "S"
-	SinkCategoryProfiling    = "P"
+	SinkTargetExample           = "example only, will not working"
+	SinkCategoryMetric          = "M"
+	SinkCategoryNetwork         = "N"
+	SinkCategoryKeyEvent        = "K"
+	SinkCategorySecurityLogging = point.CSL
+	SinkCategoryObject          = "O"
+	SinkCategoryCustomObject    = "CO"
+	SinkCategoryLogging         = "L"
+	SinkCategoryTracing         = "T"
+	SinkCategoryRUM             = "R"
+	SinkCategorySecurity        = "S"
+	SinkCategoryProfiling       = "P"
 
 	ConfPerm = os.ModePerm
 )
@@ -219,6 +222,7 @@ var (
 		Metric:           CategoryMetric,
 		Network:          CategoryNetwork,
 		KeyEvent:         CategoryKeyEvent,
+		SecurityLogging:  CategorySecurityLogging,
 		Object:           CategoryObject,
 		CustomObject:     CategoryCustomObject,
 		Logging:          CategoryLogging,
@@ -243,16 +247,17 @@ var (
 
 func CategoryList() (map[string]struct{}, map[string]struct{}) {
 	return map[string]struct{}{
-			Metric:       {},
-			Network:      {},
-			KeyEvent:     {},
-			Object:       {},
-			CustomObject: {},
-			Logging:      {},
-			Tracing:      {},
-			RUM:          {},
-			Security:     {},
-			Profiling:    {},
+			Metric:          {},
+			Network:         {},
+			KeyEvent:        {},
+			SecurityLogging: {},
+			Object:          {},
+			CustomObject:    {},
+			Logging:         {},
+			Tracing:         {},
+			RUM:             {},
+			Security:        {},
+			Profiling:       {},
 		}, map[string]struct{}{
 			MetricDeprecated: {},
 		}
@@ -260,16 +265,17 @@ func CategoryList() (map[string]struct{}, map[string]struct{}) {
 
 func CategoryDirName() map[string]string {
 	return map[string]string{
-		Metric:       "metric",
-		Network:      "network",
-		KeyEvent:     "keyevent",
-		Object:       "object",
-		CustomObject: "custom_object",
-		Logging:      "logging",
-		Tracing:      "tracing",
-		RUM:          "rum",
-		Security:     "security",
-		Profiling:    "profiling",
+		Metric:          "metric",
+		Network:         "network",
+		KeyEvent:        "keyevent",
+		SecurityLogging: CategorySecurityLogging,
+		Object:          "object",
+		CustomObject:    "custom_object",
+		Logging:         "logging",
+		Tracing:         "tracing",
+		RUM:             "rum",
+		Security:        "security",
+		Profiling:       "profiling",
 	}
 }
 

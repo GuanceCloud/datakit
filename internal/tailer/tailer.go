@@ -30,8 +30,23 @@ const (
 	defaultScanIntervalShort = time.Second * 10
 	defaultScanIntervalLong  = time.Minute * 1
 	defaultMaxOpenFiles      = 500
-	defaultUpdateChannelSize = 10
 )
+
+// optionUpdates retains the latest full configuration while the reader is busy.
+type optionUpdates struct {
+	mu      sync.Mutex
+	pending chan []Option
+}
+
+func (u *optionUpdates) replace(opts []Option) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	select {
+	case <-u.pending:
+	default:
+	}
+	u.pending <- opts
+}
 
 type Tailer struct {
 	initialOptions    []Option
@@ -51,7 +66,7 @@ type Tailer struct {
 	fileWatcher fileprovider.InotifyInterface
 
 	shutdownChan chan struct{}
-	updateChan   chan []Option
+	updates      optionUpdates
 
 	log   *logger.Logger
 	lrate float64
@@ -90,7 +105,7 @@ func NewTailer(patterns []string, opts ...Option) (*Tailer, error) {
 		shutdownChan: make(chan struct{}),
 		lrate:        1.0,
 		log:          logger.SLogger("tailer/"+cfg.source, logger.WithRateLimiter(1.0, "")),
-		updateChan:   make(chan []Option, defaultUpdateChannelSize),
+		updates:      optionUpdates{pending: make(chan []Option, 1)},
 		g:            goroutine.NewGroup(goroutine.Option{Name: "tailer"}),
 	}
 
@@ -189,7 +204,7 @@ func (t *Tailer) runEventLoop(shortTicker, longTicker *time.Ticker) {
 		case <-t.shutdownChan:
 			t.log.Info("received shutdown signal, stopping tailer")
 			return
-		case newOpts := <-t.updateChan:
+		case newOpts := <-t.updates.pending:
 			t.handleConfigUpdate(newOpts)
 		case event, ok := <-t.fileWatcher.Events():
 			t.handleFileEvent(ctx, event, ok, shortTicker)
@@ -266,17 +281,14 @@ func (t *Tailer) UpdateOptions(newOpts []Option) error {
 		return fmt.Errorf("invalid config: %w", err)
 	}
 
-	select {
-	case t.updateChan <- newOpts:
-		t.log.Debug("options update sent to channel")
-	default:
-		t.log.Warn("update channel full, dropping options update")
-	}
-
+	t.updates.replace(newOpts)
 	return nil
 }
 
 func (t *Tailer) updateAllSingles(newOpts []Option) {
+	t.fileMutex.RLock()
+	defer t.fileMutex.RUnlock()
+
 	t.log.Infof("updating options for %d single tailers", len(t.monitoredFiles))
 	for _, single := range t.monitoredFiles {
 		single.UpdateOptions(newOpts)
@@ -432,7 +444,7 @@ func validateConfig(cfg *config) error {
 	if cfg.ignoreDeadLog < 0 {
 		return fmt.Errorf("ignoreDeadLog must be >= 0, got %v", cfg.ignoreDeadLog)
 	}
-	return nil
+	return checkLogFormat(cfg)
 }
 
 func cleanPatterns(patterns []string) []string {

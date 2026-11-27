@@ -118,11 +118,25 @@ func TestFlushWakeup(t *testing.T) {
 }
 
 func TestFlushLazyBufferFailCache(t *testing.T) {
+	for _, cat := range []point.Category{point.Metric, point.KeyEvent, point.SecurityLogging} {
+		t.Run(cat.String(), func(t *testing.T) { testFlushFailCache(t, cat) })
+	}
+}
+
+func testFlushFailCache(t *testing.T, cat point.Category) {
+	t.Helper()
 	t.Cleanup(metricsReset)
 	t.Cleanup(compact.MetricsReset)
 	var fail int32 = 1
+	wantHeader := "host=application,category=" + cat.String()
+	if cat == point.SecurityLogging {
+		wantHeader = "host=application,source=beacon_security,category=security_logging"
+	}
 	received := make(chan []byte, 1)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != cat.URL() {
+			t.Errorf("got upload path %q, want %q", r.URL.Path, cat.URL())
+		}
 		if atomic.LoadInt32(&fail) != 0 {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -137,7 +151,7 @@ func TestFlushLazyBufferFailCache(t *testing.T) {
 				t.Error(err)
 			}
 		}
-		if r.URL.Query().Get("token") != "test-replay" || r.Header.Get(HeaderXGlobalTags) != "host=application,category=metric" {
+		if r.URL.Query().Get("token") != "test-replay" || r.Header.Get(HeaderXGlobalTags) != wantHeader {
 			t.Error("cache replay changed the token or sink header")
 		}
 		received <- body
@@ -147,14 +161,23 @@ func TestFlushLazyBufferFailCache(t *testing.T) {
 	dw := NewDefaultDataway(WithGlobalTags(map[string]string{"host": "node"}))
 	dw.EnableSinker = true
 	dw.GlobalCustomerKeys = []string{"category"}
+	if cat == point.SecurityLogging {
+		dw.GlobalCustomerKeys = append(dw.GlobalCustomerKeys, "source")
+	}
 	setFlushTestEndpoint(t, dw, ts.URL+"?token=test-replay")
 	dc, err := diskcache.Open(diskcache.WithPath(t.TempDir()), diskcache.WithBatchSize(1), diskcache.WithNoSync(true))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, dc.Close()) }()
 	dw.walFail = NewWAL(dw, dc)
-	f := dw.newFlusher(point.Metric)
+	f := dw.newFlusher(cat)
 	pt := point.NewPoint("replay", point.NewKVs(map[string]any{"value": 42}).AddTag("host", "application"), point.WithTimestamp(123))
-	require.NoError(t, dw.Write(compact.WithCategory(point.Metric), compact.WithPoints([]*point.Point{pt}),
+	if cat == point.SecurityLogging {
+		pt = point.NewPoint("beacon_security", point.KVs{}.AddTag("host", "application").AddTag("source", "beacon_security").
+			AddTag("rule", "sql_injection").
+			Add("sink", `{"function":"lookup"}`).
+			Add("message", " \n"+`{"rule":"sql\u005finjection","sink":{"function":"lookup"}}`+"\t"))
+	}
+	require.NoError(t, dw.Write(compact.WithCategory(cat), compact.WithPoints([]*point.Point{pt}),
 		compact.WithBodyCallback(func(_ *compact.Writer, b *compact.Body) error { return f.do(b) })))
 	require.Greater(t, dc.Size(), int64(0), "failed sends must still enter the failure cache")
 	atomic.StoreInt32(&fail, 0)
@@ -167,6 +190,9 @@ func TestFlushLazyBufferFailCache(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, pts, 1)
 		require.Equal(t, pt.LineProto(), pts[0].LineProto())
+		if cat == point.SecurityLogging {
+			require.Equal(t, pt.Get("message"), pts[0].Get("message"))
+		}
 	case <-time.After(time.Second):
 		t.Fatal("failed body was not replayed")
 	}

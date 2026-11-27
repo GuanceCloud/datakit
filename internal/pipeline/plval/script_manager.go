@@ -360,7 +360,7 @@ func (m *ScriptManager) loadScriptsFromWorkspace(ns, path string, tags map[strin
 	if path == "" {
 		return nil
 	}
-	scripts, _ := plmanager.ReadWorkspaceScripts(path)
+	scripts := ReadWorkspaceScripts(path)
 	diagnostics, err := m.loadWorkspaceScripts(ns, scripts, tags)
 	if diagnostics != nil {
 		l.Errorf("workspace pipeline compile failures (valid scripts retained): %s", diagnostics)

@@ -17,6 +17,7 @@ import (
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/container/filter"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/container/runtime"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
+	dkio "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/kubernetes/podutil"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs"
 )
@@ -31,15 +32,28 @@ func (c *containerCollector) gatherLogging(trigger string) {
 		loggingDiscoveryCostVec.WithLabelValues(trigger).Observe(time.Since(start).Seconds())
 	}()
 
-	list, err := c.runtime.ListContainers()
+	ctx, cancel := c.gatherContext()
+	defer cancel()
+	list, err := runtime.ListContainers(ctx, c.runtime)
 	if err != nil {
-		l.Warn("not found containers, err: %s", err)
+		if ctx.Err() == nil {
+			l.Warnf("not found containers, err: %s", err)
+		}
 		return
 	}
 
-	var activeContainers []string
+	coordinator := c.logCoordinator
+	coordinator.scanMutex.Lock()
+	defer coordinator.scanMutex.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
 
+	activeContainers := make(map[string]struct{}, len(list))
 	for _, item := range list {
+		if ctx.Err() != nil {
+			return
+		}
 		if isPauseContainer(item) {
 			continue
 		}
@@ -55,18 +69,18 @@ func (c *containerCollector) gatherLogging(trigger string) {
 		// 将过滤结果传递给 addTask，用于决定在没有显式配置时是否创建日志采集任务
 		shouldFilter := !(imageMatch && nsMatch)
 
-		c.logCoordinator.addTask(item.ID, info, configStr, shouldFilter)
-		activeContainers = append(activeContainers, item.ID)
+		coordinator.addTask(item.ID, info, configStr, shouldFilter)
+		activeContainers[item.ID] = struct{}{}
 	}
 
-	c.logCoordinator.cleanMissingContainerLog(activeContainers)
+	coordinator.cleanMissingContainerLog(c.logEndpoint, activeContainers)
 }
 
 const logConfigAnnotationKeyFormat = "datakit/%slogs"
 
 func (c *containerCollector) queryContainerLogInfoAndConfig(item *runtime.Container) (info *containerLogInfo, configStr string) {
-	podName := getPodNameForLabels(item.Labels)
-	namespace := getPodNamespaceForLabels(item.Labels)
+	podName := item.Labels[podNameLabel]
+	namespace := item.Labels[podNamespaceLabel]
 
 	info = &containerLogInfo{
 		containerID:   item.ID,
@@ -74,13 +88,13 @@ func (c *containerCollector) queryContainerLogInfoAndConfig(item *runtime.Contai
 		runtime:       item.RuntimeName,
 		image:         item.Image,
 		logPath:       item.LogPath,
-		podUID:        getPodUIDForLabels(item.Labels),
+		podUID:        item.Labels[podUIDLabel],
 		podName:       podName,
 		podNamespace:  namespace,
 		mergedDir:     item.MergedDir,
 		mounts:        item.Mounts,
 	}
-	if name := getContainerNameForLabels(item.Labels); name != "" {
+	if name := item.Labels[containerNameLabel]; name != "" {
 		info.containerName = name
 	}
 
@@ -118,11 +132,13 @@ func (c *containerCollector) queryContainerLogInfoAndConfig(item *runtime.Contai
 }
 
 type loggingDefaults struct {
+	feeder            dkio.Feeder
 	enableDebugFields bool
 	enableMultiline   bool
 	extraSourceMap    map[string]string
 
 	sourceMultilineMap         map[string]string
+	sourceMultilineRules       sourceMultilineRules
 	autoMultilineExtraPatterns []string
 	maxMultilineLength         int64
 
@@ -133,9 +149,8 @@ type loggingDefaults struct {
 	maxOpenFiles          int
 	ignoreDeadLog         time.Duration
 
-	insideFilepathFunc func(hostDir, insideDir, filepath string) string
-	extraTags          map[string]string
-	setLabelAsTags     func(map[string]string) map[string]string
+	extraTags      map[string]string
+	setLabelAsTags func(map[string]string) map[string]string
 }
 
 func newLoggingDefaults(ipt *Input) *loggingDefaults {
@@ -143,11 +158,13 @@ func newLoggingDefaults(ipt *Input) *loggingDefaults {
 	l.Infof("use labels %s for logging", optForNonMetric.keys)
 
 	return &loggingDefaults{
+		feeder:            ipt.Feeder,
 		enableDebugFields: config.Cfg.EnableDebugFields,
 		enableMultiline:   ipt.LoggingEnableMultline,
 		extraSourceMap:    ipt.LoggingExtraSourceMap,
 
 		sourceMultilineMap:         ipt.LoggingSourceMultilineMap,
+		sourceMultilineRules:       ipt.loggingSourceMultilineRules,
 		autoMultilineExtraPatterns: ipt.LoggingAutoMultilineExtraPatterns,
 		maxMultilineLength:         int64(float64(config.Cfg.Dataway.MaxRawBodySize) * 0.8),
 
@@ -158,14 +175,6 @@ func newLoggingDefaults(ipt *Input) *loggingDefaults {
 		maxOpenFiles:          ipt.LoggingMaxOpenFiles,
 		ignoreDeadLog:         time.Hour * 1,
 
-		insideFilepathFunc: func(hostDir, insideDir, filepath string) string {
-			pathAtInside := trimLogsFromRootfs(filepath)
-			insidePath, ok := runtime.ReverseResolveFromSourcePath(pathAtInside, insideDir, hostDir)
-			if ok && insidePath != pathAtInside {
-				return insidePath
-			}
-			return ""
-		},
 		extraTags: inputs.MergeTags(ipt.Tagger.HostTags(), ipt.Tags, ""),
 		setLabelAsTags: func(labels map[string]string) map[string]string {
 			return setLabelAsTags(ipt.EnableExtractK8sLabelAsTags, optForNonMetric, labels)
@@ -212,22 +221,6 @@ func trimLogsFromRootfs(logs string) string {
 		return strings.TrimPrefix(logs, v)
 	}
 	return strings.TrimPrefix(logs, defaultContainerLogMountPoint)
-}
-
-func joinHostFilepath(hostDir, insideDir, insidePath string) string {
-	if hostDir == "" || insideDir == "" {
-		return insidePath
-	}
-	partialPath := strings.TrimPrefix(insidePath, insideDir)
-	return filepath.Join(hostDir, filepath.Clean(partialPath))
-}
-
-func joinInsideFilepath(hostDir, insideDir, hostPath string) string {
-	if hostDir == "" || insideDir == "" {
-		return hostPath
-	}
-	partialPath := strings.TrimPrefix(hostPath, hostDir)
-	return filepath.Join(insideDir, filepath.Clean(partialPath))
 }
 
 func replaceLabelKey(s string) string {

@@ -8,20 +8,12 @@
 
 package runtime
 
-import (
-	"fmt"
-)
+import "errors"
 
-var errNotSupported = fmt.Errorf("non-linux systems are not supported")
+var errNotSupported = errors.New("non-linux systems are not supported")
 
-func newCPUInfo(_ string) (cpuInfo, error) {
-	return nil, errNotSupported
-}
+func getCPUCores(_ string) (int64, error) { return 0, errNotSupported }
 
-func newMemInfo(_ string) (memInfo, error) {
-	return nil, errNotSupported
-}
+func getHostMemory(_ string) (int64, error) { return 0, errNotSupported }
 
-func newNetworkStat(_ string, _ int) (networkStat, error) {
-	return nil, errNotSupported
-}
+func getNetworkStat(_ string, _ int) (int64, int64, error) { return 0, 0, errNotSupported }

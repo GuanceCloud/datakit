@@ -195,6 +195,6 @@ py-spy-for-datakit datakit \
 
 ### k8s 环境下使用 {#py-spy-on-k8s}
 
-请参考 [使用 `datakit-operator` 注入 `py-spy`](../datakit/operator-pyspy.md){:target="_blank"}。
+请参考 [使用 `datakit-operator` 注入 `py-spy`](../datakit/operator-profiler.md#pyspy-example){:target="_blank"}。
 
 :material-bullhorn-outline: DDTrace 是由 Datadog 发起并开源的链路追踪项目，相关著作权归 Datadog 及其他贡献者所有。<<<custom_key.brand_name>>>支持 DDTrace 的数据上报，具体使用遵循相应项目的开源许可证。

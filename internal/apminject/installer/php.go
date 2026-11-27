@@ -66,7 +66,7 @@ func Download(log *logger.Logger, opt ...Opt) error {
 	cp.Printf("\n")
 	dl.CurDownloading = "apm-inject"
 	injTo := filepath.Join(c.installDir, DirInject, DirInjectSubInject)
-	cp.Infof("Downloading %s => %s\n", c.launcherURL, injTo)
+	cp.Infof("Downloading %s => %s\n", dl.DisplayURL(c.launcherURL), injTo)
 	if err := dl.DownloadResources(c.cli, c.launcherURL, injTo, "", true, false); err != nil {
 		return err
 	}
@@ -79,7 +79,7 @@ func Download(log *logger.Logger, opt ...Opt) error {
 		cp.Printf("\n")
 		dl.CurDownloading = "apm-lib-java"
 		injTo = filepath.Join(c.installDir, DirInject, DirInjectSubLib, "java", javaAgentFileName)
-		cp.Infof("Downloading %s => %s\n", c.ddJavaLibURL, injTo)
+		cp.Infof("Downloading %s => %s\n", dl.DisplayURL(c.ddJavaLibURL), injTo)
 		if err := dl.Download(c.cli, c.ddJavaLibURL, injTo, true, true); err != nil {
 			log.Warn(err)
 		}
@@ -395,7 +395,7 @@ func downloadAndInstallPhpDdtrace(installDir string, ddLibURL string, cli *http.
 
 	downloadURL, err := url.JoinPath(ddLibURL, phpDdtraceVersion, fileName)
 	if err != nil {
-		return fmt.Errorf("construct download URL failed: %w", err)
+		return fmt.Errorf("invalid PHP library download URL")
 	}
 
 	cp.Printf("\n")
@@ -408,7 +408,7 @@ func downloadAndInstallPhpDdtrace(installDir string, ddLibURL string, cli *http.
 	}
 
 	// 直接下载并解压到目标安装目录
-	cp.Infof("Downloading and extracting %s => %s\n", downloadURL, targetDir)
+	cp.Infof("Downloading and extracting %s => %s\n", dl.DisplayURL(downloadURL), targetDir)
 
 	if err := dl.DownloadResources(cli, downloadURL, targetDir, "", false, false); err != nil {
 		return fmt.Errorf("download and extract failed: %w", err)

@@ -242,6 +242,18 @@ func PubDatakit() error {
 		return fmt.Errorf("sign release artifacts: %w", err)
 	}
 
+	// Use the same shared data package as the online installer for this release.
+	dir := filepath.Join(DistDir, ReleaseType)
+	if err := ossCli.Download(path.Join(ossCli.WorkDir, "data.tar.gz"), filepath.Join(dir, "data.tar.gz")); err != nil {
+		return fmt.Errorf("download shared data for offline bundles: %w", err)
+	}
+	bundles, err := buildOfflineBundles(dir, basics)
+	if err != nil {
+		return err
+	}
+	// Upload the versioned bundles before the mutable installation entry points.
+	basics = append(bundles, basics...)
+
 	ossfiles := addOSSFiles(ossCli.WorkDir, basics)
 
 	// test if all file ok before uploading

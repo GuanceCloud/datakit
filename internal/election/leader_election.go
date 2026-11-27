@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
@@ -41,7 +42,10 @@ type leaderElection struct {
 	pollInterval  time.Duration
 	epoch         int64
 	status        ElectionStatus
-	plugins       []inputs.ElectionInput
+
+	pluginsMu      sync.Mutex // serializes reload with leadership transitions
+	pluginsRunning bool
+	plugins        []inputs.ElectionInput
 }
 
 func (x *leaderElection) reportStatus(status string) {
@@ -53,7 +57,7 @@ func (x *leaderElection) reportStatus(status string) {
 	).Set(float64(x.clock.Now().Unix()))
 }
 
-func newLeaderElection(opt *option, plugins map[string][]inputs.ElectionInput) *leaderElection {
+func newLeaderElection(opt *option, plugins []inputs.ElectionInput) *leaderElection {
 	if opt.provider == "" {
 		opt.provider = ProviderDataway
 	}
@@ -61,13 +65,12 @@ func newLeaderElection(opt *option, plugins map[string][]inputs.ElectionInput) *
 		opt.clock = realClock{}
 	}
 	x := &leaderElection{
-		option: opt,
-		status: StatusFail,
+		option:  opt,
+		status:  StatusFail,
+		plugins: plugins,
 	}
 	electionProviderInfoVec.WithLabelValues(string(opt.provider), opt.namespace).Set(1)
-	for _, v := range plugins {
-		x.plugins = append(x.plugins, v...)
-	}
+	electionInputs.WithLabelValues(x.namespace).Set(float64(len(plugins)))
 	return x
 }
 
@@ -84,21 +87,11 @@ func (x *leaderElection) Run() {
 	for {
 		select {
 		case <-datakit.Exit.Wait():
-			electionInputs.WithLabelValues(x.namespace).Set(float64(len(x.plugins)))
 			return
 
-		case s := <-chStatus:
-			if s != x.status {
-				log.Infof("switched from %s to %s", x.status, s)
-
-				x.status = s
-				electionStatusSwitched.WithLabelValues(
-					x.namespace,
-					x.status.String(),
-				).Inc()
-
-				x.reportStatus(x.status.String())
-			}
+		case req := <-chStatus:
+			x.switchStatus(req.status)
+			close(req.done)
 
 		case <-tick.C:
 			if electionInterval, err := x.runOnce(); err == nil {
@@ -114,6 +107,20 @@ func (x *leaderElection) Run() {
 			}
 		}
 	}
+}
+
+func (x *leaderElection) switchStatus(s ElectionStatus) {
+	if s == x.status {
+		return
+	}
+	log.Infof("switched from %s to %s", x.status, s)
+	electionStatusSwitched.WithLabelValues(x.namespace, s.String()).Inc()
+	if x.status == StatusSuccess && s == StatusFail {
+		x.dropLeadership("defeated", CurrentElected)
+		return
+	}
+	x.status = s
+	x.reportStatus(s.String())
 }
 
 func (x *leaderElection) runOnce() (int, error) {
@@ -215,7 +222,7 @@ func (x *leaderElection) tryElection() (int, error) {
 		x.recordSuccessfulResponse(&e, responseTime)
 		x.recordTransition(previousStatus, StatusSuccess, "acquired")
 		x.logTransition(previousStatus, StatusSuccess, "acquired", e.Content.IncumbencyID)
-		x.resumePlugins()
+		x.setPluginsRunning(true)
 
 	default:
 		log.Warnf("unknown election status: %s", e.Content.Status)
@@ -270,7 +277,7 @@ func (x *leaderElection) keepalive() (int, error) {
 		x.logTransition(x.status, StatusFail, "defeated", e.Content.IncumbencyID)
 		x.status = StatusFail
 		x.clearOperatorLease()
-		x.pausePlugins()
+		x.setPluginsRunning(false)
 
 	case StatusSuccess.String():
 		epochChanged := x.provider == ProviderOperator && x.epoch != 0 && x.epoch != e.Content.Epoch
@@ -281,8 +288,8 @@ func (x *leaderElection) keepalive() (int, error) {
 		}
 		x.recordSuccessfulResponse(&e, responseTime)
 		if epochChanged {
-			x.pausePlugins()
-			x.resumePlugins()
+			x.setPluginsRunning(false)
+			x.setPluginsRunning(true)
 		}
 		if epochChanged {
 			log.Infof("election_transition provider=%s namespace=%q id=%q from=%s to=%s reason=epoch_changed holder=%q previous_epoch=%d epoch=%d lease_remaining_seconds=%.0f",
@@ -410,7 +417,7 @@ func (x *leaderElection) dropLeadership(reason, holder string) {
 	CurrentElected = holder
 	x.logTransition(StatusSuccess, StatusFail, reason, holder)
 	x.clearOperatorLease()
-	x.pausePlugins()
+	x.setPluginsRunning(false)
 	x.reportStatus(x.status.String())
 }
 
@@ -490,28 +497,52 @@ func electionRequestErrorReason(err error) string {
 	return "other"
 }
 
-func (x *leaderElection) pausePlugins() {
-	defer func() {
-		inputsPauseVec.WithLabelValues(x.id, x.namespace).Add(float64(len(x.plugins)))
-	}()
+func (x *leaderElection) detachPlugins() {
+	x.pluginsMu.Lock()
+	defer x.pluginsMu.Unlock()
 
-	log.Infof("pause %d inputs...", len(x.plugins))
-	for _, p := range x.plugins {
-		if err := p.Pause(); err != nil {
-			log.Warnf("pause: %s", err)
+	// The container input keeps running after Terminate.
+	if x.pluginsRunning {
+		if err := x.applyPluginState(x.plugins, false); err != nil {
+			log.Warn(err)
 		}
+	}
+	x.plugins = nil
+	electionInputs.WithLabelValues(x.namespace).Set(0)
+}
+
+func (x *leaderElection) replacePlugins(plugins []inputs.ElectionInput) error {
+	x.pluginsMu.Lock()
+	defer x.pluginsMu.Unlock()
+	if err := x.applyPluginState(plugins, x.pluginsRunning); err != nil {
+		return err
+	}
+	x.plugins = plugins
+	electionInputs.WithLabelValues(x.namespace).Set(float64(len(plugins)))
+	return nil
+}
+
+func (x *leaderElection) setPluginsRunning(running bool) {
+	x.pluginsMu.Lock()
+	defer x.pluginsMu.Unlock()
+	x.pluginsRunning = running
+	if err := x.applyPluginState(x.plugins, running); err != nil {
+		log.Warn(err)
 	}
 }
 
-func (x *leaderElection) resumePlugins() {
-	defer func() {
-		inputsResumeVec.WithLabelValues(x.id, x.namespace).Add(float64(len(x.plugins)))
-	}()
-
-	log.Infof("resume %d inputs...", len(x.plugins))
-	for _, p := range x.plugins {
-		if err := p.Resume(); err != nil {
-			log.Warnf("resume: %s", err)
+func (x *leaderElection) applyPluginState(plugins []inputs.ElectionInput, running bool) error {
+	action, apply, counter := "pause", inputs.ElectionInput.Pause, inputsPauseVec
+	if running {
+		action, apply, counter = "resume", inputs.ElectionInput.Resume, inputsResumeVec
+	}
+	log.Infof("%s %d inputs...", action, len(plugins))
+	var errs []error
+	for _, p := range plugins {
+		if err := apply(p); err != nil {
+			errs = append(errs, fmt.Errorf("%s %T: %w", action, p, err))
 		}
 	}
+	counter.WithLabelValues(x.id, x.namespace).Add(float64(len(plugins)))
+	return errors.Join(errs...)
 }

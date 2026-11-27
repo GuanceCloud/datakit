@@ -22,6 +22,25 @@ func TestLogConfigJSONAsFields(t *testing.T) {
 	require.Error(t, json.Unmarshal([]byte(`{"json_as_fields":"true"}`), &config))
 }
 
+func TestLogConfigFileStillWorksWithoutRuntimeStdoutPath(t *testing.T) {
+	t.Setenv("HOST_ROOT", "/")
+	info := &containerLogInfo{runtime: runtime.DockerRuntime, mergedDir: t.TempDir()}
+	configs, _, err := newLogConfigs(testLoggingDefaults(), info,
+		`[{"type":"stdout"},{"type":"file","path":"/app.log","source":"file"}]`)
+	require.NoError(t, err)
+	require.Len(t, configs, 1)
+	require.Equal(t, "/app.log", configs[0].Path)
+	require.Equal(t, "file", configs[0].Source)
+}
+
+func TestLogConfigMissingMergedDirUnderHostRoot(t *testing.T) {
+	t.Setenv("HOST_ROOT", t.TempDir())
+	t.Setenv("KUBERNETES_SERVICE_PORT", "443")
+	_, _, err := newLogConfigs(testLoggingDefaults(), testContainerLogInfo(),
+		`[{"type":"file","path":"/app.log"}]`)
+	require.Error(t, err)
+}
+
 func TestParseLogConfigs(t *testing.T) {
 	cases := []struct {
 		in        string

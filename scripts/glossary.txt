@@ -131,6 +131,7 @@ QSYS2
 RabbitMQ
 Redisson
 ReplicaSet
+SIEM
 SIGQUIT
 SQLServer
 SQLite

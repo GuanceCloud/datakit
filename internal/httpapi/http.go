@@ -36,6 +36,7 @@ import (
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/config"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/election"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/goroutine"
 	componenthealth "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/health"
 	dkio "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io"
@@ -43,6 +44,7 @@ import (
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/pipeline/plval"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs/snmp/snmputil"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/sensitive"
 )
 
 var (
@@ -55,7 +57,8 @@ var (
 	semReload          *cliutils.Sem // [http server](the normal one, not dca nor pprof) reload signal
 	semReloadCompleted *cliutils.Sem // [http server](the normal one, not dca nor pprof) reload completed signal
 
-	httpConfMtx sync.Mutex
+	httpConfMtx  sync.Mutex
+	configReload = make(chan struct{}, 1)
 )
 
 const apiWriteRoute = "/v1/write/:category"
@@ -217,8 +220,14 @@ func setupRouter(hs *httpServerConf) *gin.Engine {
 
 	// should we disable gin log when under ReleaseMode?
 	router.Use(gin.LoggerWithConfig(gin.LoggerConfig{
-		Formatter: uhttp.GinLogFormatter,
-		Output:    setupGinLogger(hs),
+		Formatter: func(param gin.LogFormatterParams) string {
+			param.Path = sensitive.RedactTokenPath(param.Request.URL.Path)
+			if param.ErrorMessage != "" {
+				param.ErrorMessage = sensitive.RedactLogString(param.ErrorMessage)
+			}
+			return uhttp.GinLogFormatter(param)
+		},
+		Output: setupGinLogger(hs),
 	}))
 
 	router.Use(gin.Recovery())
@@ -770,6 +779,15 @@ func IsNil(x any) bool {
 
 // ReloadDataKit will reload datakit modules wihout restart datakit process.
 func ReloadDataKit(ctx context.Context) error {
+	// Git and API reloads share the registry. Finish replacing and starting one
+	// generation of inputs before another reload can stop it.
+	select {
+	case configReload <- struct{}{}:
+		defer func() { <-configReload }()
+	case <-ctx.Done():
+		return fmt.Errorf("reload timeout")
+	}
+
 	round := 0 // 循环次数
 	for {
 		select {
@@ -792,6 +810,7 @@ func ReloadDataKit(ctx context.Context) error {
 			case 1:
 				l.Info("before StopInputs")
 
+				election.DetachInputs()
 				if err := inputs.StopInputs(); err != nil {
 					l.Errorf("StopInputs failed: %v", err)
 					return err

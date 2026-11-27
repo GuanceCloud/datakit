@@ -81,6 +81,7 @@ func initEnv(opt *server.ServerOptions) {
 		opt.OpenAPIURL = v
 	}
 	opt.OpenAPIToken = os.Getenv("DCA_OPENAPI_TOKEN")
+	opt.AgentCredentialsFile = os.Getenv("DCA_AGENT_CREDENTIALS_FILE")
 	opt.LoginURL = os.Getenv("DCA_LOGIN_URL")
 	opt.DocURL = os.Getenv("DCA_DOC_URL")
 	if v := os.Getenv("DCA_CONSOLE_WEB_URL"); v != "" {

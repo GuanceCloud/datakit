@@ -10,6 +10,8 @@
   localhostAddr = "http://localhost/zabbix/api_jsonrpc.php"
   user_name = "Admin"
   user_pw = "zabbix"
+  # Zabbix 7.x 设置为 true；默认 false 保留旧版认证方式。
+  use_modern_api_auth = false
   
   ## measurement yaml Dir
   measurement_config_dir = "/data/zbx/yaml"
@@ -45,12 +47,12 @@
 2. measurement_config_dir 是 yaml 配置
 3. objects: zabbix 导出的数据共三种，现在仅 item 接入最完善
 4. crontab: 全量更新数据的时间表达式
-5. mysql: 必填字段，需要从数据库中获取全量的item表数据
+5. `mysql` 或 `postgresql` 必须且只能配置一个。PostgreSQL 配置见[采集器文档](../../../export/doc/zh/inputs/zabbix_exporter.md#input-config)。
 
 
 ## 数据缓存
 
-1 从 mysql 中将 items 表全盘取出，存入到内存中。从 zabbix 导出数据后需要用 item id 从 items 中查询，所以 全表数据使用 `map[itemid]itemc` 进行存储
+1 从 MySQL 或 PostgreSQL 中将 items 表全盘取出，存入到内存中。从 zabbix 导出数据后需要用 item id 从 items 中查询，所以 全表数据使用 `map[itemid]itemc` 进行存储
 
 ```text
 mysql> select itemid,name,type,key_,hostid,units from items where itemid=29167;
@@ -63,7 +65,7 @@ mysql> select itemid,name,type,key_,hostid,units from items where itemid=29167;
 
 type 有一个映射表。使用 item_type 作为tag的key
 
-2 从 mysql 中取出 interface 表存入内存中。
+2 从 MySQL 或 PostgreSQL 中取出 interface 表存入内存中。
 
 ```text
 mysql> select * from zabbix.interface;

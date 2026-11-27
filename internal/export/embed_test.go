@@ -32,14 +32,13 @@ func TestOperatorDocsNavigationRemainsInDatakit(t *T.T) {
 	operatorDocs := []string{
 		"datakit-operator.md",
 		"operator-changelog.md",
-		"operator-asyncprofile.md",
 		"operator-beacon.md",
 		"operator-ddtrace.md",
 		"operator-flameshot.md",
 		"operator-logfwd.md",
 		"operator-logging.md",
 		"operator-otel.md",
-		"operator-pyspy.md",
+		"operator-profiler.md",
 	}
 
 	operatorSections := map[string]string{

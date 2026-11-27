@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 	ws "gitlab.jiagouyun.com/cloudcare-tools/datakit/dca/websocket"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
@@ -33,7 +32,7 @@ func TestOpenAPIRealAgentConfigLifecycle(t *testing.T) {
 	datakit.ConfdDir, datakit.DataDir = filepath.Join(root, "conf.d"), filepath.Join(root, "data")
 	t.Cleanup(func() { datakit.ConfdDir, datakit.DataDir = oldConfd, oldData })
 	require.NoError(t, os.MkdirAll(datakit.ConfdDir, 0o755))
-	replaceManagerState(t, make(chan *Client, 8), make(chan *Client, 8), map[string]*Client{}, map[string]chan *websocket.Conn{})
+	replaceManagerState(t, make(chan *Client, 8), make(chan *Client, 8), map[string]*Client{}, map[string]*pendingWebsocketConn{})
 	startTestManager(t)
 	router.GET("/ws", websocketHandler)
 	backend := httptest.NewServer(router)

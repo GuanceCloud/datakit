@@ -1,5 +1,36 @@
 # 更新日志
 
+## 2.20.0(2026/11/27) {#cl-2.20.0}
+
+本次发布新增安全日志写入、EdgeFlow 按槽位投递和完整离线安装包，并修复容器采集与选举切换问题。
+
+### 新加功能 {#cl-2.20.0-new}
+
+- 新增安全日志类别 `security_logging` 和写入接口 `/v1/write/security_logging`，文件、Socket 和容器日志默认写普通日志，可改写安全日志或双写（#3400、#3426）
+- logfwd 支持按规则投递安全日志，启用前需先将 DataKit 升级至 2.20.0。通过 `ClusterLoggingConfig` 下发规则时，还需更新 CRD 并升级至 Datakit-Operator v1.10.1（#3427）
+- 支持从一个稳定的 EdgeFlow 地址发现槽位，将尾采样和带分片键的写入请求直发槽位属主，默认关闭（#3429）
+- 新增 containerd 容器磁盘 I/O 指标，分别统计读取和写入的累计字节数（#3295）
+- `zabbix_exporter` 支持从 PostgreSQL 读取元数据，并支持 Zabbix 7.x API 认证（#3391）
+- SQL Server 新增数据库状态、恢复模式及数据文件和日志文件的空间用量，并修正无活动会话时的连接数统计（#3399）
+- DCA 支持按 Agent 凭证校验连接并绑定工作空间。启用前先将 DCA 升级至 0.6.0，再升级容器上的 DataKit 和宿主机上的 `dk_upgrader`，确认各节点可通过 WSS 接入（#3402）
+- 新增按平台和版本打包的离线 ZIP，一次下载即可取得安装器、DataKit、Upgrader 和所需签名文件（#3432）
+
+### 问题修复 {#cl-2.20.0-fix}
+
+- 修复 Git 热加载后落选节点仍执行选举采集器，以及 `promsd` 再次当选后对未变化目标停止抓取的问题（#3430）
+- 修复关闭全局选举时 `kubernetesprometheus` 未启动集群级采集的问题（#3431）
+- 修复 Docker 容器网络流量统计为零，以及 DataKit 在 Pod 中无法定位部分容器文件日志的问题（#3334）
+- 修复 OpenTelemetry 仅启用 gRPC 时的退出异常，以及 worker 配置无效时仍尝试启动的问题（#3417）
+- 修复安装输出、日志和诊断文件中的 token 泄露，以及 `dk_upgrader` 使用带查询参数的镜像地址时下载失败的问题（#3397）
+
+### 兼容调整 {#cl-2.20.0-brk}
+
+- Beacon 安全发现从 `E::event` 迁至 `SL::beacon_security`。请更新查询和告警，发送端需提供 `time_unix_nano` 和字符串属性 `event_id`（#3398）
+- Kubernetes Pod 自动发现采集 Go Profile 时，首次采集即可上传原始快照。使用旧紧急触发配置或依赖该来源 `profiling_metrics` 的用户请参见[迁移说明](../integrations/profile-go.md#kubernetes-large-heap)（#3389）
+- 容器多行日志的环境变量映射支持按顺序匹配 source glob。含无效 glob 的整组映射会被忽略，需按字面匹配的名称可移至 TOML（#3381）
+
+---
+
 ## 2.19.2(2026/11/19) {#cl-2.19.2}
 
 本次迭代包含以下修复和兼容调整。

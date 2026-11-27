@@ -16,6 +16,8 @@ import (
 	ws "gitlab.jiagouyun.com/cloudcare-tools/datakit/dca/websocket"
 )
 
+const logStreamTestIOTimeout = 15 * time.Second
+
 func TestLogLineFramer(t *testing.T) {
 	f := &logLineFramer{}
 	raw := []byte("INFO 中文 token=secret GET /v1/check/token/path-secret\n\nERROR next\n")
@@ -113,4 +115,74 @@ func TestForwardLogSnapshotAndOffsetChunks(t *testing.T) {
 	require.Equal(t, []int64{118 + int64(len(payload)) - 1}, frame.Offsets)
 	close(done)
 	require.NoError(t, <-result)
+}
+
+func TestForwardLargeLogSnapshotAndRejectOversizedLiveMessage(t *testing.T) {
+	front, browser := newTestWebsocketPair(t)
+	defer front.Close()   //nolint:errcheck
+	defer browser.Close() //nolint:errcheck
+	upstream, agent := newTestWebsocketPair(t)
+	defer upstream.Close() //nolint:errcheck
+	defer agent.Close()    //nolint:errcheck
+	upstream.SetReadLimit(maxLogMessageBytes)
+
+	// Cross the normal frame limit while keeping the redaction workload small.
+	line := strings.Repeat("snapshot ", 144) + "\n"
+	text := strings.Repeat(line, ws.MaxLogPageLines)
+	offsets := make([]int64, ws.MaxLogPageLines)
+	for i := range offsets {
+		offsets[i] = int64(i * len(line))
+	}
+	page := logStreamFrame{
+		Protocol: "dca-log-v1", Kind: "page", Text: text, File: "identity", End: int64(len(text)), Offsets: offsets,
+	}
+	message := (&ws.WebsocketMessage{
+		Action: ws.GetDatakitLogTailAction,
+		Data:   &ws.DCAResponse{Success: true, Code: 200, Content: page},
+	}).Bytes()
+	require.Greater(t, len(message), maxLogMessageBytes)
+	require.LessOrEqual(t, len(text), ws.MaxLogPageBytes)
+
+	result := make(chan error, 1)
+	go func() { result <- forwardDatakitLogMessages(front, upstream, ws.GetDatakitLogTailAction, nil, true) }()
+	require.NoError(t, agent.SetWriteDeadline(time.Now().Add(logStreamTestIOTimeout)))
+	require.NoError(t, agent.WriteMessage(websocket.TextMessage, message))
+	require.NoError(t, browser.SetReadDeadline(time.Now().Add(logStreamTestIOTimeout)))
+	var received logStreamFrame
+	require.NoError(t, browser.ReadJSON(&received))
+	require.Equal(t, "page", received.Kind)
+	require.Equal(t, page.End, received.End)
+	require.Equal(t, offsets, received.Offsets)
+	require.True(t, received.Text == text, "the browser should receive the complete snapshot")
+
+	checkLogReadLimit(t, upstream, agent, result, maxLogMessageBytes)
+}
+
+func TestForwardRejectsOversizedInitialLogFrame(t *testing.T) {
+	front, browser := newTestWebsocketPair(t)
+	defer front.Close()   //nolint:errcheck
+	defer browser.Close() //nolint:errcheck
+	upstream, agent := newTestWebsocketPair(t)
+	defer upstream.Close() //nolint:errcheck
+	defer agent.Close()    //nolint:errcheck
+	upstream.SetReadLimit(maxLogMessageBytes)
+
+	result := make(chan error, 1)
+	go func() { result <- forwardDatakitLogMessages(front, upstream, ws.GetDatakitLogTailAction, nil, true) }()
+	checkLogReadLimit(t, upstream, agent, result, maxLogSnapshotMessageBytes)
+}
+
+func checkLogReadLimit(t *testing.T, upstream, agent *websocket.Conn, result <-chan error, limit int) {
+	t.Helper()
+	require.NoError(t, agent.SetWriteDeadline(time.Now().Add(logStreamTestIOTimeout)))
+	written := make(chan error, 1)
+	go func() { written <- agent.WriteMessage(websocket.BinaryMessage, make([]byte, limit+1)) }()
+	select {
+	case err := <-result:
+		require.ErrorIs(t, err, websocket.ErrReadLimit)
+	case <-time.After(logStreamTestIOTimeout):
+		t.Fatal("oversized log message was not rejected")
+	}
+	require.NoError(t, upstream.Close())
+	<-written
 }

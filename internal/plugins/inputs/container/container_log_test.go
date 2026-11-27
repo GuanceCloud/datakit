@@ -6,45 +6,24 @@
 package container
 
 import (
+	"path/filepath"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/container/runtime"
 )
 
-func TestJoinHostFilepath(t *testing.T) {
-	cases := []struct {
-		inHostDir, inInsideDir, inPath string
-		out                            string
-	}{
-		{
-			inHostDir:   "/var/lib/kubelet/pods/ABCDEFG012344567/volumes/kubernetes.io~empty-dir/<volume-name>/",
-			inInsideDir: "/tmp/log",
-			inPath:      "/tmp/log/nginx-log/a.log",
-			out:         "/var/lib/kubelet/pods/ABCDEFG012344567/volumes/kubernetes.io~empty-dir/<volume-name>/nginx-log/a.log",
-		},
-	}
+func TestContainerLogMountPaths(t *testing.T) {
+	hostDir, insideDir := t.TempDir(), t.TempDir()
+	info := &containerLogInfo{mounts: runtime.Mounts{{Source: hostDir, Destination: insideDir}}}
+	cfg := &logConfig{Type: "file", Path: filepath.Join(insideDir, "app.log")}
 
-	for _, tc := range cases {
-		res := joinHostFilepath(tc.inHostDir, tc.inInsideDir, tc.inPath)
-		assert.Equal(t, tc.out, res)
-	}
-}
+	require.NoError(t, cfg.setVolumePath(info))
+	require.Equal(t, filepath.Join(hostDir, "app.log"), cfg.hostFilePath)
 
-func TestJoinInsideFilepath(t *testing.T) {
-	cases := []struct {
-		inHostDir, inInsideDir, inPath string
-		out                            string
-	}{
-		{
-			inHostDir:   "/var/lib/kubelet/pods/ABCDEFG012344567/volumes/kubernetes.io~empty-dir/<volume-name>/",
-			inInsideDir: "/tmp/log",
-			inPath:      "/var/lib/kubelet/pods/ABCDEFG012344567/volumes/kubernetes.io~empty-dir/<volume-name>/nginx-log/a.log",
-			out:         "/tmp/log/nginx-log/a.log",
-		},
-	}
-
-	for _, tc := range cases {
-		res := joinInsideFilepath(tc.inHostDir, tc.inInsideDir, tc.inPath)
-		assert.Equal(t, tc.out, res)
-	}
+	root := t.TempDir()
+	t.Setenv("HOST_ROOT", root)
+	require.Equal(t, cfg.Path, cfg.insideFilepath(cfg.hostFilePath))
+	require.Equal(t, cfg.Path, cfg.insideFilepath(root+cfg.hostFilePath))
+	require.Empty(t, cfg.insideFilepath(filepath.Join(hostDir+"-other", "app.log")))
 }

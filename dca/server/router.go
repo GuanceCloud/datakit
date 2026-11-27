@@ -102,11 +102,21 @@ func collectRequestMetricsHandler() gin.HandlerFunc {
 
 func setupRouter(router *gin.Engine, options ...*ServerOptions) error {
 	var login, docs string
+	var credentials agentCredentials
 	if len(options) > 0 && options[0] != nil {
 		login, docs = options[0].LoginURL, options[0].DocURL
+		var err error
+		credentials, err = loadAgentCredentials(options[0].AgentCredentialsFile)
+		if err != nil {
+			return err
+		}
+	}
+	agentHandler := websocketHandler
+	if credentials != nil {
+		agentHandler = func(c *gin.Context) { handleAgentWebsocket(c, credentials) }
 	}
 	router.Use(gin.Recovery())
-	router.GET("/ws", collectRequestMetricsHandler(), limiterHandler(nlimiter), websocketHandler)
+	router.GET("/ws", collectRequestMetricsHandler(), limiterHandler(nlimiter), agentHandler)
 
 	apiRouter := router.Group("/api")
 	apiRouter.Use(collectRequestMetricsHandler())

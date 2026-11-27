@@ -48,6 +48,15 @@ func doCommonAction(client *Client, msg *ws.WebsocketMessage) {
 		} else if dk == nil {
 			l.Warn("ignore null datakit update")
 		} else {
+			// A workspace change must establish a new session so in-flight
+			// requests keep the workspace that authorized their connection.
+			if dk.WorkspaceUUID != client.DataKit.WorkspaceUUID {
+				l.Warnf("reject DCA Agent update for a different workspace: %s", client.logContext)
+				return
+			}
+			if client.agent != (agentIdentity{}) {
+				dk.ConnID = client.agent.ConnID
+			}
 			// The reported conn id may have changed (IP/websocket address/workspace
 			// changed). The DB row belongs to this websocket session, so keep the
 			// session's conn id: otherwise the row of this session is never updated
@@ -102,7 +111,7 @@ func preOperation(datakit *ws.DataKit, status ws.DataKitStatus) (response *ws.DC
 		l.Errorf("failed to find datakit: %s", err.Error())
 		response.SetError(&ws.ResponseError{Code: 500, ErrorMsg: "failed to find datakit"})
 		return
-	case dk == nil:
+	case dk == nil || dk.WorkspaceUUID != datakit.WorkspaceUUID:
 		response.SetError(&ws.ResponseError{Code: 400, ErrorMsg: "datakit is not available"})
 		return
 	case !isOperationAllowed(dk.Status):

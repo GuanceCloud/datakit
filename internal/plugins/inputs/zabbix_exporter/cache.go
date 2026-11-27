@@ -9,17 +9,19 @@ package exporter
 import (
 	"database/sql"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/robfig/cron/v3"
-
-	"gopkg.in/yaml.v2"
-
 	_ "github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/robfig/cron/v3"
+	"gopkg.in/yaml.v2"
 )
 
 var interfaceMain = map[int]string{
@@ -64,6 +66,15 @@ type Mysql struct {
 	PW     string `toml:"pw"`
 }
 
+type Postgresql struct {
+	DBHost   string `toml:"db_host"`
+	DBPort   string `toml:"db_port"`
+	Database string `toml:"database"`
+	User     string `toml:"user"`
+	PW       string `toml:"pw"`
+	SSLMode  string `toml:"sslmode"`
+}
+
 type ItemC struct {
 	ItemID    int64  `json:"itemid"`
 	Name      string `json:"name"`
@@ -77,6 +88,7 @@ type ItemC struct {
 }
 
 func (ic *ItemC) setValues() {
+	ic.key = ic.Key_
 	index := strings.Index(ic.Key_, "[")
 	if index > 0 {
 		ic.key = ic.Key_[0:index]
@@ -114,7 +126,7 @@ type Measurement struct {
 	Values      []string `yaml:"values"`
 }
 
-// CacheData : mysql tables: items,interface,hosts. and measurement yaml file.
+// CacheData caches Zabbix database metadata and measurement YAML mappings.
 type CacheData struct {
 	lock         sync.RWMutex
 	Items        map[int64]*ItemC
@@ -126,8 +138,8 @@ type CacheData struct {
 	cron *cron.Cron
 }
 
-func (cd *CacheData) start(my *Mysql, measurementDir string, crontab string) error {
-	err := cd.readItemsAndInterface(my)
+func (cd *CacheData) start(my *Mysql, pg *Postgresql, measurementDir string, crontab string) error {
+	err := cd.readItemsAndInterface(my, pg)
 	if err != nil {
 		log.Errorf("read item or interface err=%v", err)
 		return err
@@ -142,7 +154,7 @@ func (cd *CacheData) start(my *Mysql, measurementDir string, crontab string) err
 
 	cd.cron = cron.New()
 	_, err = cd.cron.AddFunc(crontab, func() {
-		cd.crontab(my)
+		cd.crontab(my, pg)
 		cd.api.getToken() // 随着没次全量数据更新，token也更新一次
 	})
 	if err != nil {
@@ -153,20 +165,61 @@ func (cd *CacheData) start(my *Mysql, measurementDir string, crontab string) err
 	return nil
 }
 
-func (cd *CacheData) crontab(my *Mysql) {
-	err := cd.readItemsAndInterface(my)
+func (cd *CacheData) crontab(my *Mysql, pg *Postgresql) {
+	err := cd.readItemsAndInterface(my, pg)
 	if err != nil {
-		log.Errorf("error read item or interface from mysql err=%v", err)
+		log.Errorf("error read item or interface from database err=%v", err)
 	}
 }
 
-func (cd *CacheData) readItemsAndInterface(my *Mysql) error {
-	if my == nil {
-		return fmt.Errorf("mysql is nil")
+func (pg *Postgresql) connectionConfig() (*pgx.ConnConfig, error) {
+	if pg.DBHost == "" || pg.User == "" {
+		return nil, fmt.Errorf("postgresql db_host and user are required")
 	}
-	dataSource := fmt.Sprintf("%s:%s@tcp(%s:%s)/zabbix", my.User, my.PW, my.DBHost, my.DBPort)
-	// db, err := sql.Open("mysql", "root:123456#..A@tcp(49.232.153.84:3306)/zabbix")
-	db, err := sql.Open("mysql", dataSource)
+	port, database, sslmode := pg.DBPort, pg.Database, pg.SSLMode
+	if port == "" {
+		port = "5432"
+	}
+	if database == "" {
+		database = "zabbix"
+	}
+	if sslmode == "" {
+		sslmode = "disable"
+	}
+	u := url.URL{
+		Scheme: "postgresql",
+		Host:   net.JoinHostPort(pg.DBHost, port),
+		User:   url.UserPassword(pg.User, pg.PW),
+		Path:   "/" + database,
+	}
+	u.RawQuery = url.Values{"sslmode": {sslmode}}.Encode()
+	config, err := pgx.ParseConfig(u.String())
+	if err != nil {
+		// Driver parse errors may contain the connection URL, including credentials.
+		return nil, fmt.Errorf("invalid postgresql connection configuration: check host, port and SSL settings")
+	}
+	return config, nil
+}
+
+func openDatabase(my *Mysql, pg *Postgresql) (*sql.DB, error) {
+	if my == nil && pg == nil {
+		return nil, fmt.Errorf("mysql or postgresql configuration is required")
+	}
+	if my != nil && pg != nil {
+		return nil, fmt.Errorf("mysql and postgresql cannot be configured together")
+	}
+	if my != nil {
+		return sql.Open("mysql", fmt.Sprintf("%s:%s@tcp(%s:%s)/zabbix", my.User, my.PW, my.DBHost, my.DBPort))
+	}
+	config, err := pg.connectionConfig()
+	if err != nil {
+		return nil, err
+	}
+	return stdlib.OpenDB(*config), nil
+}
+
+func (cd *CacheData) readItemsAndInterface(my *Mysql, pg *Postgresql) error {
+	db, err := openDatabase(my, pg)
 	if err != nil {
 		log.Errorf("Error connecting to the database:%v", err)
 		return err
@@ -179,7 +232,7 @@ func (cd *CacheData) readItemsAndInterface(my *Mysql) error {
 		log.Errorf("Error pinging the database:err=%v", err)
 		return err
 	}
-	log.Infof("Successfully connected to MySQL!")
+	log.Infof("Successfully connected to metadata database")
 
 	err = cd.readItemsFromDB(db)
 	if err != nil {
@@ -200,6 +253,11 @@ func (cd *CacheData) readItemsFromDB(db *sql.DB) error {
 		log.Errorf("err =%v", err)
 		return err
 	}
+	defer func() {
+		if err := rows.Close(); err != nil {
+			log.Errorf("close items rows err=%v", err)
+		}
+	}()
 
 	var count int
 	for rows.Next() {
@@ -230,6 +288,9 @@ func (cd *CacheData) readItemsFromDB(db *sql.DB) error {
 		cd.Items[itemID] = ic
 	}
 
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read items: %w", err)
+	}
 	log.Infof("all items len=%d", count)
 
 	return nil
@@ -244,6 +305,11 @@ func (cd *CacheData) readInterfaceFromDB(db *sql.DB) error {
 		log.Errorf("query interface err=%v", err)
 		return err
 	}
+	defer func() {
+		if err := rows.Close(); err != nil {
+			log.Errorf("close interface rows err=%v", err)
+		}
+	}()
 
 	for rows.Next() {
 		var hostID int64
@@ -266,6 +332,9 @@ func (cd *CacheData) readInterfaceFromDB(db *sql.DB) error {
 		i.interfaceType = interfaceType[i.Type]
 
 		cd.Interfaces[hostID] = i
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read interface: %w", err)
 	}
 	log.Infof("all interface len =%d", len(cd.Interfaces))
 	return nil
@@ -324,6 +393,7 @@ func (cd *CacheData) getKeyName(defaultName string, itemID int64) string {
 		}
 		RequestAPIVec.WithLabelValues("success").Observe(float64(time.Since(start)) / float64(time.Millisecond))
 		cd.Items[itemID] = ic
+		item = ic
 	}
 
 	m, ok := cd.Measurements[item.key]

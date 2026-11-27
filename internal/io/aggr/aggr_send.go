@@ -268,8 +268,8 @@ func (ag *Aggregator) sendTailSamplingPackageContext(ctx context.Context,
 
 		var resp *http.Response
 		if pkg.PayloadCompression == aggregate.PayloadCompressionZstd && !ag.tailSamplingUsesLegacyProtocol(ep, time.Now()) {
-			resp, err = writeTailSamplingPacket(ctx, ep, datakit.TailSamplingV2, category,
-				pickKey, pointsCount, body, aggregate.TailSamplingPayloadCompressionZstd)
+			resp, err = writeTailSamplingPacket(ctx, ep, datakit.TailSamplingV2, pkg,
+				pickKey, body, aggregate.TailSamplingPayloadCompressionZstd)
 			if resp != nil && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusUnsupportedMediaType) {
 				fallbackBody, fallbackErr := getRawBody()
 				if fallbackErr != nil {
@@ -279,8 +279,8 @@ func (ag *Aggregator) sendTailSamplingPackageContext(ctx context.Context,
 					ag.markTailSamplingLegacyProtocol(ep, time.Now())
 					log.Infof("tail sampling endpoint does not support zstd payloads, retry with legacy protocol: endpoint=%s status=%d",
 						ep.Host, resp.StatusCode)
-					resp, err = writeTailSamplingPacket(ctx, ep, datakit.TailSampling, category,
-						pickKey, pointsCount, fallbackBody, "")
+					resp, err = writeTailSamplingPacket(ctx, ep, datakit.TailSampling, pkg,
+						pickKey, fallbackBody, "")
 				}
 			} else if resp != nil && (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPreconditionFailed) {
 				ag.markTailSamplingZstdProtocol(ep)
@@ -290,8 +290,8 @@ func (ag *Aggregator) sendTailSamplingPackageContext(ctx context.Context,
 			if legacyErr != nil {
 				err = legacyErr
 			} else {
-				resp, err = writeTailSamplingPacket(ctx, ep, datakit.TailSampling, category,
-					pickKey, pointsCount, legacyBody, "")
+				resp, err = writeTailSamplingPacket(ctx, ep, datakit.TailSampling, pkg,
+					pickKey, legacyBody, "")
 			}
 		}
 		if resp == nil || (err != nil && resp.StatusCode/100 == 2) {
@@ -346,8 +346,8 @@ func (ag *Aggregator) sendTailSamplingPackageContext(ctx context.Context,
 	return firstErr
 }
 
-func writeTailSamplingPacket(ctx context.Context, ep *endpoint.EndPoint, api, category string,
-	pickKey uint64, pointsCount int, body *pooledMarshalBody, payloadCompression string,
+func writeTailSamplingPacket(ctx context.Context, ep *endpoint.EndPoint, api string, pkg *aggregate.DataPacket,
+	pickKey uint64, body *pooledMarshalBody, payloadCompression string,
 ) (*http.Response, error) {
 	if body == nil {
 		return nil, fmt.Errorf("tail sampling request body is nil")
@@ -357,6 +357,9 @@ func writeTailSamplingPacket(ctx context.Context, ep *endpoint.EndPoint, api, ca
 		aggregate.GuancePickKey: strconv.FormatUint(pickKey, 10),
 		payloadSizeHeader:       strconv.Itoa(len(body.buf)),
 	}
+	if pkg.TraceStartTimeUnixNano > 0 {
+		headers["X-EdgeFlow-Trace-Start-Ns"] = strconv.FormatInt(pkg.TraceStartTimeUnixNano, 10)
+	}
 	if payloadCompression != "" {
 		headers[aggregate.TailSamplingPayloadCompressionHeader] = payloadCompression
 	}
@@ -364,12 +367,12 @@ func writeTailSamplingPacket(ctx context.Context, ep *endpoint.EndPoint, api, ca
 	resp, _, err := ep.WriteAggrData(&endpoint.AggrData{
 		Context:         ctx,
 		API:             api,
-		Category:        category,
+		Category:        pkg.DataType,
 		ContentType:     aggregatePayloadContentType,
 		ContentEncoding: identityContentEncoding,
 		Body:            body.buf,
 		RawLen:          len(body.buf),
-		Points:          pointsCount,
+		Points:          int(pkg.PointCount),
 		Headers:         headers,
 	})
 	return resp, err

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jmoiron/sqlx"
 	ws "gitlab.jiagouyun.com/cloudcare-tools/datakit/dca/websocket"
 )
 
@@ -63,6 +64,10 @@ func getDatakitsByConnection(connIDs, workspace string, agentTypes ...string) ([
 }
 
 func (db *DB) updateCollectorInventory(dk *ws.DataKit) error {
+	return updateCollectorInventory(db.db, dk)
+}
+
+func updateCollectorInventory(exec sqlx.Execer, dk *ws.DataKit) error {
 	if dk.EnabledInputs == nil {
 		// Older DKs omit this field. Preserve a stats-derived inventory rather
 		// than deleting it on every metadata push; [] still means known empty.
@@ -72,7 +77,7 @@ func (db *DB) updateCollectorInventory(dk *ws.DataKit) error {
 	if err != nil {
 		return err
 	}
-	_, err = db.Exec("insert or replace into collector_inventory(conn_id,workspace_uuid,inputs,updated_at) values(?,?,?,?)",
+	_, err = exec.Exec("insert or replace into collector_inventory(conn_id,workspace_uuid,inputs,updated_at) values(?,?,?,?)",
 		dk.ConnID, dk.WorkspaceUUID, string(data), time.Now().UnixMilli())
 	return err
 }

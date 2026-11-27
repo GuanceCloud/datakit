@@ -51,6 +51,7 @@ var (
 		point.Metric.URL(),
 		point.Network.URL(),
 		point.KeyEvent.URL(),
+		point.SecurityLogging.URL(),
 		point.Object.URL(),
 		point.ObjectChange.URL(), // Deprecated.
 		point.CustomObject.URL(),
@@ -146,7 +147,10 @@ type ntp struct {
 }
 
 type Dataway struct {
-	URLs []string `toml:"urls"`
+	URLs                    []string      `toml:"urls"`
+	EdgeFlowSlotRouting     bool          `toml:"edgeflow_slot_routing,omitempty"`
+	EdgeFlowTopologyRefresh time.Duration `toml:"edgeflow_topology_refresh,omitempty"`
+	EdgeFlowProbeTimeout    time.Duration `toml:"edgeflow_probe_timeout,omitempty"`
 
 	DeprecatedHTTPTimeout string        `toml:"timeout,omitempty"`
 	HTTPTimeout           time.Duration `toml:"timeout_v2"`
@@ -407,6 +411,7 @@ func (dw *Dataway) doInit() error {
 		var connectionLogged atomic.Bool
 		ep, err := endpoint.NewEndpoint(u,
 			endpoint.WithOwner("dataway"),
+			endpoint.WithEdgeFlowRouting(dw.EdgeFlowSlotRouting && len(dw.URLs) == 1, dw.EdgeFlowTopologyRefresh, dw.EdgeFlowProbeTimeout),
 			endpoint.WithProxy(dw.HTTPProxy),
 			endpoint.WithInsecureSkipVerify(dw.InsecureSkipVerify),
 			endpoint.WithAPIs(datawayAPIs),

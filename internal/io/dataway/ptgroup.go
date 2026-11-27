@@ -94,6 +94,11 @@ func (g *ptGrouper) setExtraKVs() {
 		// set measurement name as tag `source'
 		g.extKVs = append(g.extKVs, [2]string{"source", g.pt.Name()})
 
+	case point.SecurityLogging:
+		if _, ok := g.pt.Get("source").(string); !ok {
+			g.extKVs = append(g.extKVs, [2]string{"source", g.pt.Name()})
+		}
+
 	case
 		point.Tracing,
 		point.Security,

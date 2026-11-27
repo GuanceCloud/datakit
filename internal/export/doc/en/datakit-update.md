@@ -29,7 +29,7 @@ Minimum OS requirements for `2.x`:
 - `https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/`：`2.x` upgrade source, **recommended**.
 - `https://static.<<<custom_key.brand_main_domain>>>/datakit/`：`1.x` upgrade source, for legacy systems only.
 
-The upgrade script selects the matching version line based on the current path. Auto-upgrade always uses the `datakit-v2` source. Since the two paths are independently published, `datakit-v2` only upgrades to the latest `2.x`, and `datakit` only upgrades to the latest `1.x` — they do not share version information. To manually upgrade to `1.x`, use a versioned script (for example `install-1.93.0.sh`).
+The upgrade script selects the matching version line based on the current path. Automatic upgrades from the default public source use `datakit-v2`. Since the two paths are independently published, `datakit-v2` only upgrades to the latest `2.x`, and `datakit` only upgrades to the latest `1.x` — they do not share version information. To manually upgrade to `1.x`, use a versioned script (for example `install-1.93.0.sh`).
 
 ### Manually Upgrade {#manual}
 
@@ -127,6 +127,8 @@ During the installation of DataKit, an additional upgrade management service is 
       DK_INSTALLER_BASE_URL="http://my.static.com/datakit" \
       bash -c "$(curl -L https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/install.sh)"
     ```
+
+For remote upgrades, a host-only `DK_INSTALLER_BASE_URL` uses `/datakit-v2`. If your mirror stores artifacts in `/team/datakit-v2`, you can set the path to either `/team` or `/team/datakit-v2`. A path ending in `/datakit` points directly to the artifact directory. If the mirror URL includes query parameters, the target version’s signed install script must declare support for them. With an older script that lacks this declaration, the upgrade service exits before stopping DataKit. To install that version, use a mirror that works without query parameters.
 
 You can use DCA to achieve remote updates, see [DCA Documentation](../dca/index.md).
 

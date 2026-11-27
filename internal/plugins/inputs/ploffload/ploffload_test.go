@@ -11,11 +11,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/GuanceCloud/cliutils"
 	"github.com/GuanceCloud/cliutils/point"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/httpapi"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io"
 )
 
@@ -49,6 +52,17 @@ func BenchmarkFmt(b *testing.B) {
 	})
 }
 
+func TestSecurityLoggingDecodeErrorResponse(t *testing.T) {
+	const marker = "private-test-record"
+	req := httptest.NewRequest(http.MethodPost, "/v1/write/security_logging",
+		strings.NewReader("audit message=\""+marker+"\"\ninvalid "+marker))
+	resp := httptest.NewRecorder()
+	(&Input{}).handlePlOffload(resp, req)
+	require.Equal(t, http.StatusBadRequest, resp.Code)
+	require.Contains(t, resp.Body.String(), httpapi.ErrInvalidLinePoint.ErrCode)
+	require.NotContains(t, resp.Body.String(), marker)
+}
+
 func TestHTTPHandle(t *testing.T) {
 	feeder := io.NewMockedFeeder()
 	ipt := &Input{
@@ -70,9 +84,10 @@ func TestHTTPHandle(t *testing.T) {
 		count int
 	}{
 		{
-			"test1",
+			point.SLogging,
 			batchSize + 1,
 		},
+		{point.SSecurityLogging, 1},
 	}
 
 	for _, ca := range cases {
@@ -88,7 +103,7 @@ func TestHTTPHandle(t *testing.T) {
 			buf, err := enc.Encode(pts)
 			assert.NoError(t, err)
 
-			req, err := http.NewRequest("POST", testSvc.URL+"/v1/write/ploffload/logging", bytes.NewBuffer(buf[0]))
+			req, err := http.NewRequest("POST", testSvc.URL+"/v1/write/ploffload/"+ca.name, bytes.NewBuffer(buf[0]))
 
 			req.Header.Add("Content-Type", point.Protobuf.HTTPContentType())
 

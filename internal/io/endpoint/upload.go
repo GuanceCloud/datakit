@@ -82,18 +82,7 @@ func (ep *EndPoint) sendUpload(req *http.Request, p *writePayloadRequest) (*http
 		if attempt > 0 || p.cacheClean {
 			httpRetry.WithLabelValues(p.api, ep.owner, "upload").Inc()
 		}
-		resp, err = ep.doSendReq(req, true)
-		body = nil
-		if err != nil {
-			result = "network_error"
-			if isDirtyUploadError(err) {
-				result, err = "invalid_request", ErrDirtyUpload
-			}
-		} else if resp == nil {
-			result, err = "network_error", ErrRequestTerminated
-		} else {
-			body, result, err = readUploadResponse(resp, req.URL.Path)
-		}
+		resp, body, result, err = ep.uploadWithRouting(req, p.api)
 		uploadRequests.WithLabelValues(result).Inc()
 		ep.logUpload(req, p, resp, len(body), attempt, result, err)
 		if err == nil || errors.Is(err, ErrWritePoints4XX) || errors.Is(err, ErrDirtyUpload) {
@@ -117,6 +106,24 @@ func (ep *EndPoint) sendUpload(req *http.Request, p *writePayloadRequest) (*http
 		}
 	}
 	return resp, body, &uploadError{reason: result, cause: err}
+}
+
+func (ep *EndPoint) uploadOnce(req *http.Request, router *edgeFlowRouter) (*http.Response, []byte, string, error) {
+	resp, err := ep.doSendReq(req, true)
+	if router != nil {
+		router.observe(resp)
+	}
+	if isDirtyUploadError(err) {
+		return resp, nil, "invalid_request", ErrDirtyUpload
+	}
+	if err != nil {
+		return resp, nil, "network_error", err
+	}
+	if resp == nil {
+		return nil, nil, "network_error", ErrRequestTerminated
+	}
+	body, result, err := readUploadResponse(resp, req.URL.Path)
+	return resp, body, result, err
 }
 
 func waitUpload(ctx context.Context, exit <-chan any, delay time.Duration) error {
@@ -219,14 +226,18 @@ func readUploadResponse(resp *http.Response, path string) ([]byte, string, error
 }
 
 func (ep *EndPoint) logUpload(req *http.Request, p *writePayloadRequest, resp *http.Response, size, attempt int, result string, err error) {
+	host := req.URL.Host
 	status, ct, ray := 0, "", ""
 	if resp != nil {
+		if ep.edgeflow != nil && resp.Request != nil {
+			host = resp.Request.URL.Host
+		}
 		status = resp.StatusCode
 		ct = resp.Header.Get("Content-Type")
 		ray = resp.Header.Get("CF-Ray")
 	}
 	const format = "upload host=%q api=%q pkg_id=%q cache_retry=%t attempt=%d status=%d result=%s content_type=%q response_bytes=%d cf_ray=%q"
-	args := []any{req.URL.Host, p.api, boundedUploadField(req.Header.Get("X-Pkg-Id")), p.cacheClean, attempt + 1,
+	args := []any{host, p.api, boundedUploadField(req.Header.Get("X-Pkg-Id")), p.cacheClean, attempt + 1,
 		status, result, boundedUploadField(ct), size, boundedUploadField(ray)}
 	if err == nil {
 		l.Debugf(format, args...)

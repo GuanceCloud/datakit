@@ -31,6 +31,7 @@ func TestSinkerHeaderCompatibility(t *testing.T) {
 				suffix   string
 			}{
 				{point.Metric, ",category=metric,measurement=sample"},
+				{point.SecurityLogging, ",category=security_logging,source=sample"},
 				{point.Logging, ",category=logging,source=sample"},
 				{point.Object, ",category=object,class=sample"},
 				{point.Tracing, ",category=tracing"},

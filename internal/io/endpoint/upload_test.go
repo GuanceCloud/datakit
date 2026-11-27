@@ -201,7 +201,7 @@ func TestUploadRetryAfterExtendedWhileWaiting(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		datakit.Exit = cliutils.NewSem()
 		var requests atomic.Int32
-		ep.httpCli.Transport = uploadTestTransport(func(req *http.Request) (*http.Response, error) {
+		ep.httpCli.Load().Transport = uploadTestTransport(func(req *http.Request) (*http.Response, error) {
 			requests.Add(1)
 			_ = req.Body.Close()
 			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
@@ -265,15 +265,21 @@ func TestUploadCancellation(t *testing.T) {
 	}
 }
 
-func TestUploadLimitsAndObservability(t *testing.T) {
-	MetricsReset()
-	t.Cleanup(MetricsReset)
+func captureUploadLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
 	var logs bytes.Buffer
 	core := zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), zapcore.AddSync(&logs), zap.DebugLevel)
 	oldLog := l
 	l = logger.DefaultSLogger("upload-test")
 	l.SetSugar(zap.New(core).Sugar())
 	t.Cleanup(func() { l = oldLog })
+	return &logs
+}
+
+func TestUploadLimitsAndObservability(t *testing.T) {
+	MetricsReset()
+	t.Cleanup(MetricsReset)
+	logs := captureUploadLogs(t)
 	var huge atomic.Bool
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

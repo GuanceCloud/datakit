@@ -76,6 +76,14 @@ Default local configuration file paths:
 
 When `use_local_config = false`, configuration is dynamically pulled from Dataway.
 
+### EdgeFlow cluster delivery {#edgeflow-slot-routing}
+
+Set `[dataway].urls` to a single stable EdgeFlow Service or VIP URL with a workspace token and set `edgeflow_slot_routing = true`. Container deployments can use `ENV_DATAWAY_EDGEFLOW_SLOT_ROUTING=true`. Routing is off by default. A single explicit `[aggregator].endpoints` URL acts as the seed for tail sampling. Multi-address lists retain their existing delivery behavior.
+
+DataKit sends keyed tail-sampling and `/v1/write/*` requests to the healthy slot owner selected by the request header. Unkeyed writes, configuration and pull requests use the seed. A direct transport failure replays the same request through the seed immediately. Epoch changes trigger an asynchronous refresh. The periodic refresh interval (`edgeflow_topology_refresh`) defaults to `"30s"` and the node probe timeout (`edgeflow_probe_timeout`) to `"1s"`.
+
+When EdgeFlow 1.1.0 crosses several topology versions during scale-out, spans from one in-flight trace can reach different owners. Some spans may be missing downstream. Verify the spans received downstream when testing scale-out. HTTP 200 confirms request acceptance.
+
 ## Aggregation Configuration {#aggr-config}
 
 ### Top-level Fields {#aggr-top-level}

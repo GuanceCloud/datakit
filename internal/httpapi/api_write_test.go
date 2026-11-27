@@ -28,6 +28,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	lp "github.com/GuanceCloud/cliutils/lineproto"
+	"github.com/GuanceCloud/cliutils/logger"
 	"github.com/GuanceCloud/cliutils/metrics"
 	uhttp "github.com/GuanceCloud/cliutils/network/http"
 	"github.com/GuanceCloud/cliutils/point"
@@ -36,6 +37,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
 	dkzip "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/datakit"
@@ -1503,6 +1506,67 @@ func TestAPIV1WriteParallel(t *T.T) {
 	wg.Wait()
 }
 
+func captureDecodeLogs(t *T.T) *bytes.Buffer {
+	t.Helper()
+	var logs bytes.Buffer
+	core := zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), zapcore.AddSync(&logs), zap.DebugLevel)
+	original := l
+	l = logger.DefaultSLogger("sl-decode-test")
+	l.SetSugar(zap.New(core).Sugar())
+	t.Cleanup(func() { l = original })
+	return &logs
+}
+
+func TestSecurityLoggingDecodeErrorOmitsPayload(t *T.T) {
+	logs := captureDecodeLogs(t)
+	const marker = "private-test-record"
+	for _, tc := range []struct {
+		enc  point.Encoding
+		body string
+		want *uhttp.HttpError
+	}{
+		{point.LineProtocol, "audit message=\"" + marker + "\"\ninvalid " + marker, ErrInvalidLinePoint},
+		{point.JSON, marker, ErrInvalidJSONPoint},
+		{point.PBJSON, marker, ErrInvalidJSONPoint},
+		{point.Protobuf, marker, ErrInvalidProtobufPoint},
+	} {
+		t.Run(tc.enc.String(), func(t *T.T) {
+			req := httptest.NewRequest(http.MethodPost, "/v1/write/security_logging", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", tc.enc.HTTPContentType())
+			wr := GetAPIWriteResult()
+			defer PutAPIWriteResult(wr)
+			err := wr.APIV1Write(req)
+			require.ErrorIs(t, err, tc.want)
+			require.NotContains(t, err.Error(), marker)
+			require.Contains(t, logs.String(), tc.want.ErrCode)
+			require.NotContains(t, logs.String(), marker)
+			require.Empty(t, wr.Points)
+		})
+	}
+}
+
+func TestSecurityLoggingWrite(t *T.T) {
+	for _, enc := range []point.Encoding{point.LineProtocol, point.Protobuf} {
+		t.Run(enc.String(), func(t *T.T) {
+			pt := point.NewPoint("beacon_security", point.KVs{}.AddTag("runtime_id", "instance-a").
+				AddTag("rule", "sql_injection").
+				Add("sink", `{"function":"lookup"}`))
+			encoder := point.GetEncoder(point.WithEncEncoding(enc))
+			defer point.PutEncoder(encoder)
+			bodies, err := encoder.Encode([]*point.Point{pt})
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodPost, "/v1/write/security_logging?precision=n", bytes.NewReader(bodies[0]))
+			req.Header.Set("Content-Type", enc.HTTPContentType())
+			wr := GetAPIWriteResult()
+			defer PutAPIWriteResult(wr)
+			require.NoError(t, wr.APIV1Write(req))
+			require.Equal(t, point.SecurityLogging, wr.Category)
+			require.Len(t, wr.Points, 1)
+			assert.Equal(t, pt.LineProto(), wr.Points[0].LineProto())
+		})
+	}
+}
+
 func TestAPIV1Write(t *T.T) {
 	_, err := samplePoints[0].LPPoint()
 	assert.NoError(t, err)
@@ -1589,15 +1653,16 @@ func TestAPIV1Write(t *T.T) {
 	}
 
 	catSpec := map[string]point.Category{
-		"/v1/write/custom_object": point.CustomObject,
-		"/v1/write/invalid":       point.UnknownCategory,
-		"/v1/write/keyevent":      point.KeyEvent,
-		"/v1/write/logging":       point.Logging,
-		"/v1/write/metric":        point.Metric,
-		"/v1/write/network":       point.Network,
-		"/v1/write/object":        point.Object,
-		"/v1/write/security":      point.Security,
-		"/v1/write/tracing":       point.Tracing,
+		"/v1/write/custom_object":    point.CustomObject,
+		"/v1/write/invalid":          point.UnknownCategory,
+		"/v1/write/keyevent":         point.KeyEvent,
+		"/v1/write/security_logging": point.SecurityLogging,
+		"/v1/write/logging":          point.Logging,
+		"/v1/write/metric":           point.Metric,
+		"/v1/write/network":          point.Network,
+		"/v1/write/object":           point.Object,
+		"/v1/write/security":         point.Security,
+		"/v1/write/tracing":          point.Tracing,
 
 		// TODO: not support profile
 		// "/v1/write/profile":  point.Profile,

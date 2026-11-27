@@ -344,6 +344,11 @@ func (ipt *Input) collectDbmActivity(duration time.Duration, ptsTime time.Time) 
 	ctx, cancel := context.WithTimeout(context.Background(), duration)
 	defer cancel()
 
+	// Sleeping connections still count when the activity query returns no rows.
+	if err := ipt.collectDbmConnections(ctx, ptsTime); err != nil {
+		l.Errorf("collectDbmConnections failed: %s", err.Error())
+	}
+
 	// Build query dynamically based on available columns
 	query, err := ipt.buildActivityQueryWithColumns(ctx, ipt.Dbm.Activity.DmExecSessionsRowLimit)
 	if err != nil {
@@ -452,11 +457,6 @@ func (ipt *Input) collectDbmActivity(duration time.Duration, ptsTime time.Time) 
 	// Collect session metrics from all activity rows (active + idle blocking)
 	activeRows = append(activeRows, idleRows...)
 	ipt.collectDbmSessionMetrics(activeRows, ptsTime)
-
-	// Collect connection metrics
-	if err := ipt.collectDbmConnections(ctx, ptsTime); err != nil {
-		l.Errorf("collectDbmConnections failed: %s", err.Error())
-	}
 
 	return pts, nil
 }

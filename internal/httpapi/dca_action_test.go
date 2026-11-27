@@ -535,6 +535,24 @@ func TestDeleteDatakitPipelineAction(t *testing.T) {
 func TestTestDatakitPipelineAction(t *testing.T) {
 	datakit := setupDCAActionTestDatakit(t)
 
+	t.Run("security logging data processed", func(t *testing.T) {
+		const raw = ` { "rule":"sql_injection" } `
+		body, err := json.Marshal(dcaTestParam{
+			Category: "security_logging", ScriptName: "beacon_security",
+			Pipeline: map[string]map[string]string{"security_logging": {"beacon_security": `json(message, rule, "parsed_rule")`}},
+			Data:     []string{raw},
+		})
+		require.NoError(t, err)
+		resp := &ws.DCAResponse{}
+		testDatakitPipelineAction(nil, resp, &ws.ActionData{Body: string(body)}, datakit)
+		requireActionSuccess(t, resp)
+		results := *resp.Content.(*[]*pipelineResult)
+		require.Len(t, results, 1)
+		require.Nil(t, results[0].RunError)
+		require.Equal(t, raw, results[0].Point.Fields["message"])
+		require.Equal(t, "sql_injection", results[0].Point.Fields["parsed_rule"])
+	})
+
 	t.Run("cloud billing data processed", func(t *testing.T) {
 		body, err := json.Marshal(dcaTestParam{
 			Category:   "cloud_billing",
@@ -690,7 +708,7 @@ func TestMainConfigTokenAtDCAReadAndSave(t *testing.T) {
 	reply := ws.DCAResponse{Content: &view}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &reply))
 	require.True(t, reply.Success)
-	require.Contains(t, view.Content, "?token=******")
+	require.Contains(t, view.Content, "?token=test-pri******3396")
 	require.NotEmpty(t, view.Revision)
 
 	// Older UI and container websocket callers still receive a string.
@@ -716,7 +734,7 @@ func TestMainConfigTokenAtDCAReadAndSave(t *testing.T) {
 	result = save(dcaconfig.Edit{Path: path, Config: view.Content, Revision: view.Revision})
 	require.False(t, result.Success)
 	require.Equal(t, 409, result.Code)
-	result = save(dcaconfig.Edit{Path: path, Config: strings.Replace(updated, "******", "test-replacement", 1)})
+	result = save(dcaconfig.Edit{Path: path, Config: strings.Replace(updated, "test-pri******3396", "test-replacement", 1)})
 	require.True(t, result.Success, result.Message)
 	content, err = os.ReadFile(path)
 	require.NoError(t, err)

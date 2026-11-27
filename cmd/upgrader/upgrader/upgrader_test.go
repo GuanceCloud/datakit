@@ -30,6 +30,7 @@ import (
 )
 
 func TestUpgrader(t *T.T) {
+	const mirrorQuery = "token=a%2Bb&channel=/datakit-v2/"
 	artifacttest.Trust(t)
 	// Upgrade scripts below are fixtures, so service control must be isolated
 	// too. Never stop or start a host installation from this unit test.
@@ -50,12 +51,13 @@ func TestUpgrader(t *T.T) {
 			c.Data(200, "application/json", j)
 		})
 
-		router.GET("/datakit-v2/:file", func(c *gin.Context) {
+		router.GET("/team/datakit-v2/:file", func(c *gin.Context) {
+			assert.Equal(t, mirrorQuery, c.Request.URL.RawQuery)
 			switch c.Request.URL.Path {
-			case "/datakit-v2/install-1024.1024.1024.sh", "/datakit-v2/install-1024.1024.1024.ps1":
-				c.Data(200, "", []byte("echo abc"))
+			case "/team/datakit-v2/install-1024.1024.1024.sh", "/team/datakit-v2/install-1024.1024.1024.ps1":
+				c.Data(200, "", []byte(mirrorQueryHeader+"\necho abc"))
 
-			case "/datakit-v2/version": // online version info
+			case "/team/datakit-v2/version": // online version info
 				vi := version.VerInfo{
 					VersionString: "1024.1024.1024",
 					Commit:        "fake-online-version-commit",
@@ -78,12 +80,14 @@ func TestUpgrader(t *T.T) {
 			upgradeStatus: atomic.NewInt32(0),
 			c: &MainConfig{
 				DatakitAPIListen: fakeServer.Listener.Addr().String(),
-				InstallerBaseURL: fakeServer.URL,
 			},
 		}
 
-		assert.NoError(t, u.upgrade())
-		assert.Equal(t, int32(0), u.upgradeStatus.Load())
+		for _, mirrorPath := range []string{"/team", "/team/datakit-v2/"} {
+			u.c.InstallerBaseURL = fakeServer.URL + mirrorPath + "?" + mirrorQuery
+			assert.NoError(t, u.upgrade(), mirrorPath)
+			assert.Equal(t, int32(0), u.upgradeStatus.Load())
+		}
 	})
 
 	t.Run("upgrade-to-specified-version", func(t *T.T) {
@@ -104,13 +108,18 @@ func TestUpgrader(t *T.T) {
 
 		specifiedVersion := "1.5.6"
 
-		router.GET("/datakit-v2/:file", func(c *gin.Context) {
+		router.GET("/datakit/:file", func(c *gin.Context) {
+			assert.Equal(t, mirrorQuery, c.Request.URL.RawQuery)
 			switch c.Request.URL.Path {
-			case fmt.Sprintf("/datakit-v2/install-%s.sh", specifiedVersion),
-				fmt.Sprintf("/datakit-v2/install-%s.ps1", specifiedVersion):
-				c.Data(200, "", []byte("echo abc"))
+			case fmt.Sprintf("/datakit/install-%s.sh", specifiedVersion),
+				fmt.Sprintf("/datakit/install-%s.ps1", specifiedVersion):
+				script := `[ "$DK_INSTALLER_BASE_URL" = "$EXPECTED_MIRROR" ] || exit 1`
+				if runtime.GOOS == "windows" {
+					script = `if ($env:DK_INSTALLER_BASE_URL -cne $env:EXPECTED_MIRROR) { exit 1 }`
+				}
+				c.Data(200, "", []byte(mirrorQueryHeader+"\n"+script))
 
-			case "/datakit-v2/version": // online version info
+			case "/datakit/version": // online version info
 				vi := version.VerInfo{
 					VersionString: "1024.1024.1024",
 					Commit:        "fake-online-version-commit",
@@ -127,13 +136,14 @@ func TestUpgrader(t *T.T) {
 
 		fakeServer := httptest.NewServer(signedUpgradeHandler(t, router))
 		defer fakeServer.Close()
+		t.Setenv("EXPECTED_MIRROR", fakeServer.URL+"/datakit?"+mirrorQuery)
 		time.Sleep(time.Second)
 
 		u := upgraderImpl{
 			upgradeStatus: atomic.NewInt32(0),
 			c: &MainConfig{
 				DatakitAPIListen: fakeServer.Listener.Addr().String(),
-				InstallerBaseURL: fakeServer.URL,
+				InstallerBaseURL: fakeServer.URL + "/datakit/?" + mirrorQuery,
 			},
 		}
 
@@ -352,9 +362,12 @@ func TestDoUpgradeRunsScriptInWritableInstallDir(t *T.T) {
 	useCommandService(t, &commandService{installed: true, running: true})
 
 	installDir := t.TempDir()
+	const mirror = "https://mirror.example/datakit-v2?channel=stable/"
+	t.Setenv("EXPECTED_MIRROR", mirror)
 	scriptFile := filepath.Join(installDir, "install.sh")
 	script := `#!/bin/sh
 set -eu
+test "$DK_INSTALLER_BASE_URL" = "$EXPECTED_MIRROR"
 script_dir="$(cd "$(dirname "$0")" && pwd -P)"
 pwd_dir="$(pwd -P)"
 tmp_dir="$(cd "${TMPDIR:-}" && pwd -P)"
@@ -376,13 +389,15 @@ fi
 		},
 	}
 
-	assert.NoError(t, u.doUpgrade(scriptFile, ""))
+	assert.NoError(t, u.doUpgrade(scriptFile, mirror))
 }
 
 func TestFormatUpgradeEnvsForLogRedactsSensitiveValues(t *T.T) {
 	envs := []string{
 		"PATH=/usr/bin:/bin",
 		"DK_UPGRADE=1",
+		"DK_DATAWAY=https://dataway.example?token=fixture-dataway-token",
+		"DK_INSTALLER_BASE_URL=https://mirror.example/datakit-v2?token=fixture-mirror-token",
 		"GUANCE_API_KEY_DF=secret-api-key",
 		"OSS_SECRET_KEY=secret-oss-key",
 		"HTTPS_PROXY=http://user:pass@127.0.0.1:7890",
@@ -399,6 +414,9 @@ func TestFormatUpgradeEnvsForLogRedactsSensitiveValues(t *T.T) {
 	assert.Contains(t, logText, "HTTPS_PROXY=******")
 	assert.Contains(t, logText, "PASSWORD=******")
 	assert.Contains(t, logText, "MALFORMED_ENV")
+	assert.Contains(t, logText, "DK_DATAWAY=******")
+	assert.NotContains(t, logText, "fixture-dataway-token")
+	assert.NotContains(t, logText, "fixture-mirror-token")
 	assert.NotContains(t, logText, "secret-api-key")
 	assert.NotContains(t, logText, "secret-oss-key")
 	assert.NotContains(t, logText, "user:pass")

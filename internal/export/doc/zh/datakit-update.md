@@ -30,7 +30,7 @@ eMudhra 证书事件的修复版本及 v1 处理方式，参见[安全说明](da
 - `https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/`：`2.x` 升级源，**推荐**。
 - `https://static.<<<custom_key.brand_main_domain>>>/datakit/`：`1.x` 升级源，仅用于兼容旧系统。
 
-升级脚本会根据当前路径自动选择对应的版本线，自动升级统一走 `datakit-v2` 路径。由于两条路径各自独立发布，`datakit-v2` 路径只会升级到最新的 `2.x`，`datakit` 路径只会升级到最新的 `1.x`，互不互通。如需手动升级到 `1.x`，使用带版本号的脚本（如 `install-1.93.0.sh`）。
+升级脚本会根据当前路径自动选择对应的版本线，使用默认公网源自动升级时，走 `datakit-v2` 路径。由于两条路径各自独立发布，`datakit-v2` 路径只会升级到最新的 `2.x`，`datakit` 路径只会升级到最新的 `1.x`，互不互通。如需手动升级到 `1.x`，使用带版本号的脚本（如 `install-1.93.0.sh`）。
 
 ### 手动更新 {#manual}
 
@@ -130,6 +130,8 @@ eMudhra 证书事件的修复版本及 v1 处理方式，参见[安全说明](da
       DK_INSTALLER_BASE_URL="http://my.static.com/datakit" \
       bash -c "$(curl -L https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/install.sh)"
     ```
+
+远程升级时，如果 `DK_INSTALLER_BASE_URL` 只指定主机，升级器默认使用 `/datakit-v2`。如果制品在 `/team/datakit-v2`，镜像路径可以填 `/team` 或 `/team/datakit-v2`。路径以 `/datakit` 结尾时，升级器直接从该目录下载。镜像地址带查询参数时，目标版本的签名安装脚本须声明支持传递查询参数。旧脚本缺少该声明时，升级器会在停止 DataKit 前退出。要升级到该版本，请使用无需查询参数的镜像地址。
 
 我们可以通过 DCA 来实现远程更新，具体参见 [DCA 文档](../dca/index.md)。
 

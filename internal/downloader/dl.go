@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -189,11 +190,44 @@ func WriteFileAtomic(r io.Reader, target string, mode os.FileMode) error {
 	return nil
 }
 
+// DisplayURL keeps the download location useful in progress and error messages.
+func DisplayURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "<invalid URL>"
+	}
+	u.User, u.RawQuery, u.Fragment, u.ForceQuery = nil, "", "", false
+	return u.String()
+}
+
+// net/http includes the target in url.Error, and a malformed redirect can put
+// a second URL in the underlying error. Keep ordinary transport errors intact.
+func requestError(err error) error {
+	var e *url.Error
+	if !errors.As(err, &e) {
+		return err
+	}
+	safe := *e
+	safe.URL = DisplayURL(e.URL)
+	if strings.ContainsAny(e.Err.Error(), "?@") {
+		safe.Err = errors.New("invalid request or redirect URL")
+	}
+	return &safe
+}
+
 // HTTPStatusError reports an unsuccessful HTTP response without consuming its body.
 type HTTPStatusError struct {
 	URL        string
 	Status     string
 	StatusCode int
+}
+
+func httpStatusError(raw string, code int) *HTTPStatusError {
+	return &HTTPStatusError{
+		URL:        DisplayURL(raw),
+		Status:     fmt.Sprintf("%d %s", code, http.StatusText(code)),
+		StatusCode: code,
+	}
 }
 
 func (e *HTTPStatusError) Error() string {
@@ -215,19 +249,19 @@ func DownloadResources(cli *http.Client, from, to, subtree string, progress, dow
 func download(cli *http.Client, from, to string, progress, downloadOnly bool, extractArchive func(io.Reader, string) error) error {
 	req, err := http.NewRequest("GET", from, nil)
 	if err != nil {
-		return err
+		return requestError(err)
 	}
 
 	req.Header.Add("Accept-Encoding", "gzip")
 
 	resp, err := cli.Do(req)
 	if err != nil {
-		return err
+		return requestError(err)
 	}
 
 	defer resp.Body.Close() //nolint:errcheck
 	if resp.StatusCode != http.StatusOK {
-		return &HTTPStatusError{URL: from, Status: resp.Status, StatusCode: resp.StatusCode}
+		return httpStatusError(from, resp.StatusCode)
 	}
 	progbar := &WriteCounter{
 		Total: uint64(resp.ContentLength),
@@ -235,7 +269,7 @@ func download(cli *http.Client, from, to string, progress, downloadOnly bool, ex
 
 	if downloadOnly {
 		if to == "" {
-			to = filepath.Base(from)
+			to = filepath.Base(req.URL.Path)
 		}
 		return doDownload(io.TeeReader(resp.Body, progbar), to)
 	}

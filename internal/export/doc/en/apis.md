@@ -49,10 +49,11 @@ The complete description of URL parameters is as follows:
 - Type: string
 - Required: No
 - Default Value: -
-- Description: Currently, only `metric,logging,object,network,custom_object,security,rum` are supported. Taking `metric` as an example, the URL should be written as `/v1/write/metric`.
+- Description: Currently, only `metric,logging,security_logging,object,network,custom_object,security,rum` are supported. Taking `metric` as an example, the URL should be written as `/v1/write/metric`.
 - Examples:
     - `curl -X POST -d '<YOUR-DATA>' "http://localhost:9529/v1/write/metric"`
     - `curl -X POST -d '<YOUR-DATA>' "http://localhost:9529/v1/write/logging"`
+    - `curl -X POST --data-binary 'access_audit,source=access_audit,service=checkout message="login denied"' "http://localhost:9529/v1/write/security_logging"`
     - `curl -X POST -d '<YOUR-DATA>' "http://localhost:9529/v1/write/object"`
     - `curl -X POST -d '<YOUR-DATA>' "http://localhost:9529/v1/write/network"`
     - `curl -X POST -d '<YOUR-DATA>' "http://localhost:9529/v1/write/custom_object"`
@@ -436,6 +437,7 @@ The following are the main data types in DataKit (listed in alphabetical order o
  | P            | `profiling`     | `/v1/write/profiling`     | Profiling data                |
  | R            | `rum`           | `/v1/write/rum`           | RUM data                      |
  | S            | `security`      | `/v1/write/security`      | Security inspection data      |
+ | SL | `security_logging` | `/v1/write/security_logging` | Security logs |
  | T            | `tracing`       | `/v1/write/tracing`       | APM (Tracing) data            |
 
 ---
@@ -463,6 +465,8 @@ The following are the main data types in DataKit (listed in alphabetical order o
 [:octicons-tag-24: Version-1.30.0](changelog.md#cl-1.30.0)
 
 If the reported line protocol is incorrect, the DataKit API will return the corresponding error code and error details.
+
+For `/v1/write/security_logging`, invalid line protocol returns HTTP 400 with error code `datakit.invalidLinePoint`. The response and decoder logs report only the error type and omit the entire sample batch.
 
 Suppose we send the following line - protocol content to DataKit via HTTP POST. There are two errors in this line protocol: the `t2` in the second and fourth lines lacks a tag value.
 

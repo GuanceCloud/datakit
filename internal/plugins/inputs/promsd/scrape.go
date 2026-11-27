@@ -76,7 +76,10 @@ func startScraperConsumer(ctx context.Context, logger *logger.Logger, workerName
 
 			start = inputs.AlignTime(tt, start, scrapeInterval)
 			for _, sp := range activeScrapers {
-				if err := sp.scrape(start.UnixNano()); err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				if err := sp.scrape(ctx, start.UnixNano()); err != nil && ctx.Err() == nil {
 					logger.Warnf("%s: scrape failed for %s: %s", workerName, sp.targetURL(), err)
 				}
 			}

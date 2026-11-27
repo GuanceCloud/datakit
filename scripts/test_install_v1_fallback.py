@@ -25,10 +25,11 @@ class LinuxFallbackTest(unittest.TestCase):
                 'uname': '#!/bin/sh\ncase "$1" in -m) echo x86_64;; -r) echo "$TEST_KERNEL";; esac\n',
                 'curl': '''#!/bin/sh
 printf '%s\\n' "$@" > "$TEST_CURL_ARGS"
-if [ "$TEST_DOWNLOAD_FAIL" = 1 ]; then exit 22; fi
+if [ "$TEST_DOWNLOAD_FAIL" = 1 ]; then echo "download failed $HTTPS_PROXY $*" >&2; exit 22; fi
 if [ "$TEST_EMPTY" = 1 ]; then exit 0; fi
 cat <<'CHILD'
-printf 'CHILD:%s|%s|%s\\n' "$DK_INSTALLER_BASE_URL" "$DK_ALLOW_V1_FALLBACK" "$DK_DATAWAY"
+printf '%s' "$DK_INSTALLER_BASE_URL|$DK_ALLOW_V1_FALLBACK|$DK_DATAWAY" > "$TEST_CHILD_STATE"
+printf 'CHILD:%s|%s|%s|%s\\n' "$DK_INSTALLER_BASE_URL" "$DK_ALLOW_V1_FALLBACK" "$DK_DATAWAY" "$DK_GIT_URL"
 exit "${TEST_CHILD_EXIT:-0}"
 CHILD
 ''',
@@ -41,11 +42,13 @@ CHILD
                    if not k.startswith('DK_') and not k.lower().endswith('_proxy')}
             env.update(PATH=str(root) + ':' + os.environ['PATH'],
                        OSTYPE='linux-gnu', TEST_KERNEL=kernel,
-                       TEST_CURL_ARGS=str(root / 'curl-args'))
+                       TEST_CHILD_STATE=str(root / 'child-state'), TEST_CURL_ARGS=str(root / 'curl-args'))
             env.update(variables)
             result = subprocess.run(['bash', str(root / 'install.sh')],
                                     env=env, cwd=root, capture_output=True, text=True)
             args = (root / 'curl-args').read_text() if (root / 'curl-args').exists() else ''
+            if 'TEST_EXPECT_CHILD' in variables:
+                self.assertEqual((root / 'child-state').read_text(), variables['TEST_EXPECT_CHILD'])
             return result, args
 
     def test_disabled(self):
@@ -66,17 +69,34 @@ CHILD
             for status in ('0', '7'):
                 result, args = self.run_script(
                     DK_ALLOW_V1_FALLBACK='1', DK_INSTALLER_BASE_URL=source,
-                    DK_DATAWAY='https://dataway.example?token=test', TEST_CHILD_EXIT=status)
+                    DK_DATAWAY='https://dataway.example?token=test', TEST_CHILD_EXIT=status,
+                    TEST_EXPECT_CHILD=source.rstrip('/').removesuffix('/datakit-v2') + '/datakit|1|https://dataway.example?token=test')
                 v1 = source.rstrip('/').removesuffix('/datakit-v2') + '/datakit'
                 self.assertEqual(result.returncode, int(status), result.stderr)
                 self.assertIn(v1 + '/install.sh', args)
-                self.assertIn('CHILD:' + v1 + '|1|https://dataway.example?token=test', result.stdout)
+                self.assertNotIn('token=test', result.stdout + result.stderr)
                 self.assertNotIn('CONTINUE', result.stdout)
+
+    def test_mirror_token(self):
+        base = 'https://mirror.example/datakit-v2?token=fixture-download-token'
+        for failure, status in [('0', 0), ('1', 22)]:
+            result, args = self.run_script(DK_INSTALLER_BASE_URL=base, DK_ALLOW_V1_FALLBACK='1',
+                                           TEST_DOWNLOAD_FAIL=failure)
+            self.assertEqual(result.returncode, status)
+            self.assertIn('https://mirror.example/datakit/install.sh?token=fixture-download-token', args)
+            self.assertNotIn('fixture-download-token', result.stdout + result.stderr)
 
     def test_default_source(self):
         result, args = self.run_script(DK_ALLOW_V1_FALLBACK='1')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('https://release.example/datakit/install.sh', args)
+        self.assertIn('CHILD:', result.stdout)
+
+    def test_private_git_url(self):
+        result, _ = self.run_script(DK_ALLOW_V1_FALLBACK='1', TEST_CHILD_EXIT='7',
+                                    DK_GIT_URL='https://git.example/config?token=fixture-git-token')
+        self.assertEqual(result.returncode, 7)
+        self.assertNotIn('fixture-git-token', result.stdout + result.stderr)
 
     def test_download_errors(self):
         for variables, status in (({'TEST_DOWNLOAD_FAIL': '1'}, 22), ({'TEST_EMPTY': '1'}, 1)):
@@ -111,6 +131,13 @@ CHILD
                 self.assertIn('-x\n' + expected + '\n', args)
             else:
                 self.assertNotIn('-x\n', args)
+
+    def test_proxy_credentials(self):
+        proxy = 'http://fixture-user:fixture-password@proxy.example'
+        result, args = self.run_script(DK_ALLOW_V1_FALLBACK='1', HTTPS_PROXY=proxy, TEST_DOWNLOAD_FAIL='1')
+        self.assertEqual(result.returncode, 22)
+        self.assertIn(proxy, args)
+        self.assertNotIn('fixture-password', result.stdout + result.stderr)
 
     def test_nginx_proxy(self):
         result, args = self.run_script(DK_ALLOW_V1_FALLBACK='1',

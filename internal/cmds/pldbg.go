@@ -119,7 +119,7 @@ func pipelineDebugger(cat point.Category, plname, ns, txt string, isPt, table, d
 	)
 
 	switch cat { //nolint:exhaustive
-	case point.Logging:
+	case point.Logging, point.SecurityLogging:
 		fieldsSrc := map[string]any{constants.FieldMessage: txt}
 		kvs := point.NewKVs(fieldsSrc)
 		opt := append(point.DefaultLoggingOptions(), point.WithTime(time.Now()))
@@ -231,13 +231,13 @@ func plScriptTmpStore(category point.Category) (*manager.ScriptStore, map[string
 	{ // default
 		ns := constants.NSDefault
 		plPath := filepath.Join(datakit.InstallDir, "pipeline")
-		scripts, _ := manager.ReadWorkspaceScripts(plPath)
+		scripts := plval.ReadWorkspaceScripts(plPath)
 		errs[ns] = store.UpdateScriptsWithNS(ns, scripts[category], nil)
 	}
 	{ // gitrepo
 		ns := constants.NSGitRepo
 		plPath := filepath.Join(datakit.GitReposRepoFullPath, "pipeline")
-		scripts, _ := manager.ReadWorkspaceScripts(plPath)
+		scripts := plval.ReadWorkspaceScripts(plPath)
 		errs[ns] = store.UpdateScriptsWithNS(ns, scripts[category], nil)
 	}
 	{ // remote

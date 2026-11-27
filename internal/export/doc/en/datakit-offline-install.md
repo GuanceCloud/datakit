@@ -6,12 +6,7 @@ In some cases, the target machine does not have a public access exit, so you can
 
 ## Required signature files {#artifact-signatures}
 
-When using a signature-aware installer, offline transfers and mirrors must carry DataKit/Upgrader packages together with `<artifact-name>.manifest` and `<artifact-name>.manifest.sig`. `installer --download-only` verifies and saves these packages and both sidecars, and downloads `data.tar.gz` without requiring a signature. APM launcher and Java/PHP resources also do not require signatures.
-
-Continue listing only the packages in `--srcs`, not the sidecars. If `datakit.tar.gz` is renamed to `.datakit.tar.gz`, rename its sidecars to `.datakit.tar.gz.manifest` and `.datakit.tar.gz.manifest.sig` without editing their contents. The installer checks offline artifacts before stopping services and verifies them again immediately before extraction, rejecting DataKit/Upgrader packages with missing signatures, modified content, or mismatched versions or platforms. Unsigned resource archives cannot overwrite DataKit/Upgrader programs.
-
-Obtain and authenticate the initial installer through a trusted channel. Copying an installer, public key, and signatures from the same untrusted mirror does not establish initial trust. See [installation artifact verification](datakit-install.md#artifact-verification) for the security boundaries.
-
+The installer verifies DataKit and Upgrader automatically. Starting with 2.20.0, the offline bundle includes the required `.manifest` and `.manifest.sig` files. Obtain the installer or bundle from the official source and transfer it through a trusted channel. Private mirrors must also carry the signature files. See [installation artifact verification](datakit-install.md#artifact-verification).
 
 ## Agent Installation {#install-via-proxy}
 
@@ -122,88 +117,51 @@ There are two strategies to choose from for full offline installation:
 
 ### Simple Mode {#offline-simple}
 
-The address of the following files can be downloaded through wget and other download tools, or directly enter the corresponding URL to download in the browser.
+{{ $source := "datakit" }}{{ if .VersionAtLeast "2.0.0" }}{{ $source = "datakit-v2" }}{{ end }}
+{{if .VersionAtLeast "2.20.0"}}
 
-> **Installing DataKit 1.x:** The download links in this section point to the DataKit `2.x` `/datakit-v2/` path by default. To install DataKit `1.x`, replace `/datakit-v2/` with `/datakit/` in the URLs. The static resource domain in each URL is rendered for the current documentation brand.
-
-???+ note
-
-    When downloading from Safari browser, the suffix name may be different (for example, downloading the `. tar.gz ` file to `. tar `), which will cause the installation to fail. It is recommended to download with Chrome browser. 
-
-- Download the packet [data.tar.gz](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/data.tar.gz) first, which is the same for every platform.
-
-- Then download more installers as below:
+On any computer with internet access, download the ZIP for the target machine (available since 2.20.0). Transfer it to the offline machine, extract it, and run the commands below from the extracted directory.
 
 === "Linux"
 
-    - **X86 32 bit**
-        - [`Installer`](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/installer-linux-386){:target="_blank"}
-        - [`DataKit`](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit-linux-386-{{ .Version }}.tar.gz){:target="_blank"}
-        - [`DataKit-Lite`](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit_lite-linux-386-{{ .Version }}.tar.gz){:target="_blank"}
-        - [`Upgrader`](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/dk_upgrader-linux-386-{{ .Version }}.tar.gz){:target="_blank"}
-
-    - **X86 64 bit**
-        - [`Installer`](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/installer-linux-amd64){:target="_blank"}
-        - [`DataKit`](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit-linux-amd64-{{ .Version }}.tar.gz){:target="_blank"}
-        - [`DataKit-Lite`](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit_lite-linux-amd64-{{ .Version }}.tar.gz){:target="_blank"}
-        - [`Upgrader`](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/dk_upgrader-linux-amd64-{{ .Version }}.tar.gz){:target="_blank"}
-        - [`APM Auto Instrumentation`](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit-apm-inject-linux-amd64-{{ .Version }}.tar.gz){:target="_blank"}
-
-    - **Arm 32 bit**
-        - [`Installer`](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/installer-linux-arm){:target="_blank"}
-        - [`DataKit`](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit-linux-arm-{{ .Version }}.tar.gz){:target="_blank"}
-        - [`DataKit-Lite`](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit_lite-linux-arm-{{ .Version }}.tar.gz){:target="_blank"}
-        - [`Upgrader`](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/dk_upgrader-linux-arm-{{ .Version }}.tar.gz){:target="_blank"}
-
-    - **Arm 64 bit**
-        - [`Installer`](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/installer-linux-arm64){:target="_blank"}
-        - [`DataKit`](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit-linux-arm64-{{ .Version }}.tar.gz){:target="_blank"}
-        - [`DataKit-Lite`](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit_lite-linux-arm64-{{ .Version }}.tar.gz){:target="_blank"}
-        - [`Upgrader`](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/dk_upgrader-linux-arm64-{{ .Version }}.tar.gz){:target="_blank"}
-        - [`APM Auto Instrumentation`](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit-apm-inject-linux-arm64-{{ .Version }}.tar.gz){:target="_blank"}
+    - **x86-64** · [Standard](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit-offline-linux-amd64-{{.Version}}.zip) · [Lite](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit_lite-offline-linux-amd64-{{.Version}}.zip) · [ELinker](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit_elinker-offline-linux-amd64-{{.Version}}.zip)
+    - **x86-32** · [Standard](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit-offline-linux-386-{{.Version}}.zip) · [Lite](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit_lite-offline-linux-386-{{.Version}}.zip) · [ELinker](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit_elinker-offline-linux-386-{{.Version}}.zip)
+    - **ARM64** · [Standard](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit-offline-linux-arm64-{{.Version}}.zip) · [Lite](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit_lite-offline-linux-arm64-{{.Version}}.zip) · [ELinker](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit_elinker-offline-linux-arm64-{{.Version}}.zip)
+    - **ARM32** · [Standard](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit-offline-linux-arm-{{.Version}}.zip) · [Lite](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit_lite-offline-linux-arm-{{.Version}}.zip) · [ELinker](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit_elinker-offline-linux-arm-{{.Version}}.zip)
 
 === "Windows"
 
-    For Windows, only X86 is available.
+    - **x86-64** · [Standard](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit-offline-windows-amd64-{{.Version}}.zip) · [Lite](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit_lite-offline-windows-amd64-{{.Version}}.zip) · [ELinker](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit_elinker-offline-windows-amd64-{{.Version}}.zip)
+    - **x86-32** · [Standard](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit-offline-windows-386-{{.Version}}.zip) · [Lite](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit_lite-offline-windows-386-{{.Version}}.zip) · [ELinker](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit_elinker-offline-windows-386-{{.Version}}.zip)
 
-    - **32 bit**
-        - [`Installer`](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/installer-windows-386.exe){:target="_blank"}
-        - [`DataKit`](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit-windows-386-{{ .Version }}.tar.gz){:target="_blank"}
-        - [`DataKit-Lite`](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit_lite-windows-386-{{ .Version }}.tar.gz){:target="_blank"}
-        - [`Upgrader`](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/dk_upgrader-windows-386-{{ .Version }}.tar.gz){:target="_blank"}
+=== "macOS"
 
-    - **64 bit**
-        - [`Installer`](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/installer-windows-amd64.exe){:target="_blank"}
-        - [`DataKit`](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit-windows-amd64-{{ .Version }}.tar.gz){:target="_blank"}
-        - [`DataKit-Lite`](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit_lite-windows-amd64-{{ .Version }}.tar.gz){:target="_blank"}
-        - [`Upgrader`](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/dk_upgrader-windows-amd64-{{ .Version }}.tar.gz){:target="_blank"}
+    - **Intel** · [Standard](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit-offline-darwin-amd64-{{.Version}}.zip) · [Lite](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit_lite-offline-darwin-amd64-{{.Version}}.zip) · [ELinker](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit_elinker-offline-darwin-amd64-{{.Version}}.zip)
+    - **Apple Silicon** · [Standard](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit-offline-darwin-arm64-{{.Version}}.zip) · [Lite](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit_lite-offline-darwin-arm64-{{.Version}}.zip) · [ELinker](https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit_elinker-offline-darwin-arm64-{{.Version}}.zip)
 
-After downloading, you should have a few files as below (*[OS-ARCH]* here refers to the platform-specific installation package):
+For earlier versions, use the matching installer with `--download-only`. The installer is under `/datakit/` for 1.x and `/datakit-v2/` for 2.x.
 
-- *datakit-[OS-ARCH]-{{.Version}}.tar.gz*
-- *dk_upgrader-[OS-ARCH]-{{.Version}}.tar.gz*
-- *installer-[OS-ARCH]` or `installer-[OS-ARCH].exe*
-- *data.tar.gz*
-- *datakit-apm-inject-[OS-ARCH]-{{.Version}}.tar.gz*
+{{else}}
 
-Copy these files to the corresponding machine (via USB flash drive or `scp` and other commands).
+Download the matching installer on an internet-connected machine with the same OS and architecture as the target. For other architectures, replace `amd64` in the URL. [Linux x86-64](https://static.<<<custom_key.brand_main_domain>>>/{{ $source }}/installer-linux-amd64-{{.Version}}) · [Windows x86-64](https://static.<<<custom_key.brand_main_domain>>>/{{ $source }}/installer-windows-amd64-{{.Version}}.exe)
 
-???+ note
+Save the installer as `installer-linux-amd64` or `installer-windows-amd64.exe`, run it from that directory with `--download-only`, and copy the directory to the offline machine. Add `--lite=true` or `--elinker=true` for those editions.
 
-    It is crucial to download each of these files completely. They may not be reusable between different versions. For example, the installer program behaves differently across various DataKit versions because it may adjust the default configurations of DataKit, which can have varying degrees of additions and deletions. It is best to use the installer program corresponding to version 1.2.3 of DataKit for the installation or upgrade of DataKit 1.2.3.
+{{end}}
+
+The install and upgrade commands use the x86-64 Standard edition. Use `darwin` for macOS and substitute the filenames in the directory for other architectures or editions.
+
+For APM auto-instrumentation, place the optional package in the same directory and add its filename to `--srcs` when installing. [Linux x86-64](https://static.<<<custom_key.brand_main_domain>>>/{{ $source }}/datakit-apm-inject-linux-amd64-{{.Version}}.tar.gz) · [Linux ARM64](https://static.<<<custom_key.brand_main_domain>>>/{{ $source }}/datakit-apm-inject-linux-arm64-{{.Version}}.tar.gz)
 
 #### Installation {#simple-install}
 
-> If you are performing an offline install of the lite version of DataKit, you need to specify the installation package with a `_lite` suffix, such as *datakit_lite-linux-amd64-{{.Version}}.tar.gz*.
-
-
-=== "Linux"
+=== "Linux/macOS"
 
     To run with root privileges:
     
     ```shell
     chmod +x installer-linux-amd64
-    ./installer-linux-amd64 --offline --dataway "https://openway.<<<custom_key.brand_main_domain>>>?token=<YOUR-TOKEN>" --srcs datakit-linux-amd64-{{ .Version }}.tar.gz,dk_upgrader-linux-amd64-{{ .Version }}.tar.gz,data.tar.gz
+    ./installer-linux-amd64 --offline --dataway "https://openway.<<<custom_key.brand_main_domain>>>?token=<YOUR-TOKEN>" --srcs datakit-linux-amd64-{{ .Version }}.tar.gz,dk_upgrader-linux-amd64{{if .VersionAtLeast "2.17.0"}}-{{.Version}}{{end}}.tar.gz,data.tar.gz
     ```
 
 === "Windows"
@@ -211,14 +169,12 @@ Copy these files to the corresponding machine (via USB flash drive or `scp` and 
     You need to run the Powershell with administrator privileges to execute:
     
     ```powershell
-    .\installer-windows-amd64.exe --offline --dataway "https://openway.<<<custom_key.brand_main_domain>>>?token=<YOUR-TOKEN>" --srcs datakit-windows-amd64-{{.Version}}.tar.gz,dk_upgrader-windows-amd64-{{.Version}}.tar.gz,data.tar.gz
+    .\installer-windows-amd64.exe --offline --dataway "https://openway.<<<custom_key.brand_main_domain>>>?token=<YOUR-TOKEN>" --srcs datakit-windows-amd64-{{.Version}}.tar.gz,dk_upgrader-windows-amd64{{if .VersionAtLeast "2.17.0"}}-{{.Version}}{{end}}.tar.gz,data.tar.gz
     ```
 
 #### Upgrade {#simple-upgrade}
 
-> If you are performing an offline upgrade of the lite version of DataKit, you need to specify the installation package with a `_lite` suffix, such as `datakit_lite-linux-amd64-{{.Version}}.tar.gz`.
-
-=== "Linux"
+=== "Linux/macOS"
 
     To run with root privileges:
 
@@ -235,21 +191,11 @@ Copy these files to the corresponding machine (via USB flash drive or `scp` and 
     .\installer-windows-amd64.exe --offline --upgrade --srcs datakit-windows-amd64-{{.Version}}.tar.gz,data.tar.gz
     ```
 
-???+ tip "How to Specify More Configuration Parameters for Offline Installation"
-
-    During online installation, we can specify some default parameters through [environment variables `DK_XXX=YYY`](datakit-install.md#extra-envs). These default parameters actually take effect through the *install.sh* script (on Windows, it's *install.ps1*). However, these environment variables are ineffective for the installation program *installer-xxx*. We can only use the command-line arguments of *installer-xxx* to add these options. By using the following command, we can find out the parameters supported by the installation program:
-
-    ```shell
-    ./installer-linux-amd64 --help
-    ```
-
-    For example, the Dataway address we specified above is set through the `--dataway` option. Additionally, these extra command-line parameter settings are only effective in installation mode and do not take effect in offline upgrade mode.
-
 ### Fully Managed Mode {#offline-advanced}
 
 Fully Managed Mode refers to building a file server within the user's internal network, hosting all public CDN installation packages in the user's local environment to replace the functionality of the public CDN.
 
-> **Installing DataKit 1.x:** The public download examples in this section synchronize the DataKit `2.x` `/datakit-v2/` path by default. To synchronize and install DataKit `1.x`, replace `/datakit-v2/` with `/datakit/` in the public URLs. The local Nginx directory can use any name and does not need to match the public path. The static resource domain in each URL is rendered for the current documentation brand.
+Use the versioned scripts for installation and for upgrades to a specific release. The public directory is `/datakit/` for 1.x and `/datakit-v2/` for 2.x. You can choose the local Nginx directory name.
 
 Currently, DataKit's installation address is a public network address, and all binary data as well as installation scripts are downloaded from the CDN site static.<<<custom_key.brand_main_domain>>>. For machines that cannot access this site, a file server can be deployed within the internal network to replace the static.<<<custom_key.brand_main_domain>>> site.
 
@@ -303,7 +249,7 @@ nginx -t        # test configuration
 nginx -s reload # reload configuration
 ```
 
-- Download the files to the */datakit* directory where the Nginx server is located, taking wget downloading the Linux AMD64 platform installation package as an example:
+- The example downloads Linux and Windows artifacts to */datakit* on the Nginx server. For macOS, also mirror the Darwin installer, DataKit, and Upgrader for the target architecture, with their signature files where applicable.
 
 ???- Info "Download packages"
 
@@ -314,49 +260,59 @@ nginx -s reload # reload configuration
     
     mkdir -p /datakit
     mkdir -p /datakit/apm_lib
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/install.sh  # for Linux
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/install.ps1 # for Windows
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/version
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/data.tar.gz
+    base_url="https://static.<<<custom_key.brand_main_domain>>>/{{ $source }}"
+    download_artifact() {
+      local url="$base_url/$1"
+      wget -N -P /datakit "$url"{{if .VersionAtLeast "2.19.0"}} "$url.manifest" "$url.manifest.sig"{{end}} || exit 1
+    }
+
+    download_artifact install-{{.Version}}.sh
+    download_artifact install-{{.Version}}.ps1
+    wget -N -P /datakit "$base_url/data.tar.gz" || exit 1
     
     # linux-amd64
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/installer-linux-amd64-{{.Version}}
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit-linux-amd64-{{.Version}}.tar.gz
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit_lite-linux-amd64-{{.Version}}.tar.gz
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/dk_upgrader-linux-amd64-{{.Version}}.tar.gz
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit-apm-inject-linux-amd64-{{.Version}}.tar.gz
+    download_artifact installer-linux-amd64-{{.Version}}
+    download_artifact datakit-linux-amd64-{{.Version}}.tar.gz
+    download_artifact datakit_lite-linux-amd64-{{.Version}}.tar.gz
+    download_artifact dk_upgrader-linux-amd64{{if .VersionAtLeast "2.17.0"}}-{{.Version}}{{end}}.tar.gz
+    wget -P /datakit "$base_url/datakit-apm-inject-linux-amd64-{{.Version}}.tar.gz"
     
     # linux-386
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/installer-linux-386-{{.Version}}
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit-linux-386-{{.Version}}.tar.gz
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit_lite-linux-386-{{.Version}}.tar.gz
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/dk_upgrader-linux-386-{{.Version}}.tar.gz
+    download_artifact installer-linux-386-{{.Version}}
+    download_artifact datakit-linux-386-{{.Version}}.tar.gz
+    download_artifact datakit_lite-linux-386-{{.Version}}.tar.gz
+    download_artifact dk_upgrader-linux-386{{if .VersionAtLeast "2.17.0"}}-{{.Version}}{{end}}.tar.gz
     
     # linux-arm64
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/installer-linux-arm64-{{.Version}}
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit-linux-arm64-{{.Version}}.tar.gz
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit_lite-linux-arm64-{{.Version}}.tar.gz
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/dk_upgrader-linux-arm64-{{.Version}}.tar.gz
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit-apm-inject-linux-arm64-{{.Version}}.tar.gz
+    download_artifact installer-linux-arm64-{{.Version}}
+    download_artifact datakit-linux-arm64-{{.Version}}.tar.gz
+    download_artifact datakit_lite-linux-arm64-{{.Version}}.tar.gz
+    download_artifact dk_upgrader-linux-arm64{{if .VersionAtLeast "2.17.0"}}-{{.Version}}{{end}}.tar.gz
+    wget -P /datakit "$base_url/datakit-apm-inject-linux-arm64-{{.Version}}.tar.gz"
     
     # linux-arm
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/installer-linux-arm-{{.Version}}
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit-linux-arm-{{.Version}}.tar.gz
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit_lite-linux-arm-{{.Version}}.tar.gz
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/dk_upgrader-linux-arm-{{.Version}}.tar.gz
+    download_artifact installer-linux-arm-{{.Version}}
+    download_artifact datakit-linux-arm-{{.Version}}.tar.gz
+    download_artifact datakit_lite-linux-arm-{{.Version}}.tar.gz
+    download_artifact dk_upgrader-linux-arm{{if .VersionAtLeast "2.17.0"}}-{{.Version}}{{end}}.tar.gz
     
     # windows-amd64
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/installer-windows-amd64-{{.Version}}.exe
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit-windows-amd64-{{.Version}}.tar.gz
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit_lite-windows-amd64-{{.Version}}.tar.gz
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/dk_upgrader-windows-amd64-{{.Version}}.tar.gz
+    download_artifact installer-windows-amd64-{{.Version}}.exe
+    download_artifact datakit-windows-amd64-{{.Version}}.tar.gz
+    download_artifact datakit_lite-windows-amd64-{{.Version}}.tar.gz
+    download_artifact dk_upgrader-windows-amd64{{if .VersionAtLeast "2.17.0"}}-{{.Version}}{{end}}.tar.gz
     
     # windows-386
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/installer-windows-386-{{.Version}}.exe
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit-windows-386-{{.Version}}.tar.gz
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/datakit_lite-windows-386-{{.Version}}.tar.gz
-    wget -P /datakit https://static.<<<custom_key.brand_main_domain>>>/datakit-v2/dk_upgrader-windows-386-{{.Version}}.tar.gz
+    download_artifact installer-windows-386-{{.Version}}.exe
+    download_artifact datakit-windows-386-{{.Version}}.tar.gz
+    download_artifact datakit_lite-windows-386-{{.Version}}.tar.gz
+    download_artifact dk_upgrader-windows-386{{if .VersionAtLeast "2.17.0"}}-{{.Version}}{{end}}.tar.gz
     
+    # For automatic upgrades, uncomment these lines only when the CDN version matches the mirrored release.
+    # download_artifact install.sh
+    # download_artifact install.ps1
+    # download_artifact version
+
     wget -P /datakit/apm_lib https://static.<<<custom_key.brand_main_domain>>>/dd-image/dd-java-agent.jar
     
     # Optional resource: for RUM sourcemap
@@ -397,19 +353,16 @@ Confirm that `http://[Nginx-Server]:8080/datakit/dk_upgrader-linux-amd64.tar.gz`
 
 #### Install {#advance-install}
 
-On the intranet machine, point it to the Nginx file server by setting `DK_INSTALLER_BASE_URL`:
+On the intranet machine, replace the example Nginx address and DataWay token with your own values.
 
 <!-- markdownlint-disable MD046 MD034 -->
 === "Linux/Mac"
 
     ```shell
-{{ InstallCmd 4
-(.WithPlatform "unix")
-(.WithSourceURL "${DK_INSTALLER_BASE_URL}")
-(.WithEnvs "DK_INSTALLER_BASE_URL" "http://[Nginx-Server]:8080/datakit")
-(.WithEnvs "HTTPS_PROXY" "http://1.2.3.4:9530")
-(.WithProxy true)
-}}
+    export DK_INSTALLER_BASE_URL="http://nginx.example:8080/datakit"
+    export HTTPS_PROXY="http://1.2.3.4:9530"
+    curl -fL "$DK_INSTALLER_BASE_URL/install-{{.Version}}.sh" -o install-{{.Version}}.sh &&
+      DK_DATAWAY="https://openway.<<<custom_key.brand_main_domain>>>?token=<TOKEN>" bash install-{{.Version}}.sh
     ```
 
 === "Windows"
@@ -417,9 +370,10 @@ On the intranet machine, point it to the Nginx file server by setting `DK_INSTAL
     ```powershell
 {{ InstallCmd 4
 (.WithPlatform "windows")
-(.WithSourceURL "${DK_INSTALLER_BASE_URL}")
-(.WithEnvs "HTTPS_PROXY" "1.2.3.4:9530")
-(.WithEnvs "DK_INSTALLER_BASE_URL" "http://[Nginx-Server]:8080/datakit")
+(.WithEnvs "HTTPS_PROXY" "http://1.2.3.4:9530")
+(.WithEnvs "DK_INSTALLER_BASE_URL" "http://nginx.example:8080/datakit")
+(.WithSourceURL "$env:DK_INSTALLER_BASE_URL")
+(.WithVersion (printf "-%s" .Version))
 }}
     ```
 
@@ -429,20 +383,26 @@ So far, the offline installation is complete. Note that HTTPS_PROXY is additiona
 
 #### Upgrade {#advance-upgrade}
 
-If there is a new version of DataKit, you can download it as above and execute the following command to upgrade:
+After mirroring the target release, run the following command on the intranet machine.
 
 === "Linux/Mac"
 
     ```shell
-    DK_INSTALLER_BASE_URL="http://<nginxServer>:8080/datakit" \
-{{ InstallCmd 4 (.WithPlatform "unix") (.WithUpgrade true) (.WithSourceURL "${DK_INSTALLER_BASE_URL}") }}
+    export DK_INSTALLER_BASE_URL="http://nginx.example:8080/datakit"
+    curl -fL "$DK_INSTALLER_BASE_URL/install-{{.Version}}.sh" -o install-{{.Version}}.sh &&
+      DK_UPGRADE=1 bash install-{{.Version}}.sh
     ```
 
 === "Windows"
 
     ```powershell
-    $env:DK_INSTALLER_BASE_URL="http://<nginxServer>:8080/datakit";
-{{ InstallCmd 4 (.WithPlatform "windows") (.WithUpgrade true) (.WithSourceURL "${DK_INSTALLER_BASE_URL}") }}
+{{ InstallCmd 4
+(.WithPlatform "windows")
+(.WithUpgrade true)
+(.WithEnvs "DK_INSTALLER_BASE_URL" "http://nginx.example:8080/datakit")
+(.WithSourceURL "$env:DK_INSTALLER_BASE_URL")
+(.WithVersion (printf "-%s" .Version))
+}}
     ```
 
 ## Kubernetes Offline Deployment {#k8s-offline}

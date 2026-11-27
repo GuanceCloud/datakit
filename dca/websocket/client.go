@@ -136,6 +136,12 @@ const (
 	StatusRestarting DataKitStatus = "restarting"
 )
 
+const (
+	// MaxLogPageBytes and MaxLogPageLines bound the lines-v2 log snapshot.
+	MaxLogPageBytes = 4 << 20
+	MaxLogPageLines = 1000
+)
+
 var l = logger.DefaultSLogger("dca_websocket")
 
 // WebsocketMessage is the message format.
@@ -246,6 +252,7 @@ type Client struct {
 	sync.RWMutex
 	actionQueue       chan queuedAction
 	tlsConfig         *tls.Config
+	agentToken        string
 	conn              *websocket.Conn
 	l                 *logger.Logger
 	websocketAddress  string
@@ -638,6 +645,12 @@ const dialTimeout = 10 * time.Second
 // Dial opens a connection using this client's TLS policy, without changing the
 // global dialer. Log sub-connections must use this too, including private CAs.
 func (c *Client) Dial(header http.Header) (*websocket.Conn, *http.Response, error) {
+	if c.agentToken != "" {
+		if header = header.Clone(); header == nil {
+			header = make(http.Header)
+		}
+		header.Set("Authorization", "Bearer "+c.agentToken)
+	}
 	config := c.tlsConfig
 	if config == nil {
 		// Preserve the existing DCA self-signed certificate compatibility.

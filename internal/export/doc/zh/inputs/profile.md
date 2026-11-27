@@ -26,7 +26,7 @@ Profile 支持采集使用 Java, Python 和 Go 等不同语言环境下应用程
 目前 DataKit 采集 profiling 数据有两种方式：
 
 - 推送方式：需要开启 DataKit Profile 服务，由客户端向 DataKit 主动推送数据
-- 拉取方式：目前仅 [Go](profile-go.md) 支持，可配置静态 endpoint 或 [Kubernetes Pod 自动发现](profile-go.md#kubernetes-discovery)。大型 heap 的规则级预算、资源限制和灰度步骤见 [配置与验证](profile-go.md#kubernetes-large-heap)。
+- 拉取方式：目前仅 [Go](profile-go.md) 支持，可配置静态 endpoint 或 [Kubernetes Pod 自动发现](profile-go.md#kubernetes-discovery)。大型 heap 的原始快照、资源限制和迁移步骤见 [配置与验证](profile-go.md#kubernetes-large-heap)。
 
 ### 采集器配置 {#input-config}
 

@@ -19,10 +19,23 @@ import (
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/logtail/fileprovider"
 )
 
+func TestTailerOptionsUpdateKeepsLatest(t *testing.T) {
+	tailer := newLoopTestTailer(false)
+	for i := range 20 {
+		require.NoError(t, tailer.UpdateOptions([]Option{WithSource(fmt.Sprintf("source-%d", i))}))
+	}
+	select {
+	case opts := <-tailer.updates.pending:
+		require.Equal(t, "source-19", buildConfig(opts).source)
+	default:
+		t.Fatal("latest options were not queued")
+	}
+}
+
 func newLoopTestTailer(shortScanEnabled bool) *Tailer {
 	return &Tailer{
 		shutdownChan:      make(chan struct{}),
-		updateChan:        make(chan []Option, 1),
+		updates:           optionUpdates{pending: make(chan []Option, 1)},
 		fileWatcher:       fileprovider.NewNopInotify(),
 		shortScanEnabled:  shortScanEnabled,
 		log:               logger.SLogger("tailer/test"),

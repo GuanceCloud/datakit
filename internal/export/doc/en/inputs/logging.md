@@ -26,6 +26,8 @@ This document focuses on local disk log collection and Socket log collection:
 
 ### Collector Configuration {#input-config}
 
+For files and sockets, `output_categories` defaults to `["logging"]`. Use `["security_logging"]` for security logs only, or list both categories for dual writes. Only `logging` uses `storage_index`.
+
 <!-- markdownlint-disable MD046 -->
 === "Host deployment"
 

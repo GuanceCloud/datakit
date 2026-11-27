@@ -21,7 +21,7 @@ import (
 
 func TestFleetRegistrationAndRecovery(t *testing.T) {
 	db := withTestDatakitDB(t)
-	replaceManagerState(t, make(chan *Client, 2048), make(chan *Client, 2048), map[string]*Client{}, map[string]chan *websocket.Conn{})
+	replaceManagerState(t, make(chan *Client, 2048), make(chan *Client, 2048), map[string]*Client{}, map[string]*pendingWebsocketConn{})
 	previousTimeout := sessionReadTimeout
 	sessionReadTimeout = 90 * time.Second
 	defer func() { sessionReadTimeout = previousTimeout }()

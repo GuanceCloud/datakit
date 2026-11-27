@@ -1068,6 +1068,26 @@ ORDER BY
 	order by total_worker_time/1000 Desc
 `
 
+	sqlServerDiscoverDatabases = `
+SELECT name AS database_name
+FROM sys.databases
+WHERE state = 0 AND HAS_DBACCESS(name) = 1
+`
+
+	sqlServerDatabaseStats = `
+SELECT
+    'sqlserver_database_stats' AS measurement,
+    name AS database_name,
+    state_desc AS database_status,
+    recovery_model_desc AS recovery_model,
+    CAST(user_access AS int) AS user_access,
+    CAST(state AS int) AS database_state,
+    CAST(is_sync_with_backup AS int) AS is_sync_with_backup,
+    CAST(is_read_only AS int) AS is_read_only,
+    CAST(is_in_standby AS int) AS is_in_standby
+FROM sys.databases
+`
+
 	sqlServerDatabaseSize = `
 	with fs
 	as

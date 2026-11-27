@@ -33,6 +33,7 @@ import (
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/downloader"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/httpapi"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/httpcli"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/sensitive"
 	dkservice "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/service"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/version"
 )
@@ -59,6 +60,9 @@ type upgradeOptions struct {
 }
 
 type upgradeOpt func(*upgradeOptions)
+
+// The signed Bash and PowerShell templates declare this prefix on their first line.
+const mirrorQueryHeader = "# dk_upgrader: supports mirror query parameters"
 
 var checkOSCompatibility = isHostV2Compatible
 
@@ -104,24 +108,23 @@ func (u *upgraderImpl) upgrade(opts ...upgradeOpt) error {
 
 	defer u.upgradeStatus.Store(statusNoUpgrade)
 
-	var (
-		dkv         *pingInfo
-		err         error
-		baseURL     = "https://" + cmds.StaticCDN
-		upToDate    = false
-		downloadURL = ""
-		scriptBase  = ""
-	)
-
-	if u.c.InstallerBaseURL != "" {
-		baseURL = u.c.InstallerBaseURL
+	rawBase := u.c.InstallerBaseURL
+	if rawBase == "" {
+		rawBase = "https://" + cmds.StaticCDN
+	}
+	baseURL, err := url.Parse(rawBase)
+	if err != nil {
+		return errors.New("invalid installer base URL")
+	}
+	// Older scripts append "/installer-..." to this directory themselves.
+	baseURL = baseURL.JoinPath(".")
+	mirrorPath := baseURL.EscapedPath()
+	if !strings.Contains(mirrorPath, "/datakit-v2") && !strings.HasSuffix(mirrorPath, "/datakit") {
+		baseURL = baseURL.JoinPath("datakit-v2")
 	}
 
-	if uo.force { // force upgrade/downgrade current DK version
-		dkv = &pingInfo{
-			Content: httpapi.Ping{}, // fake ping info
-		}
-	} else {
+	var dkv *pingInfo
+	if !uo.force {
 		dkv, err = u.fetchCurrentDKVersion()
 		if err != nil {
 			return uhttp.Errorf(httpapi.ErrUpgradeFailed, "get datakit version failed: %s", err.Error())
@@ -140,69 +143,39 @@ func (u *upgraderImpl) upgrade(opts ...upgradeOpt) error {
 			return uhttp.Errorf(httpapi.ErrUpgradeFailed, "unable to get online version: %s", err)
 		}
 
+		uo.version = onlineVer.VersionString
 		if !uo.force {
 			current := releaseSemver(dkv.Content.Version)
-			target := releaseSemver(onlineVer.VersionString)
+			target := releaseSemver(uo.version)
 			if !semver.IsValid(current) || !semver.IsValid(target) {
 				return fmt.Errorf("cannot compare current and signed release versions")
 			}
 			if semver.Compare(target, current) < 0 {
 				return fmt.Errorf("refusing automatic downgrade from %s to %s", dkv.Content.Version, onlineVer.VersionString)
 			}
-		}
-		uo.version = onlineVer.VersionString
-		scriptBase = baseURL
-
-		if uo.force {
-			downloadURL = onlineVer.DownloadURL
-		} else {
-			if onlineVer.Commit != dkv.Content.Commit ||
-				onlineVer.VersionString != dkv.Content.Version {
-				l.Infof("current version is %q, target online version is %q", dkv.Content.Version, onlineVer.VersionString)
-				downloadURL = onlineVer.DownloadURL
-			} else {
-				upToDate = true
+			if onlineVer.Commit == dkv.Content.Commit && uo.version == dkv.Content.Version {
+				return httpapi.ErrDKVersionUptoDate
 			}
+			l.Infof("current version is %q, target online version is %q", dkv.Content.Version, uo.version)
 		}
 	} else {
 		l.Infof("upgrade strategy: specified version %q provided", uo.version)
 
-		if uo.force {
-			downloadURL = cmds.CanonicalInstallBaseURL(baseURL)
-			scriptBase = downloadURL
-		} else {
-			// only check if version-string equal, user will not supply Git commit ID in API.
-			if dkv.Content.Version != uo.version {
-				l.Infof("current version is %q, specified version is %q", dkv.Content.Version, uo.version)
-				downloadURL = cmds.CanonicalInstallBaseURL(baseURL)
-				scriptBase = downloadURL
-			} else {
-				upToDate = true
+		if !uo.force {
+			if dkv.Content.Version == uo.version {
+				return httpapi.ErrDKVersionUptoDate
 			}
+			l.Infof("current version is %q, specified version is %q", dkv.Content.Version, uo.version)
 		}
 	}
 
-	if downloadURL == "" {
-		if upToDate {
-			l.Debugf("current version up-to-date according to base URL %s", baseURL)
-			return httpapi.ErrDKVersionUptoDate
-		} else {
-			l.Errorf("new version not found")
-			return uhttp.Errorf(httpapi.ErrUpgradeFailed, "can't get newer datakit version")
-		}
-	}
-
-	scriptFile, err := u.saveUpgradeScript(downloadURL, uo.version)
+	scriptFile, err := u.saveUpgradeScript(baseURL, uo.version)
 	if err != nil {
 		l.Errorf("unable to download upgrade script: %s", err.Error())
 		return err
 	}
 
-	if scriptBase == "" {
-		scriptBase = baseURL
-	}
-
-	if err := u.doUpgrade(scriptFile, scriptBase); err != nil {
+	if err := u.doUpgrade(scriptFile, baseURL.String()); err != nil {
 		// keep the script on failure: it is the first thing to look at when a
 		// customer reports a broken upgrade
 		l.Errorf("doUpgrade: %s, setup script kept at %s", err.Error(), scriptFile)
@@ -238,8 +211,7 @@ func removeUpgradeScript(scriptFile string) {
 	}
 }
 
-func (u *upgraderImpl) saveUpgradeScript(downloadURL, version string) (string, error) {
-	downloadURL = strings.TrimRight(downloadURL, "/ ")
+func (u *upgraderImpl) saveUpgradeScript(baseURL *url.URL, version string) (string, error) {
 	scriptExt := ".sh"
 
 	verSuffix := ""
@@ -248,11 +220,9 @@ func (u *upgraderImpl) saveUpgradeScript(downloadURL, version string) (string, e
 	}
 
 	if runtime.GOOS == datakit.OSWindows {
-		downloadURL = fmt.Sprintf("%s/install%s.ps1", downloadURL, verSuffix)
 		scriptExt = ".ps1"
-	} else {
-		downloadURL = fmt.Sprintf("%s/install%s.sh", downloadURL, verSuffix)
 	}
+	downloadURL := baseURL.JoinPath(url.PathEscape("install" + verSuffix + scriptExt)).String()
 
 	cli, err := u.artifactClient()
 	if err != nil {
@@ -264,6 +234,15 @@ func (u *upgraderImpl) saveUpgradeScript(downloadURL, version string) (string, e
 		return "", fmt.Errorf("verify upgrade script: %w", err)
 	}
 	defer verified.Close() //nolint:errcheck
+	if baseURL.RawQuery != "" {
+		var header [len(mirrorQueryHeader)]byte
+		if _, err := verified.ReadAt(header[:], 0); err != nil && err != io.EOF {
+			return "", fmt.Errorf("read upgrade script header: %w", err)
+		}
+		if string(header[:]) != mirrorQueryHeader {
+			return "", errors.New("target install script does not declare support for mirror query parameters; use a mirror URL without a query")
+		}
+	}
 	f, err := os.CreateTemp(u.c.InstallDir, "tmp-dk-upgrader-*"+scriptExt)
 	if err != nil {
 		return "", err
@@ -359,8 +338,7 @@ func (u *upgraderImpl) doUpgrade(scriptFile, installBaseURL string) error {
 	}
 
 	if installBaseURL != "" {
-		envs = append(envs, fmt.Sprintf("DK_INSTALLER_BASE_URL=%s",
-			strings.TrimRight(cmds.CanonicalInstallBaseURL(installBaseURL), "/")))
+		envs = append(envs, "DK_INSTALLER_BASE_URL="+installBaseURL)
 	}
 
 	cmd.Env = envs
@@ -373,21 +351,23 @@ func (u *upgraderImpl) doUpgrade(scriptFile, installBaseURL string) error {
 	}
 
 	err = cmd.Wait()
-	if x := stdout.String(); x != "" {
-		l.Infof("upgrade process stdout:\n%s\n", x)
+	out := sensitive.RedactLogString(stdout.String())
+	errOut := sensitive.RedactLogString(stderr.String())
+	if out != "" {
+		l.Infof("upgrade process stdout:\n%s\n", out)
 	}
 
-	if x := stderr.String(); x != "" {
-		l.Errorf("upgrade process stderr:\n%s\n", x)
+	if errOut != "" {
+		l.Errorf("upgrade process stderr:\n%s\n", errOut)
 	}
 
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
 			return fmt.Errorf("upgrade process exit abnormal: %s, err: %w, stdout:%s, stderr: %s",
-				ee.ProcessState.String(), ee, stdout.String(), stderr.String())
+				ee.ProcessState.String(), ee, out, errOut)
 		}
-		return fmt.Errorf("upgrade process execute fail: %w, stdout:%s, stderr: %s", err, stdout.String(), stderr.String())
+		return fmt.Errorf("upgrade process execute fail: %w, stdout:%s, stderr: %s", err, out, errOut)
 	}
 
 	return nil
@@ -396,17 +376,20 @@ func (u *upgraderImpl) doUpgrade(scriptFile, installBaseURL string) error {
 func formatUpgradeEnvsForLog(envs []string) string {
 	formatted := make([]string, 0, len(envs))
 	for _, env := range envs {
-		key, _, ok := strings.Cut(env, "=")
+		key, value, ok := strings.Cut(env, "=")
 		if !ok {
 			formatted = append(formatted, env)
 			continue
 		}
 
-		if isSensitiveEnvKey(key) {
+		if strings.EqualFold(key, "DK_DATAWAY") || isSensitiveEnvKey(key) {
 			formatted = append(formatted, key+"=******")
 			continue
 		}
 
+		if strings.EqualFold(key, "DK_INSTALLER_BASE_URL") {
+			env = key + "=" + downloader.DisplayURL(value)
+		}
 		formatted = append(formatted, env)
 	}
 
@@ -565,13 +548,12 @@ func (u *upgraderImpl) artifactClient() (*http.Client, error) {
 	return client, nil
 }
 
-func (u *upgraderImpl) verifiedOnlineVersion(baseURL string) (*version.VerInfo, error) {
-	baseURL = strings.TrimRight(cmds.CanonicalInstallBaseURL(baseURL), "/")
+func (u *upgraderImpl) verifiedOnlineVersion(baseURL *url.URL) (*version.VerInfo, error) {
 	cli, err := u.artifactClient()
 	if err != nil {
 		return nil, err
 	}
-	file, err := downloader.FetchVerified(cli, baseURL+"/version", artifact.Identity{
+	file, err := downloader.FetchVerified(cli, baseURL.JoinPath("version").String(), artifact.Identity{
 		Kind: "version", OS: artifact.AnyPlatform, Arch: artifact.AnyPlatform})
 	if err != nil {
 		return nil, err
@@ -587,6 +569,5 @@ func (u *upgraderImpl) verifiedOnlineVersion(baseURL string) (*version.VerInfo, 
 	if err := info.Parse(); err != nil {
 		return nil, err
 	}
-	info.DownloadURL = baseURL
 	return &info, nil
 }

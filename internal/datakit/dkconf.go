@@ -285,6 +285,11 @@ ulimit = 64000
   # The interval between two retry operation, valid time units are "ns", "us", "ms", "s", "m", "h"
   retry_delay = "1s"
 
+  # Optional one-hop routing for a single EdgeFlow seed URL.
+  # edgeflow_slot_routing = false
+  # edgeflow_topology_refresh = "30s"
+  # edgeflow_probe_timeout = "1s"
+
   # HTTP Proxy
   # Format: "http(s)://IP:Port"
   http_proxy = ""

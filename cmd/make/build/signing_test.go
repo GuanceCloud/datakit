@@ -193,14 +193,14 @@ curl() {
   local src dest
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      https://*) src=${1##*/}; shift ;;
+      https://*) [[ "$1" == *'?token=fixture' ]] || return 1; src=${1%\?*}; src=${src##*/}; shift ;;
       -o) dest=$2; shift 2 ;;
       *) shift ;;
     esac
   done
   cp "$fixture/$src" "$dest"
 }
-` + function + "\nverify_installer \"https://example.invalid/$installer_file\" \"$fixture/download/installer\"\n"
+` + function + "\nverify_installer \"https://example.invalid/$installer_file\" \"$fixture/download/installer\" '?token=fixture'\n"
 					require.NoError(t, os.WriteFile(filepath.Join(dir, "download", "installer"), payload, 0o600))
 					command = exec.Command(binary, "--noprofile", "--norc", "-c", script, "verify-test", dir, name)
 				} else {
@@ -208,9 +208,10 @@ curl() {
 $ErrorActionPreference = 'Stop'
 function Start-BitsTransfer {
   param($Source, $Destination, $ErrorAction)
+  if (([uri]$Source).Query -ne '?token=fixture') { throw 'missing mirror query' }
   Copy-Item -LiteralPath (Join-Path $Fixture ([uri]$Source).Segments[-1]) -Destination $Destination
 }
-` + function + "\nVerify-InstallerArtifact ('https://example.invalid/'+$Name) (Join-Path $Fixture 'download/installer') 'amd64' @{}\n"
+` + function + "\nVerify-InstallerArtifact ('https://example.invalid/'+$Name) (Join-Path $Fixture 'download/installer') 'amd64' @{} '?token=fixture'\n"
 					require.NoError(t, os.WriteFile(filepath.Join(dir, "download", "installer"), payload, 0o600))
 					scriptFile := filepath.Join(dir, "test.ps1")
 					require.NoError(t, os.WriteFile(scriptFile, []byte(script), 0o600))

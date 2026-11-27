@@ -281,4 +281,22 @@ For HTTP protocol in OTEL V2, use `-Dotel.exporter.otlp.protocol=http/protobuf` 
 
 Default maximum `message` field size is 500KB. Can not parts above the limit are truncated.
 
+#### Beacon security logs {#beacon-security}
+
+DataKit writes Beacon schema v2 findings received through OTLP Logs to `SL::beacon_security`. Before this change, findings were stored in `E::event` with `df_source=beacon_security`. The log source and measurement are both `beacon_security`. DataKit extracts tags such as `event_name` and `rule` and fields such as `instance_id`, `observed_at`, `fingerprint_version`, and `precision`. The `attack_evidence`, `sink`, and optional `request` fields each contain one compact JSON object encoded as a string. Point time comes from native LogRecord `time_unix_nano`, in the range 1 through 9223372036854775807 nanoseconds.
+
+| Storage | SIEM keys |
+| --- | --- |
+| Point timestamp | `time` |
+| Tag | `event_class`, `source`, `service`, `tenant_id`, `action`, `target_type`, `outcome`, `status`, `severity` |
+| String field | `event_id`, `actor`, `ip`, `target`, `message` |
+
+The LogRecord string Body must be one compact, single-line JSON object with top-level `schema_version=2` and `source`. Producers send event time in `time_unix_nano` and the occurrence ID in the string attribute `event_id`. Both are required. For an otherwise valid finding, DataKit tolerates redundant Body keys `observed_at`, `occurrence_id`, `event_id` and the retired `server_span_id` and `current_span_id`. These keys are preserved in the raw `message` only. Their values never override or supply a missing time, ID or span. For SBOM, only an extra `observed_at` is tolerated and ignored during assembly and deduplication. DataKit rejects a SIEM envelope.
+
+`message` preserves the received Body byte for byte. Both `event_id` and the query field `occurrence_id` use the LogRecord attribute `event_id`. DataKit formats native event time as UTC for `observed_at`. The `rule` and `finding_id` supply `action` and `target`. Service and tenant come from Resource attributes `service.name` and `tenant.id`. The default tenant is `default`. The `actor` and `ip` fields default to empty strings.
+
+SBOM assembly groups parts by `instance_id` and native event time. All parts in one round share that time. The `event_ids` field of `CO::tracing_service` stores the producer IDs in part order as a JSON array string. If Feed fails, the producer can retry the failed request. DataKit can deliver the inventory while its parts remain in the cache. Once a newer round succeeds, DataKit suppresses older inventories for that instance.
+
+Filter by `service`, `env`, `rule`, and `attack_evidence_status`. Use `runtime_id` to look up the corresponding `CO::tracing_service` inventory. Use `finding_id` to group occurrences, `occurrence_id` to identify one occurrence, and `trace_id` to find its trace when available. The local Pipeline script for these logs is `pipeline/security_logging/beacon_security.p`.
+
 :material-bullhorn-outline: DDTrace is a tracing project initiated and open-sourced by Datadog. Copyright belongs to Datadog and other contributors. <<<custom_key.brand_name>>> supports DDTrace data ingestion. Use of DDTrace is subject to the applicable project's open-source license.

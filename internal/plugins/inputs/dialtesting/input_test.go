@@ -4073,6 +4073,31 @@ func TestDebugRun(t *testing.T) {
 	assert.True(t, ipt.isDebugMode)
 }
 
+func TestDebugOutputOmitsTaskCredentials(t *testing.T) {
+	task, err := dialtesting.NewTask(`{"external_id":"test-task","access_key":"private-access-key","post_url":"https://example.invalid?token=private-workspace-token"}`, &dialtesting.HTTPTask{})
+	require.NoError(t, err)
+	ipt := defaultInput()
+	ipt.curTasks.Store(task.ID(), newDialer(task, ipt))
+
+	out, err := os.CreateTemp(t.TempDir(), "debug-output")
+	require.NoError(t, err)
+	stdout := os.Stdout
+	os.Stdout = out
+	defer func() {
+		os.Stdout = stdout
+		assert.NoError(t, out.Close())
+	}()
+	ipt.printDebugTasks()
+	require.NoError(t, (&emptySender{}).send(task.PostURLStr(), point.NewPoint("dialtesting", point.NewKVs(map[string]any{"value": 1}))))
+	data, err := os.ReadFile(out.Name())
+	require.NoError(t, err)
+	require.Contains(t, string(data), "task test-task ("+dialtesting.ClassHTTP+")")
+	require.Contains(t, string(data), "# Got 1 point")
+	require.NotContains(t, string(data), "example.invalid")
+	require.NotContains(t, string(data), "private-workspace-token")
+	require.NotContains(t, string(data), "private-access-key")
+}
+
 func TestWorkerRunConsumer(t *testing.T) {
 	t.Run("consumer sends queued point", func(t *testing.T) {
 		oldExit := datakit.Exit

@@ -23,6 +23,8 @@ import (
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/util"
 )
 
+const defaultDatabaseAutodiscoveryInterval = 3600 // seconds
+
 var (
 	sample = `
 [[inputs.sqlserver]]
@@ -38,6 +40,11 @@ var (
 
   ## Database name to query. Default is master.
   database = "master"
+
+  ## Collect data and log file metrics from all accessible online databases on this instance.
+  database_autodiscovery = false
+  ## Refresh the discovered database list at this interval, in seconds.
+  database_autodiscovery_interval = 3600
 
   ## by default, support TLS 1.2 and above.
   ## set to true if server side uses TLS 1.0 or TLS 1.1
@@ -184,6 +191,7 @@ default_time(time, "+0")
 		"sqlserver_schedulers":      sqlServerSchedulers,
 		"sqlserver_volumespace":     sqlServerVolumeSpace,
 		"sqlserver_database_size":   sqlServerDatabaseSize,
+		"sqlserver_database_stats":  sqlServerDatabaseStats,
 		"sqlserver_database_backup": sqlServerDatabaseBackup,
 	}
 
@@ -275,6 +283,11 @@ type Input struct {
 	QueryVersionDeprecated int      `toml:"query_version,omitempty"`
 	ExcludeQuery           []string `toml:"exclude_query,omitempty"`
 
+	DatabaseAutodiscovery         bool `toml:"database_autodiscovery,omitempty"`
+	DatabaseAutodiscoveryInterval int  `toml:"database_autodiscovery_interval,omitempty"`
+	discoveredDatabases           []string
+	lastDatabaseDiscovery         time.Time
+
 	DBFilter    []string `toml:"db_filter,omitempty"`
 	dbFilterMap map[string]struct{}
 
@@ -343,7 +356,7 @@ func (ipt *Input) getKVsOpts(categorys ...point.Category) []point.Option {
 		opts = point.DefaultMetricOptions()
 	}
 
-	opts = append(opts, point.WithTimestamp(ipt.start.UnixNano()))
+	opts = append(opts, point.WithTime(ipt.ptsTime))
 
 	return opts
 }

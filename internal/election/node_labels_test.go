@@ -48,7 +48,7 @@ func TestElectionStartPausesBeforeAdmission(t *testing.T) {
 					return false, nil
 				}))
 			require.Equal(t, tc.wantPauses, plugin.pauseCalls, "pause before Start returns")
-			if instance != nil {
+			if instance != nil && instance.status != StatusBanned {
 				instance.Run()
 			}
 			require.Equal(t, tc.wantChecks, calls)
@@ -73,8 +73,8 @@ func TestElectionNodeLabelsRetryBeforeCampaign(t *testing.T) {
 			}
 			return true, nil
 		},
-	}, map[string][]inputs.ElectionInput{"test": {plugin}})
-	x.pausePlugins()
+	}, []inputs.ElectionInput{plugin})
+	x.setPluginsRunning(false)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	require.True(t, x.checkNodeLabels(ctx))

@@ -226,8 +226,7 @@ In Kubernetes, DataKit can discover Go pprof endpoints by namespace, Pod labels,
 ```toml
 [[inputs.profile]]
   endpoints = ["/profiling/v1/input"]
-  kubernetes_max_concurrency = 2
-  kubernetes_delta_cache_mb = 32
+  kubernetes_max_concurrency = 1
 
 [[inputs.profile.kubernetes]]
   node_local = true
@@ -241,18 +240,14 @@ In Kubernetes, DataKit can discover Go pprof endpoints by namespace, Pod labels,
   scheduled_types = ["heap", "goroutine"]
   trigger_types = ["cpu", "heap", "goroutine"]
   profile_duration = "30s"
-  emergency_duration = "10s"
   request_timeout = "45s"
 
   monitor_interval = "10s"
   trigger_window = "1m"
   cooldown = "10m"
-  max_concurrency = 2
-  max_profile_fields = 1000000
+  max_concurrency = 1
   cpu_usage_base_limit = 80
   mem_usage_base_limit = 80
-  cpu_emergency_base_limit = 95
-  mem_emergency_base_limit = 95
 
 [inputs.profile.kubernetes.tags]
   team = "database"
@@ -261,7 +256,7 @@ In Kubernetes, DataKit can discover Go pprof endpoints by namespace, Pod labels,
   "app.kubernetes.io/component" = "component"
 ```
 
-Percentage thresholds use the container limit as the denominator. CPU usage comes from kubelet `usageNanoCores`, and memory usage comes from `workingSetBytes`. When a container has no corresponding limit, percentage thresholds are ignored; use `cpu_usage_millicores` or `mem_usage_bytes` instead. Normal thresholds use a sliding window: a trigger fires once the number of violating samples within the most recent `trigger_window` reaches `trigger_window / monitor_interval`. Transient dips only age out of the window and do not reset it, and a brief kubelet stats outage does not discard the recorded history. Emergency thresholds trigger immediately. A target cannot trigger again during `cooldown`.
+Percentage thresholds use the container limit as the denominator. CPU usage comes from kubelet `usageNanoCores`, and memory usage comes from `workingSetBytes`. When a container has no corresponding limit, percentage thresholds are ignored; use `cpu_usage_millicores` or `mem_usage_bytes` instead. Normal thresholds use a sliding window: a trigger fires once the number of violating samples within the most recent `trigger_window` reaches `trigger_window / monitor_interval`. Transient dips only age out of the window and do not reset it, and a brief kubelet stats outage does not discard the recorded history. A target cannot trigger again during `cooldown`.
 
 Each target is sampled at its own `monitor_interval` deadlines; intervals across rules need not divide evenly. Each monitoring round queries the local kubelet once, with a timeout equal to the smaller of the shortest monitoring interval and 10s, and cancellation on collector shutdown. Slow requests and missing data do not create synthetic samples; normal triggers are delayed when too few violating samples remain in the window.
 
@@ -269,48 +264,41 @@ Configure `scheduled_types` and `trigger_types` independently for each applicati
 
 DataKit adds `cluster_name_k8s`, `namespace`, `pod_name`, `pod_uid`, `node_name`, `container_name`, `workload_kind`, `workload_name`, and trigger context tags. The precedence for `service`, `env`, and `version` is: explicit fields, annotation mappings, label mappings, rule `tags`, standard application labels, and derived defaults. Use `pod_label_as_tags` and `pod_annotation_as_tags` for mappings. The existing upload protocol separates tags with commas, so unrepresentable tags are dropped: names cannot contain commas, colons, or newlines; values cannot contain commas or newlines. Colons in values are allowed. Mappings cannot override Pod identity tags.
 
-### Resource Limits and Target State {#kubernetes-limits}
+### Raw Snapshots and Resource Limits {#kubernetes-limits}
 
-- `kubernetes_max_concurrency` belongs to `inputs.profile` and defaults to 2. It limits in-flight collections across all Kubernetes rules in that input; each rule's `max_concurrency` adds a second limit. Static `go` pulls and other Profile input instances are outside this budget.
-- `kubernetes_delta_cache_mb` belongs to `inputs.profile` and defaults to 32 MiB. It bounds the shared delta baseline cache, owning unparsed Protobuf buffers and accounting for their capacity plus a fixed overhead per entry. When full, it evicts the least recently used baselines. The next collection rebuilds an evicted baseline without emitting a delta; the following collection can produce a delta. Removing a target releases its baseline immediately.
-- Discovery accepts Protobuf pprof only. HTTP responses are limited by `body_size_limit_mb`; decompressed data is limited to the smaller of that value and 8 MiB. Decoded bytes do not measure the memory of parsed Go objects.
-- `max_profile_fields` belongs to each `inputs.profile.kubernetes` rule and defaults to 1,000,000. Omission or 0 selects the default, never unlimited parsing. Positive values from 1 to 8,388,608 are accepted; negative or larger values fail configuration validation. The budget counts nested fields and packed numeric payload bytes, not samples. Raising it affects only that rule and preserves other resource guards.
-- Before decoding, a fixed 64 MiB budget estimates objects, reference arrays, values, strings, and label containers per profile. A separate post-parse check uses a 64 MiB estimate for delta working size. Shared functions, locations, mappings, and symbol data are charged once; sample references and labels copied into delta keys are charged per use. Rejected data is not uploaded.
-- Neither the 64 MiB resource estimate nor the 32 MiB baseline cache budget is a process RSS cap. A delta collection processes two snapshots and creates merge, serialization, and queue buffers. Concurrent collections add to this cost, along with upload queues and informer caches. Measure real memory peaks and CPU cost before raising the field budget or concurrency.
-- With `generate_metrics` enabled, DataKit generates summary metrics with at most two concurrent extraction tasks per input, independently of network upload workers.
-- Temporary NotReady transitions with the same Pod UID, container, and endpoint suspend collection while retaining mutual exclusion, cooldown, and backoff. Deletion or changes to UID, IP, or the matching rule cancel the old task and release its baseline. A new task for the same endpoint waits for the old task to finish.
-- The `reason` label of `datakit_profile_kubernetes_skipped_total` distinguishes `delta_cache_evicted`, `delta_cache_limit`, `invalid_tag`, and `ambiguous_port`, among other skip reasons.
+Kubernetes discovery uploads the original pprof bytes. DataKit does not build a complete stack object graph, compute interval deltas, retain baselines, or generate independent `profiling_metrics` / `metrics.json` for these captures. This applies even when `generate_metrics=true`. SDK pushes and static `go` pulls retain their existing behavior. Collector success, failure, and duration monitoring remains available.
 
-### Configuring and Validating Large Heaps {#kubernetes-large-heap}
+| Type | Attachment | Meaning |
+| --- | --- | --- |
+| CPU | `cpu.pprof` | CPU profile over the requested duration |
+| Goroutine | `goroutines.pprof` | Current snapshot |
+| Heap | `heap.pprof` | Current `inuse_*` and process cumulative `alloc_*` |
+| Mutex / Block | `mutex.pprof` / `block.pprof` | Cumulative snapshots; central raw-file support is required |
 
-If a valid heap exceeds the default field budget, try `max_profile_fields = 2000000` in its matching rule and validate it as described below. This is not a universal recommendation; decoded-size and memory-estimate limits still apply.
+The first capture, including the first after Pod replacement, is uploaded immediately. Cumulative allocation values are not interval allocations, and cumulative snapshots must not be summed. Verify central snapshot support and queries containing both old delta files and new snapshots before rollout.
 
-For an initial canary, use the following configuration. Replace the namespace, selector, and port with actual values. Adjust the existing configuration rather than adding duplicate rules for the same endpoint.
+- Both `kubernetes_max_concurrency` and per-rule `max_concurrency` default to 1. The input-wide limit covers all discovery rules; static Go pulls and other input instances are outside it.
+- HTTP responses and multipart uploads remain bounded by `body_size_limit_mb`, default 32 MiB. Multipart metadata counts toward the upload limit.
+- A fixed 64 KiB buffer checks gzip integrity, Protobuf framing, and decoded size. Decoded data is limited to the smaller of the body limit and 16 MiB, without keeping a complete decoded copy or resolving symbols. The central parser performs full semantic validation.
+- There is no delta baseline cache, field-count budget, or object allocation estimate. Transport, queue encoding, multipart handling, uploads, and informer caches still consume memory; these byte limits are not process RSS limits.
+- Temporary NotReady transitions retain mutual exclusion, cooldown, and backoff. Removal or UID/IP/rule changes cancel old tasks; new work for the same endpoint waits for the previous task to finish.
+
+### Migration {#kubernetes-large-heap}
+
+If an older version reports `profile exceeds parsing budget`, remove the obsolete budget settings after upgrading as described below.
+
+- Remove `max_profile_fields` and `kubernetes_delta_cache_mb`. These fields remain readable for migration: positive values produce deprecation warnings and are ignored; negative values remain errors. They cannot relax byte limits.
+- Remove `emergency_duration`, `cpu_emergency_*`, and `mem_emergency_*`. Use normal CPU/memory thresholds and `profile_duration`. Nonzero removed options produce explicit configuration errors rather than silently changing trigger behavior.
+- Migrate dashboards or alerts depending on Kubernetes-derived `profiling_metrics`. Resource triggers still use kubelet data and do not depend on these metrics.
+
+Start with one node or a few targets, collection concurrency 1, and upload concurrency 1:
 
 ```toml
-[[inputs.profile]]
-  kubernetes_max_concurrency = 1
-  kubernetes_delta_cache_mb = 32
-
-[[inputs.profile.kubernetes]]
-  namespaces = ["middleware"]
-  selector = "app=guancedb"
-  port = "pprof"
-  interval = "10m"
-  scheduled_types = ["heap"]
-  max_concurrency = 1
-  max_profile_fields = 2000000
+[inputs.profile.io_config]
+  upload_workers = 1
 ```
 
-Validation steps:
-
-1. Start with one node or a few targets and verify discovery and the effective budget. The first heap collection only establishes a delta baseline; the second produces upload data. An evicted baseline or a restart requires rebuilding it.
-2. Observe `status` in `datakit_profile_kubernetes_collections_total`, cache eviction reasons in `datakit_profile_kubernetes_skipped_total`, and uploaded profiles. Measure the DataKit container RSS, memory limit, CPU, and collection duration before expanding the rollout or restoring concurrency.
-3. Successful parse DEBUG logs include full `consumed`, `decoded_bytes`, and `estimated_bytes`. When preflight rejects early, logged consumption and allocation estimates describe only the portion scanned before stopping, not the full cost. Capture two real heaps one collection interval apart to validate deltas and observe complexity changes.
-
-`profile exceeds parsing budget` means the field budget was exceeded; `decompressed profile exceeds` means decoded size was exceeded; `profile exceeds parsed memory budget` means the pre-parse object estimate was exceeded; `profile exceeds expanded sample budget` means post-parse delta working size was exceeded. Raising `max_profile_fields` alone does not resolve the latter three cases; use the logs and measured memory to assess them.
-
-Heap `alloc_objects` and `alloc_space` report allocations between collections; `inuse` retains the current values.
+Upload concurrency applies to every source in that input. Observe collection status, actual uploaded attachments, container RSS and limit, CPU, duration, and queue backlog. Verify the first abnormal capture and captures after Pod replacement before expanding rollout. Oversized, corrupt, or incomplete files remain rejected with an error.
 
 ### Deployment and Security Requirements {#kubernetes-security}
 

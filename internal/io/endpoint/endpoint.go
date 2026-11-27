@@ -51,7 +51,8 @@ type EndPoint struct {
 	HTTPHeaders,
 	CategoryURL map[string]string
 
-	httpCli *http.Client
+	httpCli  atomic.Pointer[http.Client]
+	edgeflow *edgeFlowRouter
 
 	// optionals
 	proxy string
@@ -260,6 +261,11 @@ func NewEndpoint(urlstr string, opts ...endPointOption) (*EndPoint, error) {
 		return nil, err
 	}
 
+	if ep.edgeflow != nil {
+		seed := *u
+		seed.Path, seed.RawPath = topologyPath, ""
+		go ep.edgeflow.run(seed.String(), ep.SendReqNoRedirect, datakit.Exit.Wait())
+	}
 	return ep, nil
 }
 
@@ -311,8 +317,9 @@ func ProxyURLOK(u *url.URL) bool {
 }
 
 func (ep *EndPoint) SetupHTTP() error {
-	ep.httpCli = httpcli.Cli(ep.getHTTPCliOpts())
-	ep.httpCli.Timeout = ep.httpTimeout
+	client := httpcli.Cli(ep.getHTTPCliOpts())
+	client.Timeout = ep.httpTimeout
+	ep.httpCli.Store(client)
 
 	// Do not override exit valid setting, but protect retry with valid default settings.
 	if ep.maxRetryCount <= 0 {
@@ -327,8 +334,8 @@ func (ep *EndPoint) Transport() *http.Transport {
 }
 
 func (ep *EndPoint) CloseIdleConnections() {
-	if ep.httpCli != nil {
-		ep.httpCli.CloseIdleConnections()
+	if client := ep.httpCli.Load(); client != nil {
+		client.CloseIdleConnections()
 	}
 }
 
@@ -401,6 +408,13 @@ func (ep *EndPoint) WritePointData(w *compact.Writer, b *compact.Body) error {
 		recordPointMetrics: true,
 		cacheBody:          b,
 	})
+	if b.Cat() == point.SecurityLogging {
+		result := "accepted"
+		if err != nil {
+			result = "failed"
+		}
+		securityLogUploadPoints.WithLabelValues(result).Add(float64(b.Npts()))
+	}
 	if err != nil {
 		if resp != nil && resp.StatusCode == http.StatusForbidden && bytes.Contains(body, []byte("beyondDataUsage")) {
 			atomic.StoreInt64(&metrics.BeyondUsage, time.Now().Unix())
@@ -736,10 +750,11 @@ func (ep *EndPoint) SendReq(req *http.Request) (resp *http.Response, err error) 
 // SendReqNoRedirect sends one request using the configured client without
 // following redirects. Credentials in the target URL must not reach another host.
 func (ep *EndPoint) SendReqNoRedirect(req *http.Request) (*http.Response, error) {
-	if ep.httpCli == nil {
+	current := ep.httpCli.Load()
+	if current == nil {
 		return nil, fmt.Errorf("endpoint HTTP client is not initialized")
 	}
-	client := *ep.httpCli
+	client := *current
 	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
@@ -780,8 +795,11 @@ func (ep *EndPoint) doSendReq(req *http.Request, upload bool) (*http.Response, e
 
 	if upload {
 		resp, err = ep.SendReqNoRedirect(req)
+	} else if ep.edgeflow != nil && urlPath == datakit.DatakitPull && req.URL.Host == ep.Host && req.URL.Scheme == ep.scheme {
+		resp, err = ep.SendReqNoRedirect(req)
+		ep.edgeflow.observe(resp)
 	} else {
-		resp, err = ep.httpCli.Do(req)
+		resp, err = ep.httpCli.Load().Do(req)
 	}
 	if err != nil {
 		// To check if the error is a timeout.

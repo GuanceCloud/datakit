@@ -112,6 +112,7 @@ logfwd 支持两种配置方式，按优先级从高到低：
     "service": "nginx",
     "path": "/var/log/nginx/access.log",
     "pipeline": "nginx-access.p",
+    "output_categories": ["logging", "security_logging"],
     "storage_index": "app-logs",
     "json_as_fields": false,
     "multiline_match": "^\\d{4}-\\d{2}-\\d{2}",
@@ -135,7 +136,8 @@ logfwd 支持两种配置方式，按优先级从高到低：
 | `path`                          | string  | 条件必填 | 日志文件路径（支持 glob 模式），type=file 时必填                                                      | `"/var/log/nginx/*.log"`  |
 | `multiline_match`               | string  | 否       | 多行日志起始行的正则表达式，注意 JSON 中需要转义反斜杠                                                | `"^\\d{4}-\\d{2}-\\d{2}"` |
 | `pipeline`                      | string  | 否       | 日志解析管道配置文件名称（需在 DataKit 端配置）                                                       | `"nginx-access.p"`        |
-| `storage_index`                 | string  | 否       | 日志存储的索引名称                                                                                    | `"app-logs"`              |
+| `output_categories`             | string[] | 否      | 日志写入类别，默认 `["logging"]`。可单选 `security_logging` 或同时指定两者。                           | `["logging", "security_logging"]` |
+| `storage_index`                 | string  | 否       | 仅用于 `logging` 的存储索引名称                                                                        | `"app-logs"`              |
 | `json_as_fields`                | boolean | 否       | 将 JSON 根对象转换为日志字段，默认 `false`，规则见 [JSON 字段模式](logging.md#json-as-fields)          | `false`                   |
 | `remove_ansi_escape_codes`      | boolean | 否       | 是否删除日志数据的 ANSI 转义字符（颜色代码等）                                                        | `false`                   |
 | `from_beginning`                | boolean | 否       | 是否从文件首部开始采集日志（默认从文件末尾开始）                                                      | `false`                   |
@@ -145,6 +147,7 @@ logfwd 支持两种配置方式，按优先级从高到低：
 
 `json_as_fields` 当前仅支持 `LOGFWD_LOG_CONFIGS` 手动配置。ClusterLoggingConfig CRD 暂不支持该字段；logfwd 客户端和 DataKit 服务端均升级后字段模式才会生效。
 
+启用 `output_categories` 前，先将所有接收日志的 DataKit（`logfwdserver`）升级至 2.20.0，并确认 logfwd Sidecar 支持该字段。旧组件会忽略该字段，导致仅投递到 `security_logging` 的日志写入 `logging`。通过集群规则下发时，还需更新 [ClusterLoggingConfig CRD](container-log-for-k8s-crd.md) 并升级至 Datakit-Operator v1.10.1。验证 `/v1/logging/configs` 响应的 `configs` 包含 `output_categories` 后，再应用到生产规则。重复类别只投递一次，空数组和未知类别会报配置错误。
 
 当配置了 `LOGFWD_DATAKIT_OPERATOR_ENDPOINT` 时，logfwd 会根据 `LOGFWD_POD_NAMESPACE`、`LOGFWD_POD_NAME` 以及 `pod_labels`（可选，需挂载 `/etc/podinfo/labels` 文件）向 DataKit-Operator 发起请求。只要某条 `ClusterLoggingConfig` CRD 规则匹配当前 Pod，就会返回对应的 `configs` JSON 并触发热更新。
 

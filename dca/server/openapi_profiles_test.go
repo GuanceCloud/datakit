@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 	ws "gitlab.jiagouyun.com/cloudcare-tools/datakit/dca/websocket"
 )
@@ -95,7 +94,7 @@ func TestOpenAPIProfileTaskContinuesAfterValidationAndCapabilityFailures(t *test
 		require.NoError(t, a.db.Insert(dk))
 		clients[name] = &Client{DataKit: dk}
 	}
-	replaceManagerState(t, Manager.Register, Manager.Unregister, clients, map[string]chan *websocket.Conn{})
+	replaceManagerState(t, Manager.Register, Manager.Unregister, clients, map[string]*pendingWebsocketConn{})
 	var writes, reloads atomic.Int32
 	a.execute = func(_ context.Context, action string, dk *ws.DataKit, data ws.ActionData) (*ws.DCAResponse, error) {
 		switch action {

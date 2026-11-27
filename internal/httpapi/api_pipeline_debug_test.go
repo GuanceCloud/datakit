@@ -90,3 +90,50 @@ func TestDecodePipelineScriptSizeLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestSecurityLoggingPipelineDebug(t *testing.T) {
+	const raw = ` { "rule":"sql_injection" } `
+	req := pipelineDebugRequest{
+		Category: "security_logging", ScriptName: "beacon_security",
+		Pipeline: map[string]map[string]string{"security_logging": {
+			"beacon_security": base64.StdEncoding.EncodeToString([]byte(`json(message, rule, "parsed_rule")`)),
+		}},
+		Data: []string{base64.StdEncoding.EncodeToString([]byte(raw))},
+	}
+	body, err := json.Marshal(req)
+	require.NoError(t, err)
+	resp, err := apiPipelineDebugHandler(httptest.NewRecorder(),
+		httptest.NewRequest(http.MethodPost, "/v1/pipeline/debug", bytes.NewReader(body)))
+	require.NoError(t, err)
+	result := resp.(*pipelineDebugResponse)
+	require.Empty(t, result.PlErrors)
+	require.Len(t, result.PLResults, 1)
+	require.Nil(t, result.PLResults[0].RunError)
+	pt := result.PLResults[0].Point
+	require.Equal(t, "beacon_security", pt.Name)
+	require.Equal(t, raw, pt.Fields["message"])
+	require.Equal(t, "sql_injection", pt.Fields["parsed_rule"])
+}
+
+func TestSecurityLoggingPipelineDebugInvalidLineProtocol(t *testing.T) {
+	logs := captureDecodeLogs(t)
+	const validMarker = "private-valid-record"
+	const invalidMarker = "private-invalid-record"
+	sample := "audit message=\"" + validMarker + "\"\ninvalid " + invalidMarker
+	body, err := json.Marshal(pipelineDebugRequest{
+		Category: point.SSecurityLogging, ScriptName: "audit",
+		Pipeline: map[string]map[string]string{point.SSecurityLogging: {"audit": base64.StdEncoding.EncodeToString([]byte("add_key(test, true)"))}},
+		DataType: "application/lineprotocol",
+		Data:     []string{base64.StdEncoding.EncodeToString([]byte(sample))},
+	})
+	require.NoError(t, err)
+	resp, err := apiPipelineDebugHandler(httptest.NewRecorder(),
+		httptest.NewRequest(http.MethodPost, "/v1/pipeline/debug", bytes.NewReader(body)))
+	require.Nil(t, resp)
+	require.ErrorContains(t, err, ErrInvalidData.ErrCode)
+	require.Contains(t, logs.String(), "invalid line-protocol security log sample")
+	for _, marker := range []string{validMarker, invalidMarker} {
+		require.NotContains(t, err.Error(), marker)
+		require.NotContains(t, logs.String(), marker)
+	}
+}

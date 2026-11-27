@@ -55,14 +55,15 @@ type writeMessageFunc func([]byte) error
 func forwardFunc(cfg *logConfig, fn writeMessageFunc) tailer.ForwardFunc {
 	return func(_, text string, fields map[string]interface{}) error {
 		msg := message{
-			Type:         "1",
-			Source:       cfg.Source,
-			StorageIndex: cfg.StorageIndex,
-			JSONAsFields: cfg.JSONAsFields,
-			Pipeline:     cfg.Pipeline,
-			Log:          text,
-			Tags:         make(map[string]string),
-			Fields:       fields,
+			Type:             "1",
+			Source:           cfg.Source,
+			OutputCategories: cfg.OutputCategories,
+			StorageIndex:     cfg.StorageIndex,
+			JSONAsFields:     cfg.JSONAsFields,
+			Pipeline:         cfg.Pipeline,
+			Log:              text,
+			Tags:             make(map[string]string),
+			Fields:           fields,
 		}
 
 		for k, v := range cfg.Tags {

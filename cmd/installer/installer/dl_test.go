@@ -41,6 +41,13 @@ func downloadTestArchive(t *testing.T, name, content string) []byte {
 	return buf.Bytes()
 }
 
+func TestDownloadFilesInvalidProxy(t *testing.T) {
+	old := dl.CurDownloading
+	t.Cleanup(func() { dl.CurDownloading = old })
+	args := &InstallerArgs{Proxy: "http://fixture-user:fixture-value@localhost:invalid"}
+	require.EqualError(t, args.DownloadFiles(t.TempDir()), "invalid HTTP proxy configuration")
+}
+
 func TestDownloadFilesUpgrader(t *testing.T) {
 	artifacttest.Trust(t)
 	const version = "2.16.1"
@@ -110,6 +117,7 @@ func TestDownloadFilesUpgrader(t *testing.T) {
 				var mu sync.Mutex
 				var paths []string
 				handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					assert.Equal(t, "fixture-download-token", r.URL.Query().Get("token"))
 					var body []byte
 					status := http.StatusOK
 					switch r.URL.Path {
@@ -154,7 +162,7 @@ func TestDownloadFilesUpgrader(t *testing.T) {
 				defer server.Close()
 
 				args := DefaultInstallArgs()
-				args.DistBaseURL = server.URL + "/datakit"
+				args.DistBaseURL = server.URL + "/datakit?token=fixture-download-token"
 				args.DataKitVersion = version
 				args.FlagDownloadOnly = downloadOnly
 				require.NoError(t, args.UpdateDownloadURLs())
@@ -173,6 +181,7 @@ func TestDownloadFilesUpgrader(t *testing.T) {
 				mu.Unlock()
 				if tc.wantError != "" {
 					require.ErrorContains(t, err, tc.wantError)
+					require.NotContains(t, err.Error(), "fixture-download-token")
 					return
 				}
 				require.NoError(t, err)
@@ -181,6 +190,7 @@ func TestDownloadFilesUpgrader(t *testing.T) {
 						_, err := os.Stat(filepath.Join(dir, "data.tar.gz"+suffix))
 						require.True(t, os.IsNotExist(err))
 					}
+					require.FileExists(t, filepath.Join(dir, "data.tar.gz"))
 					name := filepath.Base(tc.wantPaths[len(tc.wantPaths)-1])
 					got, err := os.ReadFile(filepath.Join(dir, name))
 					require.NoError(t, err)

@@ -42,6 +42,7 @@ var (
 		point.SMetricDeprecated:  point.MetricDeprecated,
 		point.SNetwork:           point.Network,
 		point.SKeyEvent:          point.KeyEvent,
+		point.SSecurityLogging:   point.SecurityLogging,
 		point.SObject:            point.Object,
 		point.SCustomObject:      point.CustomObject,
 		point.SLogging:           point.Logging,
@@ -192,7 +193,7 @@ func (h *Handle) sendToRemote(data []byte) {
 		if c, ok := categorys[resp.Header.Get("X-category")]; ok {
 			category = c
 		}
-		pts, err := httpapi.HandleWriteBody(body, ct, point.WithPrecision(point.PrecNS))
+		pts, err := httpapi.HandleWriteBodyForCategory(category, body, ct, point.WithPrecision(point.PrecNS))
 		if err != nil {
 			log.Errorf("from response body decode to point err=%v", err)
 			return

@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"strconv"
 
-	"github.com/GuanceCloud/cliutils/logger"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/export/doc"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/storage"
@@ -51,7 +50,7 @@ func (ipt *Input) GetENVDoc() []*inputs.ENVInfo {
 
 // ReadEnv load config from environment values.
 func (ipt *Input) ReadEnv(envs map[string]string) {
-	log = logger.SLogger(inputName)
+	initLogger()
 
 	for _, key := range []string{
 		"ENV_INPUT_OTEL_CUSTOMER_TAGS",

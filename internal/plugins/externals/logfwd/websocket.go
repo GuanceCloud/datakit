@@ -16,17 +16,20 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/logtail"
 )
 
 type message struct {
-	Type         string                 `json:"type"`
-	Source       string                 `json:"source"`
-	StorageIndex string                 `json:"storage_index,omitempty"`
-	JSONAsFields bool                   `json:"json_as_fields,omitempty"`
-	Pipeline     string                 `json:"pipeline,omitempty"`
-	Tags         map[string]string      `json:"tags,omitempty"`
-	Fields       map[string]interface{} `json:"fields,omitempty"`
-	Log          string                 `json:"log"`
+	Type             string                 `json:"type"`
+	Source           string                 `json:"source"`
+	OutputCategories logtail.Outputs        `json:"output_categories,omitempty"`
+	StorageIndex     string                 `json:"storage_index,omitempty"`
+	JSONAsFields     bool                   `json:"json_as_fields,omitempty"`
+	Pipeline         string                 `json:"pipeline,omitempty"`
+	Tags             map[string]string      `json:"tags,omitempty"`
+	Fields           map[string]interface{} `json:"fields,omitempty"`
+	Log              string                 `json:"log"`
 }
 
 var (

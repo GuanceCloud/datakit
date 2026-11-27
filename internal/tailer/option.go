@@ -11,6 +11,7 @@ import (
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/encoding"
 	dkio "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io"
+	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/logtail"
 )
 
 // config 日志采集器的配置结构体.
@@ -27,6 +28,7 @@ type config struct {
 	pipeline string
 	// 存储索引名称
 	storageIndex string
+	outputs      logtail.Outputs
 	// 字符编码，支持 utf-8、utf-16le、utf-16be、gbk、gb18030 等
 	characterEncoding string
 
@@ -77,8 +79,7 @@ type config struct {
 	disableStatusField bool
 }
 
-// checkConfig 验证配置的有效性.
-func checkConfig(cfg *config) error {
+func checkLogFormat(cfg *config) error {
 	// 验证字符编码
 	if cfg.characterEncoding != "" {
 		if _, err := encoding.NewDecoder(cfg.characterEncoding); err != nil {
@@ -93,7 +94,13 @@ func checkConfig(cfg *config) error {
 		}
 	}
 
-	// 验证数据源名称
+	return nil
+}
+
+func checkConfig(cfg *config) error {
+	if err := checkLogFormat(cfg); err != nil {
+		return err
+	}
 	if cfg.source == "" {
 		return fmt.Errorf("source cannot be empty")
 	}
@@ -137,6 +144,10 @@ func WithIgnorePatterns(arr []string) Option {
 
 func WithPipeline(s string) Option {
 	return func(cfg *config) { cfg.pipeline = s }
+}
+
+func WithOutputs(outputs logtail.Outputs) Option {
+	return func(cfg *config) { cfg.outputs = outputs }
 }
 
 func WithStorageIndex(name string) Option {

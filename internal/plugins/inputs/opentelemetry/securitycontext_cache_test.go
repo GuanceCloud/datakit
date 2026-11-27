@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestSecurityContextInventoryCacheEvictsOldestIncompleteAssembly(t *testing.T) {
+func TestSecurityContextInventoryCacheEvictsOldestAssembly(t *testing.T) {
 	ipt := defaultInput()
 	processor := ipt.securityContext
 	processor.limits.maxAssemblies = 1
@@ -42,83 +42,7 @@ func TestSecurityContextInventoryCacheEvictsOldestIncompleteAssembly(t *testing.
 	}
 }
 
-func TestSecurityContextCompletedInventorySurvivesCapacityPressure(t *testing.T) {
-	ipt := defaultInput()
-	processor := ipt.securityContext
-	processor.limits.maxAssemblies = 1
-
-	complete := securityContextInventory(securityContextTestObserved,
-		[]any{securityContextDependency("complete", "1")})
-	completeBatch := ipt.parseLogBatch([]*logs.ResourceLogs{securityContextResourceLogs(
-		securityContextLogRecord(t, securityContextSBOMSource, complete),
-	)}, "")
-	require.Len(t, completeBatch.objects, 1)
-	require.Len(t, processor.assemblies, 1)
-
-	incomplete := securityContextInventoryPart("2026-10-28T08:01:00Z", 0, 2,
-		[]any{securityContextDependency("incomplete", "1")})
-	incompleteBatch := ipt.parseLogBatch([]*logs.ResourceLogs{securityContextResourceLogs(
-		securityContextLogRecord(t, securityContextSBOMSource, incomplete),
-	)}, "")
-	assert.EqualValues(t, 1, incompleteBatch.rejected)
-	require.Len(t, processor.assemblies, 1)
-	for key := range processor.assemblies {
-		assert.Equal(t, securityContextTestObserved, key.observedKey)
-	}
-}
-
-func TestSecurityContextPendingInventoriesAreClaimedInOrder(t *testing.T) {
-	ipt := defaultInput()
-	processor := ipt.securityContext
-
-	for _, observedAt := range []string{"2026-10-28T08:00:00.001Z", "2026-10-28T08:00:00Z"} {
-		body := securityContextInventory(observedAt,
-			[]any{securityContextDependency(observedAt, "1")})
-		batch := ipt.parseLogBatch([]*logs.ResourceLogs{securityContextResourceLogs(
-			securityContextLogRecord(t, securityContextSBOMSource, body),
-		)}, "")
-		require.Len(t, batch.objects, 1)
-		processor.releaseInventories(batch.completedInventories)
-	}
-
-	keys, points := processor.claimPendingInventories()
-	require.Len(t, keys, 1)
-	require.Len(t, points, 1)
-	assert.Equal(t, "2026-10-28T08:00:00Z", keys[0].observedKey)
-	processor.ackInventories(keys)
-
-	keys, points = processor.claimPendingInventories()
-	require.Len(t, keys, 1)
-	require.Len(t, points, 1)
-	assert.Equal(t, "2026-10-28T08:00:00.001Z", keys[0].observedKey)
-	processor.releaseInventories(keys)
-}
-
-func TestSecurityContextPendingPointCountsAgainstCacheBudget(t *testing.T) {
-	ipt := defaultInput()
-	processor := ipt.securityContext
-	body := securityContextInventory(securityContextTestObserved,
-		[]any{securityContextDependency("library", "1")})
-	record := securityContextLogRecord(t, securityContextSBOMSource, body)
-	resourceLogs := securityContextResourceLogs(record)
-	parsed, err := parseSecurityContextRecord(
-		resourceLogs.Resource,
-		resourceLogs.ScopeLogs[0],
-		record,
-		securityContextSBOMSource,
-		time.Now(),
-	)
-	require.NoError(t, err)
-
-	processor.limits.maxCacheSize = 2*len(parsed.canonical) - 1
-	batch := ipt.parseLogBatch([]*logs.ResourceLogs{resourceLogs}, "")
-	assert.EqualValues(t, 1, batch.rejected)
-	assert.Empty(t, batch.objects)
-	assert.Empty(t, processor.assemblies)
-	assert.Zero(t, processor.assemblySize)
-}
-
-func TestSecurityContextCompletedInventoryReleasesDecodedParts(t *testing.T) {
+func TestSecurityContextPendingInventoryCountsAgainstCacheLimit(t *testing.T) {
 	ipt := defaultInput()
 	body := securityContextInventory(securityContextTestObserved,
 		[]any{securityContextDependency("library", "1")})
@@ -128,9 +52,8 @@ func TestSecurityContextCompletedInventoryReleasesDecodedParts(t *testing.T) {
 	require.Len(t, batch.objects, 1)
 	require.Len(t, ipt.securityContext.assemblies, 1)
 	for _, assembly := range ipt.securityContext.assemblies {
-		assert.Nil(t, assembly.parts)
-		assert.Positive(t, assembly.pendingBytes)
-		assert.Equal(t, assembly.bytes+assembly.pendingBytes, ipt.securityContext.assemblySize)
+		assert.NotEmpty(t, assembly.partData)
+		assert.Equal(t, assembly.bytes, ipt.securityContext.assemblySize)
 	}
 }
 
@@ -146,7 +69,7 @@ func TestSecurityContextInventoryAckTracksDeliveredStateAndPrunesIt(t *testing.T
 		securityContextLogRecord(t, securityContextSBOMSource, body),
 	)}, "")
 	require.Len(t, batch.completedInventories, 1)
-	processor.ackInventories(batch.completedInventories)
+	processor.acknowledgeTestInventory(batch.completedInventories[0])
 	require.Len(t, processor.objects, 1)
 	state := processor.objects[securityContextTestInstance]
 	require.NotNil(t, state)
@@ -211,4 +134,31 @@ func TestSecurityContextProcessorCloseClearsState(t *testing.T) {
 	assert.Empty(t, ipt.securityContext.objects)
 	assert.Zero(t, ipt.securityContext.assemblySize)
 	assert.Zero(t, ipt.securityContext.objectSize)
+}
+
+func TestBeaconPartsFromAdjacentNativeTimesStaySeparate(t *testing.T) {
+	ipt := defaultInput()
+	const earlier = "2026-10-28T08:00:00.000000001Z"
+	const later = "2026-10-28T08:00:00.000000002Z"
+	part := func(stamp string, index int) securityContextTestBatch {
+		body := securityContextInventoryPart(stamp, index, 2, []any{securityContextDependency(stamp, "1")})
+		record := securityContextLogRecord(t, securityContextSBOMSource, body)
+		record.ObservedTimeUnixNano = 100
+		batch := ipt.parseLogBatch([]*logs.ResourceLogs{securityContextResourceLogs(record)}, "")
+		require.Zero(t, batch.rejected)
+		return batch
+	}
+	require.Empty(t, part(earlier, 0).objects)
+	require.Empty(t, part(later, 1).objects)
+	for _, round := range []struct {
+		stamp   string
+		missing int
+	}{{earlier, 1}, {later, 0}} {
+		batch := part(round.stamp, round.missing)
+		require.Len(t, batch.objects, 1)
+		pt := batch.objects[0]
+		require.Equal(t, round.stamp, pt.Time().UTC().Format(time.RFC3339Nano))
+		require.Contains(t, pt.Get(securityContextObjectFieldDependencies), round.stamp)
+		ipt.securityContext.acknowledgeTestInventory(batch.completedInventories[0])
+	}
 }
