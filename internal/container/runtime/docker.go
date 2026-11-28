@@ -82,6 +82,69 @@ func NewDockerRuntime(endpoint string, procMountPoint string) (ContainerRuntime,
 
 func (d *dockerClient) Close() error { return d.client.Close() }
 
+// dockerEventsWarnInterval bounds how often a failing event stream is logged.
+const dockerEventsWarnInterval = time.Minute
+
+// WatchContainerStarts reports docker container start events on the returned
+// channel until ctx is done. Signals are coalesced (capacity 1). A lost event
+// stream is reopened after a short delay, and each reopen also signals once:
+// containers started while the stream was down (e.g. restarted by dockerd
+// itself) produce no event on the new stream.
+func (d *dockerClient) WatchContainerStarts(ctx context.Context) <-chan struct{} {
+	out := make(chan struct{}, 1)
+	opts := types.EventsOptions{Filters: filters.NewArgs(
+		filters.Arg("type", "container"),
+		filters.Arg("event", "start"),
+	)}
+
+	signal := func() {
+		select {
+		case out <- struct{}{}:
+		default:
+		}
+	}
+
+	go func() {
+		defer close(out)
+		reopened := false
+		var lastWarn time.Time
+		for {
+			msgs, errs := d.client.Events(ctx, opts)
+			if reopened {
+				signal()
+			}
+			reopened = true
+		stream:
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-msgs:
+					signal()
+				case err := <-errs:
+					if ctx.Err() != nil {
+						return
+					}
+					if time.Since(lastWarn) >= dockerEventsWarnInterval {
+						criLog.Warnf("docker container start event stream failed, retrying in 5s "+
+							"(new containers may wait for logging_search_interval): %s", err)
+						lastWarn = time.Now()
+					}
+					break stream
+				}
+			}
+
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(5 * time.Second):
+			}
+		}
+	}()
+
+	return out
+}
+
 func (d *dockerClient) Version() (*VersionInfo, error) {
 	info, err := d.client.ServerVersion(context.TODO())
 	if err != nil {
