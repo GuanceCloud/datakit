@@ -36,9 +36,18 @@ import (
 const (
 	defaultSleepDuration = time.Second
 	checkInterval        = time.Second * 3
-	emptyReadSleep       = checkInterval
-	maxDrainDuration     = time.Minute * 5
-	maxRetryAttempts     = 3
+	// After an empty read the tailer polls the path for rotation, starting at
+	// minEmptyReadSleep and backing off to maxEmptyReadSleep while idle. A file
+	// that is created at the path and rotated away again within one sleep is
+	// never opened. While data keeps arriving the sleep stays at 250 ms, which
+	// follows files that live at the path for longer than that (docker
+	// json-file max-size=10m up to ~40 MB/s). After an idle period the sleep
+	// has grown to 1 s, so the first files of a burst are followed only if each
+	// lives at the path for longer than about 1 s (10 MB files: up to ~10 MB/s).
+	minEmptyReadSleep = time.Millisecond * 250
+	maxEmptyReadSleep = time.Second
+	maxDrainDuration  = time.Minute * 5
+	maxRetryAttempts  = 3
 )
 
 type Single struct {
@@ -70,6 +79,14 @@ type Single struct {
 	isRunning  atomic.Bool
 	startTime  time.Time
 	retryCount int32
+
+	// fileInfo is the stat of the open descriptor, taken at open and reopen.
+	// The identity of an open descriptor never changes, so the rotation check
+	// on an empty read only needs one stat of the path to compare against it.
+	fileInfo       os.FileInfo
+	emptyReadSleep time.Duration
+	// multilineWritten is when the last line went into the multiline buffer.
+	multilineWritten time.Time
 }
 
 func NewTailerSingle(filepath string, opts ...Option) (*Single, error) {
@@ -149,6 +166,7 @@ func (t *Single) setupFile() error {
 	}
 
 	t.reader = reader.NewReader(t.file)
+	t.fileInfo = t.statFile()
 	t.inode = openfile.Inode(t.filepath)
 	t.recordKey = openfile.FileKey(t.filepath)
 
@@ -312,6 +330,9 @@ func (t *Single) closeFile() {
 }
 
 func (t *Single) reopen() error {
+	// The multiline buffer is kept across the switch: a writer such as docker
+	// json-file can rotate in the middle of a record, leaving its first lines
+	// at the end of the old file and the rest at the start of the new one.
 	t.closeFile()
 
 	var err error
@@ -327,6 +348,7 @@ func (t *Single) reopen() error {
 	}
 
 	t.reader.SetReader(t.file)
+	t.fileInfo = t.statFile()
 	t.offset = ret
 	t.inode = openfile.Inode(t.filepath)
 	t.recordKey = openfile.FileKey(t.filepath)
@@ -414,9 +436,7 @@ func (t *Single) handleFileCheck() bool {
 func (t *Single) handleFileRead() bool {
 	if err := t.readOnce(); err != nil {
 		if errors.Is(err, reader.ErrReadEmpty) {
-			t.flushCache()
-			time.Sleep(emptyReadSleep)
-			return false
+			return t.handleEmptyRead()
 		}
 
 		t.log.Warnf("failed to read data from file %s, error: %s", t.filepath, err)
@@ -432,6 +452,70 @@ func (t *Single) handleFileRead() bool {
 		time.Sleep(defaultSleepDuration)
 	}
 	return false
+}
+
+// handleEmptyRead runs when the current file descriptor is at EOF. That is the
+// moment the old file is fully drained, so check for rotation right away
+// instead of waiting for the next checkTicker tick: if the path now points to
+// a new file, switch to it without sleeping. Otherwise sleep with a short
+// backoff. Sleeping a fixed 3 s here let docker json-file rotate two or more
+// times in between, and reopen() then jumped to the newest file, silently
+// skipping every file created and rotated away during the sleep.
+func (t *Single) handleEmptyRead() (shouldExit bool) {
+	if t.rotatedAtEOF() {
+		t.emptyReadSleep = 0
+		return t.handleFileCheck()
+	}
+
+	// A writer may emit a multiline record line by line, so an empty read can
+	// fall between its lines. Flush the buffer only after it has waited as
+	// long as the old fixed sleep, not on every poll.
+	if t.multiline != nil && t.multiline.BuffLength() > 0 &&
+		time.Since(t.multilineWritten) >= checkInterval {
+		t.flushCache()
+	}
+
+	if t.emptyReadSleep < minEmptyReadSleep {
+		t.emptyReadSleep = minEmptyReadSleep
+	} else if t.emptyReadSleep < maxEmptyReadSleep {
+		t.emptyReadSleep *= 2
+		if t.emptyReadSleep > maxEmptyReadSleep {
+			t.emptyReadSleep = maxEmptyReadSleep
+		}
+	}
+	time.Sleep(t.emptyReadSleep)
+	return false
+}
+
+// rotatedAtEOF reports whether the path now names another file than the open
+// descriptor, or the file was truncated below the read offset. It costs one
+// stat of the path and opens nothing. A missing path is left to checkTicker.
+func (t *Single) rotatedAtEOF() bool {
+	if t.fileInfo == nil {
+		did, err := openfile.DidRotate(t.file, t.offset)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.log.Debugf("check rotate failed for file %s: %s", t.filepath, err)
+		}
+		return err == nil && did
+	}
+
+	current, err := os.Stat(t.filepath)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			t.log.Debugf("stat file %s failed: %s", t.filepath, err)
+		}
+		return false
+	}
+	return !os.SameFile(current, t.fileInfo) || current.Size() < t.offset
+}
+
+func (t *Single) statFile() os.FileInfo {
+	fi, err := t.file.Stat()
+	if err != nil {
+		t.log.Debugf("stat open file %s failed: %s", t.filepath, err)
+		return nil
+	}
+	return fi
 }
 
 func (t *Single) readToEOF(ctx context.Context) (shouldExit bool) {
@@ -466,8 +550,13 @@ func (t *Single) readOnce() error {
 		return err
 	}
 
+	t.emptyReadSleep = 0
+
 	lines := reader.SplitLines(block)
 	t.process(t.config.mode, lines)
+	if t.multiline != nil && t.multiline.BuffLength() > 0 {
+		t.multilineWritten = time.Now()
+	}
 
 	t.offset += int64(readNum)
 	t.log.Debugf("read %d bytes from file %s, offset %d", readNum, t.filepath, t.offset)
