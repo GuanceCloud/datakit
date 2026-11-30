@@ -359,9 +359,31 @@ func (c *containerCollector) startLeaderOnlyCollect() {
 	}
 }
 
+// containerStartWatcher is implemented by runtimes that can report container
+// starts (docker events). Kubernetes nodes get the same effect from pod events.
+type containerStartWatcher interface {
+	WatchContainerStarts(ctx context.Context) <-chan struct{}
+}
+
 func (c *containerCollector) runLoggingDiscovery() {
 	loggingTicker := time.NewTicker(c.ipt.LoggingSearchInterval)
 	defer loggingTicker.Stop()
+
+	// Without a start trigger a new container waits up to one
+	// logging_search_interval (60 s by default) before its tailer exists, and
+	// log files rotated away in that window are never read. Route runtime
+	// start events into the same coalesced, rate-limited scan request that
+	// pod events use.
+	if w, ok := c.runtime.(containerStartWatcher); ok {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		starts := w.WatchContainerStarts(ctx)
+		go func() {
+			for range starts {
+				c.logCoordinator.requestLoggingScan()
+			}
+		}()
+	}
 
 	c.gatherLogging("initial")
 
