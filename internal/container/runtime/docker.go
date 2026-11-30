@@ -104,12 +104,29 @@ func (d *dockerClient) WatchContainerStarts(ctx context.Context) <-chan struct{}
 		}
 	}
 
+	// The runtime client's dockerRequestTimeout also bounds reading a response
+	// body, so it would cut this long-lived, mostly idle stream every few
+	// seconds. The stream gets its own client without that timeout.
+	eventClient := d.client
+	if c, err := docker.NewClientWithOpts(
+		docker.WithHTTPHeaders(defaultHeaders),
+		docker.WithHost(d.client.DaemonHost()),
+		docker.WithVersion(d.client.ClientVersion()),
+	); err != nil {
+		criLog.Warnf("create docker event client failed, using the request client: %s", err)
+	} else {
+		eventClient = c
+	}
+
 	go func() {
 		defer close(out)
+		if eventClient != d.client {
+			defer func() { _ = eventClient.Close() }()
+		}
 		reopened := false
 		var lastWarn time.Time
 		for {
-			msgs, errs := d.client.Events(ctx, opts)
+			msgs, errs := eventClient.Events(ctx, opts)
 			if reopened {
 				signal()
 			}
