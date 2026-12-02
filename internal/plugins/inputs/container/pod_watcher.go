@@ -153,7 +153,8 @@ func (w *podWatcher) setupInformer() {
 			}
 
 			if oldPod.Spec.NodeName != newPod.Spec.NodeName ||
-				(oldPod.Status.Phase != corev1.PodRunning && newPod.Status.Phase == corev1.PodRunning) {
+				(oldPod.Status.Phase != corev1.PodRunning && newPod.Status.Phase == corev1.PodRunning) ||
+				hasNewRunningContainer(oldPod, newPod) {
 				w.enqueueLoggingScans(newPod)
 			}
 		},
@@ -162,6 +163,37 @@ func (w *podWatcher) setupInformer() {
 			w.enqueue(obj, "delete")
 		},
 	})
+}
+
+// hasNewRunningContainer reports whether newPod has a running container ID
+// that was not running in oldPod: a container restart (the phase stays
+// Running), or a container that starts after the pod already became Running.
+// Its new log file must be tailed before it rotates away, not at the next
+// periodic scan.
+func hasNewRunningContainer(oldPod, newPod *corev1.Pod) bool {
+	running := make(map[string]struct{})
+	for _, statuses := range [][]corev1.ContainerStatus{
+		oldPod.Status.InitContainerStatuses, oldPod.Status.ContainerStatuses, oldPod.Status.EphemeralContainerStatuses,
+	} {
+		for i := range statuses {
+			if statuses[i].State.Running != nil && statuses[i].ContainerID != "" {
+				running[statuses[i].ContainerID] = struct{}{}
+			}
+		}
+	}
+	for _, statuses := range [][]corev1.ContainerStatus{
+		newPod.Status.InitContainerStatuses, newPod.Status.ContainerStatuses, newPod.Status.EphemeralContainerStatuses,
+	} {
+		for i := range statuses {
+			if statuses[i].State.Running == nil || statuses[i].ContainerID == "" {
+				continue
+			}
+			if _, ok := running[statuses[i].ContainerID]; !ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (w *podWatcher) enqueueLoggingScans(pod *corev1.Pod) {

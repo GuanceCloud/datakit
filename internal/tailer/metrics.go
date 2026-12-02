@@ -14,12 +14,13 @@ import (
 
 var (
 	// 文件监控相关指标.
-	createEventCounter *prometheus.CounterVec // 接收到的文件创建事件总数
-	discardCounter     *prometheus.CounterVec // 基于白名单丢弃的日志总数
-	openFilesGauge     *prometheus.GaugeVec   // 当前打开的文件数量
-	rotateCounter      *prometheus.CounterVec // 文件轮转总数
-	parseFailCounter   *prometheus.CounterVec // 解析失败的日志总数
-	multilineCounter   *prometheus.CounterVec // 多行日志状态总数
+	createEventCounter   *prometheus.CounterVec // 接收到的文件创建事件总数
+	discardCounter       *prometheus.CounterVec // 基于白名单丢弃的日志总数
+	openFilesGauge       *prometheus.GaugeVec   // 当前打开的文件数量
+	rotateCounter        *prometheus.CounterVec // 文件轮转总数
+	parseFailCounter     *prometheus.CounterVec // 解析失败的日志总数
+	multilineCounter     *prometheus.CounterVec // 多行日志状态总数
+	fragmentSplitCounter prometheus.Counter
 
 	// 套接字日志相关指标.
 	socketConnectCounter *prometheus.CounterVec // 套接字连接状态总数
@@ -99,6 +100,13 @@ func setupMetrics() {
 		},
 	)
 
+	fragmentSplitCounter = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: "datakit",
+		Subsystem: "tailer",
+		Name:      "container_fragment_splits_total",
+		Help:      "Number of container log segments emitted at the fragment buffer limit",
+	})
+
 	// 多行日志状态指标
 	multilineCounter = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
@@ -176,6 +184,7 @@ func setupMetrics() {
 		openFilesGauge,
 		parseFailCounter,
 		multilineCounter,
+		fragmentSplitCounter,
 		rotateCounter,
 		socketLengthSummary,
 		socketMessageCounter,

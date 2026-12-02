@@ -11,8 +11,8 @@ dashboard :
   - desc  : 'Dameng'
     path  : 'dashboard/en/dameng'
 monitor   :
-  - desc  : 'N/A'
-    path  : '-'
+  - desc  : 'dameng'
+    path  : 'monitor/en/dameng'
 ---
 
 

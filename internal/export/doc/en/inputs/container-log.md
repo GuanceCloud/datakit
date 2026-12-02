@@ -21,6 +21,10 @@ This article will provide a detailed introduction to these two collection method
 
 Console output (stdout/stderr) is written to files by the container runtime, and DataKit automatically fetches the LogPath of the container for collection.
 
+DataKit splits a CRI or Docker JSON log entry if its fragments exceed 512 KiB in total or a smaller multiline byte limit. An increase in `datakit_tailer_container_fragment_splits_total` indicates that this happened.
+
+A short-lived container can exit before DataKit discovers its logs. `logging_search_interval` sets the interval between periodic scans and defaults to 60 seconds.
+
 If you want to customize the collection configuration, it can be done through adding container environment variables or Kubernetes Pod Annotations.
 
 -The following are the key scenarios for custom configurations:

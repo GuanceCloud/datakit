@@ -11,8 +11,8 @@ dashboard :
   - desc  : 'dameng'
     path  : 'dashboard/zh/dameng'
 monitor   :
-  - desc  : '暂无'
-    path  : '-'
+  - desc  : 'dameng'
+    path  : 'monitor/zh/dameng'
 ---
 
 {{.AvailableArchs}}

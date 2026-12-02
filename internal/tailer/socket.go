@@ -264,6 +264,7 @@ func (s *tcpServer) close() error {
 }
 
 func (s *tcpServer) forwardMessage(ctx context.Context, feed func([]socketMessage)) error {
+	sep := reader.LineSeparatorForEncoding(s.cfg.characterEncoding)
 	for {
 		conn, err := s.listener.Accept()
 		if err != nil {
@@ -278,7 +279,7 @@ func (s *tcpServer) forwardMessage(ctx context.Context, feed func([]socketMessag
 			defer conn.Close() // nolint
 			sourceIP := sourceIPFromAddr(conn.RemoteAddr())
 
-			rd := reader.NewReader(conn)
+			rd := reader.NewReader(conn, reader.WithLineSeparator(sep), reader.WithTailOnEOF())
 			var mult *multiline.Multiline
 			if s.cfg.enableMultiline {
 				// validated in setup(), should not fail here
@@ -378,6 +379,7 @@ func (s *udpServer) forwardMessage(ctx context.Context, feed func([]socketMessag
 		decoder, _ = encoding.NewDecoder(s.cfg.characterEncoding)
 	}
 
+	sep := reader.LineSeparatorForEncoding(s.cfg.characterEncoding)
 	buf := make([]byte, 64*1024)
 	for {
 		select {
@@ -399,11 +401,17 @@ func (s *udpServer) forwardMessage(ctx context.Context, feed func([]socketMessag
 		}
 
 		sourceIP := sourceIPFromAddr(addr)
+		var pending []socketMessage
+		if mult != nil && sourceIP != multilineSourceIP {
+			if text := mult.EndRecord(); len(text) != 0 {
+				pending = append(pending, socketMessage{content: text, sourceIP: multilineSourceIP})
+			}
+			multilineSourceIP = sourceIP
+		}
 		packet := make([]byte, n)
 		copy(packet, buf[:n])
-		lines := reader.SplitLines(packet)
+		lines := sep.Split(packet)
 
-		var pending []socketMessage
 		for _, line := range lines {
 			if len(line) == 0 {
 				continue
@@ -415,15 +423,10 @@ func (s *udpServer) forwardMessage(ctx context.Context, feed func([]socketMessag
 			}
 
 			text = removeAnsiEscapeCodes(text, s.cfg.removeAnsiEscapeCodes)
-			if s.cfg.enableMultiline && mult != nil {
-				msg, nextMultilineSourceIP := processMultilineSocketMessage(
-					mult, text, sourceIP, multilineSourceIP,
-				)
-				multilineSourceIP = nextMultilineSourceIP
-				if len(msg.content) != 0 {
-					pending = append(pending, msg)
-				}
-			} else if len(text) != 0 {
+			if mult != nil {
+				text, _ = mult.ProcessLine(multiline.TrimRightSpace(text))
+			}
+			if len(text) != 0 {
 				pending = append(pending, socketMessage{
 					content:  text,
 					sourceIP: sourceIP,
@@ -442,38 +445,6 @@ func decodingBytes(decoder *encoding.Decoder, text []byte) ([]byte, error) {
 		return text, nil
 	}
 	return decoder.Bytes(text)
-}
-
-func processMultilineSocketMessage(
-	mult *multiline.Multiline,
-	text []byte,
-	sourceIP string,
-	multilineSourceIP string,
-) (socketMessage, string) {
-	text, state := mult.ProcessLine(multiline.TrimRightSpace(text))
-	switch state {
-	case multiline.NewMultiline:
-		outputSourceIP := multilineSourceIP
-		if outputSourceIP == "" {
-			outputSourceIP = sourceIP
-		}
-		return socketMessage{content: text, sourceIP: outputSourceIP}, sourceIP
-	case multiline.NoContext:
-		return socketMessage{content: text, sourceIP: sourceIP}, multilineSourceIP
-	case multiline.FlushPartial:
-		outputSourceIP := multilineSourceIP
-		if outputSourceIP == "" {
-			outputSourceIP = sourceIP
-		}
-		return socketMessage{content: text, sourceIP: outputSourceIP}, ""
-	case multiline.Written:
-		if multilineSourceIP == "" {
-			multilineSourceIP = sourceIP
-		}
-		return socketMessage{}, multilineSourceIP
-	default:
-		return socketMessage{content: text, sourceIP: sourceIP}, multilineSourceIP
-	}
 }
 
 func flushMultilineBuffer(

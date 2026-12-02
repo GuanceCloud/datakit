@@ -147,6 +147,13 @@ func (m *Multiline) BuffLength() int {
 	return m.buff.Len()
 }
 
+// EndRecord flushes the buffered text and starts a new multiline context.
+func (m *Multiline) EndRecord() []byte {
+	text := m.Flush()
+	m.lastFlushState = NoContext
+	return text
+}
+
 func (m *Multiline) Flush() []byte {
 	if m.buff.Len() == 0 {
 		return nil

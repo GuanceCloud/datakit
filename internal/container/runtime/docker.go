@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -82,6 +84,90 @@ func NewDockerRuntime(endpoint string, procMountPoint string) (ContainerRuntime,
 
 func (d *dockerClient) Close() error { return d.client.Close() }
 
+// dockerEventsWarnInterval bounds how often a failing event stream is logged.
+const dockerEventsWarnInterval = time.Minute
+
+// Events returns channels on both success and failure. Signal readiness when
+// the daemon actually accepts the subscription, including an idle stream.
+type dockerEventsTransport struct {
+	http.RoundTripper
+	connected func()
+}
+
+func (t dockerEventsTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.RoundTripper.RoundTrip(req)
+	if err == nil && resp.StatusCode == http.StatusOK {
+		t.connected()
+	}
+	return resp, err
+}
+
+// WatchContainerStarts coalesces starts and requests a catch-up scan on each
+// successful subscription. Closing the channel acknowledges cancellation.
+func (d *dockerClient) WatchContainerStarts(ctx context.Context) <-chan struct{} {
+	out := make(chan struct{}, 1)
+	signal := func() {
+		select {
+		case out <- struct{}{}:
+		default:
+		}
+	}
+
+	go func() {
+		defer close(out)
+		// Bound the handshake, leaving the lifetime of the stream to ctx.
+		streamHTTP := &http.Client{
+			Transport:     &http.Transport{ResponseHeaderTimeout: dockerRequestTimeout},
+			CheckRedirect: docker.CheckRedirect,
+		}
+		client, err := docker.NewClientWithOpts(
+			docker.WithHTTPClient(streamHTTP), docker.WithHost(d.client.DaemonHost()),
+			docker.WithVersion(d.client.ClientVersion()), docker.WithHTTPHeaders(defaultHeaders),
+		)
+		if err != nil {
+			criLog.Warnf("cannot initialize Docker events client: %s", err)
+			return
+		}
+		defer func() { _ = client.Close() }()
+		// The SDK has now configured the socket transport and fixed the API
+		// version. This dedicated client only issues GET /events.
+		streamHTTP.Transport = dockerEventsTransport{streamHTTP.Transport, signal}
+		opts := types.EventsOptions{Filters: filters.NewArgs(filters.Arg("type", "container"), filters.Arg("event", "start"))}
+		var lastWarn time.Time
+		for ctx.Err() == nil {
+			msgs, errs := client.Events(ctx, opts)
+			reason := "interrupted"
+		stream:
+			for {
+				select {
+				case <-msgs:
+					signal()
+				case err, open := <-errs:
+					if !open { // The SDK has closed the response body.
+						break stream
+					}
+					if errdefs.IsUnauthorized(err) || errdefs.IsForbidden(err) || errors.Is(err, os.ErrPermission) {
+						reason = "access denied"
+					}
+				}
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			if time.Since(lastWarn) >= dockerEventsWarnInterval {
+				criLog.Warnf("Docker start event stream %s, retrying in 5s", reason)
+				lastWarn = time.Now()
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(5 * time.Second):
+			}
+		}
+	}()
+	return out
+}
+
 func (d *dockerClient) Version() (*VersionInfo, error) {
 	info, err := d.client.ServerVersion(context.TODO())
 	if err != nil {
@@ -112,7 +198,6 @@ func (d *dockerClient) listContainers(ctx context.Context, withDetails bool) ([]
 	}
 
 	var containers []*Container
-	var lastErr error
 	host := &hostCapacity{}
 
 	for _, c := range cList {
@@ -141,11 +226,11 @@ func (d *dockerClient) listContainers(ctx context.Context, withDetails bool) ([]
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if errors.Is(err, context.DeadlineExceeded) || docker.IsErrConnectionFailed(err) {
+		if docker.IsErrConnectionFailed(err) {
 			return nil, err
 		}
 		if err != nil {
-			lastErr = err
+			container.InspectFailed = true
 		} else {
 			container.Pid = status.Pid
 			container.StartedAt = status.StartedAt
@@ -158,7 +243,7 @@ func (d *dockerClient) listContainers(ctx context.Context, withDetails bool) ([]
 		containers = append(containers, container)
 	}
 
-	return containers, lastErr
+	return containers, nil
 }
 
 func (d *dockerClient) ContainerStatus(id string) (*ContainerStatus, error) {

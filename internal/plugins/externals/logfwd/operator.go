@@ -9,6 +9,7 @@
 package logfwd
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -54,7 +55,7 @@ func newOperatorClient(baseURL string) *operatorClient {
 }
 
 // fetchOperatorResponse fetches response from datakit-operator.
-func (oc *operatorClient) fetchOperatorResponse(namespace, podName, podLabels string) (*operatorAPIResponse, error) {
+func (oc *operatorClient) fetchOperatorResponse(ctx context.Context, namespace, podName, podLabels string) (*operatorAPIResponse, error) {
 	if oc.baseURL == "" {
 		return nil, fmt.Errorf("operator base URL not configured")
 	}
@@ -66,7 +67,11 @@ func (oc *operatorClient) fetchOperatorResponse(namespace, podName, podLabels st
 		reqURL += "&pod_labels=" + url.QueryEscape(podLabels)
 	}
 
-	resp, err := oc.client.Get(reqURL)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := oc.client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch operator response: %w", err)
 	}

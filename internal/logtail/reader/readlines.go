@@ -16,8 +16,10 @@ var ErrReadEmpty = errors.New("read 0")
 
 type Reader interface {
 	SetReader(io.Reader)
+	SetLineSeparator(LineSeparator)
 	ReadLines() ([][]byte, int, error)
 	ReadLineBlock() ([]byte, int, error)
+	PendingBytes() int
 }
 
 type reader struct {
@@ -44,13 +46,33 @@ func (r *reader) SetReader(rd io.Reader) {
 	r.rd = rd
 }
 
+func (r *reader) SetLineSeparator(s LineSeparator) {
+	r.opt.separator = s
+}
+
+// PendingBytes returns the bytes retained until the current line ends.
+func (r *reader) PendingBytes() int { return len(r.previousBlock) }
+
 func (r *reader) ReadLines() ([][]byte, int, error) {
 	n, err := r.rd.Read(r.buf)
 	if err != nil && err != io.EOF {
 		return nil, n, err
 	}
 	if n == 0 {
+		if err == io.EOF && r.opt.flushTailOnEOF && len(r.previousBlock) != 0 {
+			tail := r.previousBlock
+			r.previousBlock = nil
+			return [][]byte{tail}, 0, nil
+		}
 		return nil, n, ErrReadEmpty
+	}
+
+	if sep := r.opt.separator; sep != LineFeed && !r.opt.disablePreviousBlock {
+		block := r.splitUTF16Block(r.buf[:n])
+		if len(block) == 0 {
+			return nil, n, nil
+		}
+		return sep.Split(block), n, nil
 	}
 
 	dst := make([]byte, n)
@@ -67,11 +89,15 @@ func (r *reader) ReadLineBlock() ([]byte, int, error) {
 		return nil, n, ErrReadEmpty
 	}
 
+	if r.opt.separator != LineFeed {
+		return r.splitUTF16Block(r.buf[:n]), n, nil
+	}
+
 	return r.splitLineBlock(r.buf[:n]), n, nil
 }
 
 func (r *reader) splitLines(b []byte) [][]byte {
-	lines := SplitLines(b)
+	lines := r.opt.separator.Split(b)
 	if len(lines) == 0 {
 		return nil
 	}
@@ -139,6 +165,34 @@ func (r *reader) splitLineBlock(b []byte) []byte {
 	}
 
 	return block
+}
+
+func (r *reader) splitUTF16Block(b []byte) []byte {
+	// The last buffered byte may be the first half of the next separator.
+	start := len(r.previousBlock) &^ 1
+	data := b
+	if len(r.previousBlock) != 0 {
+		r.previousBlock = append(r.previousBlock, b...)
+		data = r.previousBlock
+	}
+
+	sep := r.opt.separator
+	end := 0
+	for i := len(data)&^1 - 2; i >= start; i -= 2 {
+		if data[i] == sep[0] && data[i+1] == sep[1] {
+			end = i + 2
+			break
+		}
+	}
+	if len(data)-end > r.opt.maxLineLength {
+		end = sep.completeUTF16Prefix(data)
+	}
+
+	if end > 0 {
+		r.previousBlock = nil
+	}
+	r.previousBlock = append(r.previousBlock[:0], data[end:]...)
+	return bytes.Clone(data[:end])
 }
 
 func SplitLines(b []byte) [][]byte {

@@ -12,6 +12,7 @@ import (
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/encoding/unicode"
+	"golang.org/x/text/transform"
 )
 
 var (
@@ -53,6 +54,26 @@ func (d *Decoder) String(s string) (string, error) {
 
 func (d *Decoder) Bytes(b []byte) ([]byte, error) {
 	return d.decoder.Bytes(b)
+}
+
+// CompletePrefix returns the number of bytes that can be decoded without EOF.
+// Plain text uses UTF-8 character boundaries while retaining its original bytes.
+func (d *Decoder) CompletePrefix(src []byte) int {
+	dec := unicode.UTF8.NewDecoder()
+	if d != nil && d.decoder.Transformer != transform.Nop {
+		dec = d.decoder
+	}
+	dec.Reset()
+	var scratch [4096]byte
+	consumed := 0
+	for consumed < len(src) {
+		_, n, err := dec.Transform(scratch[:], src[consumed:], false)
+		consumed += n
+		if err != transform.ErrShortDst {
+			break
+		}
+	}
+	return consumed
 }
 
 func DetectEncoding(s string) (string, error) {

@@ -150,6 +150,13 @@ make ut UT_EXCLUDE="integration|e2e"
 - No magic numbers for buffer sizes
 - No `void*` magic unless implementing generic data structures
 
+## AI 可靠性评审
+
+1. 选定一项用户可观察的行为，从调用方、文档或测试确认输入、预期和限制。评审改动时记录基线和目标版本，排查缺陷时记录当前提交和入口。影响结论的约定不明确时，向用户核实。
+2. 从真实入口追到结果消费方，找出关键假设。从正常用例出发，每次只改一个条件，跟踪对象、状态和输出，检查顺序保证、重扫或去重等保护是否生效。
+3. 先预测错误输出，再从真实入口运行正常用例和最小反例。测试准备应保留待验证的生产步骤。日志按来源和序号核对正文、缺失和重复。
+4. 报告代码位置、触发条件、预期、实测、影响和验证命令，区分已复现、代码推断和待验证项。对照基线判断是否为回归。若排除反例，说明生效的保护和验证范围。
+
 ## GitLab CI Integration
 
 These global settings are applied for all Gitlab related topics.

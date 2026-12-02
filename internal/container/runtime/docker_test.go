@@ -69,14 +69,16 @@ func TestDockerCollectUsesOneInspectPerContainer(t *testing.T) {
 	require.Equal(t, count, statsCalls)
 }
 
-func TestDockerListSkipsVanishedContainer(t *testing.T) {
+func TestDockerListKeepsHealthyContainers(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch req.URL.Path {
 		case "/v1.44/containers/json":
-			_, _ = io.WriteString(w, `[{"Id":"healthy"},{"Id":"gone"}]`)
+			_, _ = io.WriteString(w, `[{"Id":"slow"},{"Id":"gone"},{"Id":"healthy"}]`)
 		case "/v1.44/containers/healthy/json":
 			_, _ = io.WriteString(w, `{"State":{"Pid":42}}`)
+		case "/v1.44/containers/slow/json":
+			<-req.Context().Done()
 		case "/v1.44/containers/gone/json":
 			http.Error(w, `{"message":"container not found"}`, http.StatusNotFound)
 		default:
@@ -84,15 +86,17 @@ func TestDockerListSkipsVanishedContainer(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	client, err := docker.NewClientWithOpts(docker.WithHost(server.URL), docker.WithVersion("1.44"))
+	client, err := docker.NewClientWithOpts(docker.WithHost(server.URL), docker.WithVersion("1.44"), docker.WithTimeout(time.Second))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, client.Close()) })
 	rt := &dockerClient{client: client}
 	items, err := rt.ListContainers()
 	require.NoError(t, err)
-	require.Len(t, items, 1)
-	require.Equal(t, "healthy", items[0].ID)
-	require.Equal(t, 42, items[0].Pid)
+	require.Len(t, items, 2)
+	require.Equal(t, "slow", items[0].ID)
+	require.True(t, items[0].InspectFailed)
+	require.Equal(t, "healthy", items[1].ID)
+	require.Equal(t, 42, items[1].Pid)
 }
 
 type dockerTestTransport func(*http.Request) (*http.Response, error)

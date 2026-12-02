@@ -19,12 +19,10 @@ import (
 	"time"
 
 	"github.com/GuanceCloud/cliutils/logger"
-	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/goroutine"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/tailer"
 )
 
 var (
-	g           = goroutine.NewGroup(goroutine.Option{Name: "logfwd"})
 	log         = logger.DefaultSLogger("logfwd")
 	loggerLevel = os.Getenv("LOGFWD_LOG_LEVEL")
 )
@@ -79,87 +77,99 @@ func StartLogForwarding(ctx context.Context) error {
 		return fmt.Errorf("failed to start runner: %w", err)
 	}
 
+	watcherDone := make(chan struct{})
+	go func() {
+		defer close(watcherDone)
+		runner.watch(ctx)
+	}()
 	<-ctx.Done()
-
-	if err := runner.Stop(); err != nil {
-		log.Errorf("error stopping runner: %v", err)
-		return err
-	}
+	runner.Stop(watcherDone)
 
 	log.Info("logfwd stopped")
 	return nil
 }
 
+const drainTimeout = 10 * time.Second
+
+type runningTailers struct {
+	tailers []*tailer.Tailer
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
+}
+
+func stopTailers(groups ...*runningTailers) {
+	for _, group := range groups {
+		if group == nil {
+			continue
+		}
+		for _, t := range group.tailers {
+			t.Close()
+		}
+	}
+	for _, group := range groups {
+		if group != nil {
+			group.wg.Wait()
+			group.cancel()
+		}
+	}
+}
+
 type runner struct {
-	datakitEndpoint   string
-	envTailers        []*tailer.Tailer
-	operatorTailers   []*tailer.Tailer
-	operatorConfigMD5 string
-	wsClient          *websocketClient
-	operatorClient    *operatorClient
-	podLabels         map[string]string
-	podLabelsStr      string
-	mutex             sync.RWMutex
-	stopChan          chan struct{}
+	datakitEndpoint             string
+	envTailers, operatorTailers *runningTailers
+	operatorConfigMD5           string
+	wsClient                    *websocketClient
+	ctx                         context.Context
+	cancel                      context.CancelFunc
+	writerDone                  chan struct{}
+	operatorClient              *operatorClient
+	podLabels                   map[string]string
+	podLabelsStr                string
 }
 
 func newRunner(datakitEndpoint, operatorURL string) *runner {
-	var opClient *operatorClient
-	if operatorURL != "" {
-		opClient = newOperatorClient(operatorURL)
-	}
-
-	return &runner{
-		datakitEndpoint: datakitEndpoint,
-		envTailers:      make([]*tailer.Tailer, 0),
-		operatorTailers: make([]*tailer.Tailer, 0),
-		operatorClient:  opClient,
-		stopChan:        make(chan struct{}),
-	}
+	return &runner{datakitEndpoint: datakitEndpoint, operatorClient: newOperatorClient(operatorURL)}
 }
 
 func (r *runner) Start() error {
-	wsClient, err := createWebsocketClient(r.datakitEndpoint)
-	if err != nil {
-		return fmt.Errorf("failed to create websocket client: %w", err)
+	timeout := 5 * time.Second
+	if value := os.Getenv("LOGFWD_WRITE_TIMEOUT"); value != "" {
+		var err error
+		timeout, err = time.ParseDuration(value)
+		if err != nil || timeout <= 0 {
+			return fmt.Errorf("LOGFWD_WRITE_TIMEOUT must be a positive duration")
+		}
 	}
-	r.wsClient = wsClient
+	u, err := url.Parse("ws://" + r.datakitEndpoint + "/logfwd")
+	if err != nil {
+		return err
+	}
+	r.wsClient = newWebsocketClient(u, timeout)
+	r.ctx, r.cancel = context.WithCancel(context.Background())
+	r.writerDone = make(chan struct{})
+	go func() {
+		defer close(r.writerDone)
+		r.wsClient.start(r.ctx)
+	}()
 
 	if err := r.handleEnvConfigs(); err != nil {
 		log.Errorf("failed to handle env configs: %v", err)
 	}
-
-	r.startOperatorWatcher()
-
 	log.Info("logfwd runner started")
 	return nil
 }
 
-func (r *runner) Stop() error {
-	close(r.stopChan)
-
-	r.mutex.Lock()
-	defer r.mutex.Unlock()
-
-	for _, t := range r.envTailers {
-		t.Close()
+func (r *runner) Stop(watcherDone <-chan struct{}) {
+	// An Operator reload may already be draining when SIGTERM arrives.
+	deadline := time.AfterFunc(drainTimeout, r.cancel)
+	<-watcherDone
+	stopTailers(r.envTailers, r.operatorTailers)
+	close(r.wsClient.dataCh)
+	<-r.writerDone
+	if !deadline.Stop() {
+		log.Warn("logfwd shutdown deadline reached, pending logs may be lost")
 	}
-	for _, t := range r.operatorTailers {
-		t.Close()
-	}
-
-	r.envTailers = nil
-	r.operatorTailers = nil
-
-	if r.wsClient != nil {
-		if err := r.wsClient.close(); err != nil {
-			log.Errorf("error closing websocket client: %v", err)
-			return err
-		}
-	}
-
-	log.Info("logfwd runner stopped")
-	return nil
+	r.cancel()
 }
 
 func (r *runner) handleEnvConfigs() error {
@@ -178,18 +188,19 @@ func (r *runner) handleEnvConfigs() error {
 		return fmt.Errorf("failed to parse env log configs: %w", err)
 	}
 
-	return r.updateEnvTailers(configs)
+	r.envTailers, err = r.createTailers(configs, "env")
+	return err
 }
 
-func (r *runner) createTailers(configs []*logConfig, name string) ([]*tailer.Tailer, error) {
+func (r *runner) createTailers(configs []*logConfig, name string) (*runningTailers, error) {
 	if len(configs) == 0 {
 		log.Debugf("no %s configs to create tailers for", name)
-		return []*tailer.Tailer{}, nil
+		return nil, nil
 	}
 
-	tailers := make([]*tailer.Tailer, 0, len(configs))
+	ctx, cancel := context.WithCancel(r.ctx)
+	group := &runningTailers{cancel: cancel}
 	var errors []string
-
 	for _, cfg := range configs {
 		if cfg.Disable || cfg.Path == "" {
 			continue
@@ -197,66 +208,31 @@ func (r *runner) createTailers(configs []*logConfig, name string) ([]*tailer.Tai
 
 		log.Infof("creating tailer for path: %s", cfg.Path)
 
-		t, err := r.createAndStartTailer(cfg)
+		forward := forwardFunc(cfg, func(data []byte) error {
+			return r.wsClient.enqueue(ctx, data)
+		})
+		t, err := tailer.NewTailer([]string{cfg.Path}, buildTailerOptions(ctx, cfg, forward)...)
 		if err != nil {
 			errMsg := fmt.Sprintf("failed to create tailer for path %s: %v", cfg.Path, err)
 			log.Warnf(errMsg)
 			errors = append(errors, errMsg)
 			continue
 		}
-		tailers = append(tailers, t)
+		group.tailers = append(group.tailers, t)
+		group.wg.Go(t.Start)
 	}
 
 	// If all tailers failed to create, return an error
-	if len(tailers) == 0 && len(errors) > 0 {
+	if len(group.tailers) == 0 && len(errors) > 0 {
+		cancel()
 		return nil, fmt.Errorf("failed to create any %s tailers: %v", name, errors)
 	}
 
-	log.Infof("created %d %s tailers", len(tailers), name)
-	return tailers, nil
+	log.Infof("created %d %s tailers", len(group.tailers), name)
+	return group, nil
 }
 
-func (r *runner) updateEnvTailers(configs []*logConfig) error {
-	r.mutex.Lock()
-	defer r.mutex.Unlock()
-
-	// Close existing tailers
-	for _, t := range r.envTailers {
-		t.Close()
-	}
-
-	// Create new tailers
-	newTailers, err := r.createTailers(configs, "env")
-	if err != nil {
-		return err
-	}
-
-	r.envTailers = newTailers
-	log.Info("updated environment tailers")
-	return nil
-}
-
-func (r *runner) updateOperatorTailers(configs []*logConfig) error {
-	r.mutex.Lock()
-	defer r.mutex.Unlock()
-
-	// Close existing tailers
-	for _, t := range r.operatorTailers {
-		t.Close()
-	}
-
-	// Create new tailers
-	newTailers, err := r.createTailers(configs, "operator")
-	if err != nil {
-		return err
-	}
-
-	r.operatorTailers = newTailers
-	log.Info("updated operator tailers")
-	return nil
-}
-
-func (r *runner) handleOperatorConfigs() {
+func (r *runner) handleOperatorConfigs(ctx context.Context) {
 	if r.operatorClient == nil {
 		return
 	}
@@ -264,7 +240,7 @@ func (r *runner) handleOperatorConfigs() {
 	log.Debugf("fetching operator configs for pod: namespace=%s, name=%s, labels=%s",
 		podNamespace, podName, r.podLabelsStr)
 
-	apiResp, err := r.operatorClient.fetchOperatorResponse(podNamespace, podName, r.podLabelsStr)
+	apiResp, err := r.operatorClient.fetchOperatorResponse(ctx, podNamespace, podName, r.podLabelsStr)
 	if err != nil {
 		log.Errorf("failed to fetch operator configs for pod %s/%s: %v", podNamespace, podName, err)
 		return
@@ -295,9 +271,7 @@ func (r *runner) handleOperatorConfigs() {
 	newMD5 := fmt.Sprintf("%x", h.Sum(nil))
 
 	// Check if configs have changed
-	r.mutex.RLock()
 	currentMD5 := r.operatorConfigMD5
-	r.mutex.RUnlock()
 
 	if newMD5 == currentMD5 {
 		log.Debugf("operator configs unchanged for pod %s/%s, configName=%s, MD5: %s", podNamespace, podName, configName, currentMD5)
@@ -316,76 +290,40 @@ func (r *runner) handleOperatorConfigs() {
 	}
 
 	// Update tailers with new configs
-	if err := r.updateOperatorTailers(configs); err != nil {
+	if group := r.operatorTailers; group != nil {
+		deadline := time.AfterFunc(drainTimeout, group.cancel)
+		stopTailers(group)
+		deadline.Stop()
+		r.operatorTailers = nil
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	r.operatorTailers, err = r.createTailers(configs, "operator")
+	if err != nil {
 		log.Errorf("failed to update operator tailers: %v", err)
 		return
 	}
 
 	// Update stored MD5
-	r.mutex.Lock()
 	r.operatorConfigMD5 = newMD5
-	r.mutex.Unlock()
 
 	log.Infof("operator configs updated successfully for pod %s/%s, configName=%s, %d configs processed",
 		podNamespace, podName, configName, len(configs))
 }
 
-func (r *runner) startOperatorWatcher() {
+func (r *runner) watch(ctx context.Context) {
 	if r.operatorClient == nil {
 		return
 	}
-
-	watcherGo := goroutine.NewGroup(goroutine.Option{Name: "operator-watcher"})
-	watcherGo.Go(func(ctx context.Context) error {
-		ticker := time.NewTicker(time.Minute)
-		defer ticker.Stop()
-
-		for {
-			select {
-			case <-ticker.C:
-				r.handleOperatorConfigs()
-			case <-r.stopChan:
-				return nil
-			}
+	tick := time.NewTicker(time.Minute)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			r.handleOperatorConfigs(ctx)
 		}
-	})
-}
-
-func (r *runner) createAndStartTailer(cfg *logConfig) (*tailer.Tailer, error) {
-	fn := forwardFunc(cfg, r.wsClient.writeMessage)
-	opts := buildTailerOptions(cfg, fn)
-
-	t, err := tailer.NewTailer([]string{cfg.Path}, opts...)
-	if err != nil {
-		log.Errorf("failed to create tailer for path %s: %v", cfg.Path, err)
-		return nil, err
 	}
-
-	g.Go(func(ctx context.Context) error {
-		t.Start()
-		return nil
-	})
-
-	return t, nil
-}
-
-func createWebsocketClient(endpoint string) (*websocketClient, error) {
-	wsURL := fmt.Sprintf("ws://%s/logfwd", endpoint)
-	u, err := url.Parse(wsURL)
-	if err != nil {
-		return nil, fmt.Errorf("invalid websocket URL: %w", err)
-	}
-
-	wsClient := newWebsocketClient(u)
-	if err := wsClient.tryConnectWebsocketServer(); err != nil {
-		return nil, fmt.Errorf("failed to connect websocket server: %w", err)
-	}
-
-	wsGo := goroutine.NewGroup(goroutine.Option{Name: "websocket"})
-	wsGo.Go(func(ctx context.Context) error {
-		wsClient.start()
-		return nil
-	})
-
-	return wsClient, nil
 }

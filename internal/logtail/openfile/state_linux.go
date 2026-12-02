@@ -10,9 +10,17 @@ package openfile
 
 import (
 	"fmt"
+	"os"
 	"strconv"
 	"syscall"
 )
+
+// FileIdentity derives the inode tag and recorder key from the open file's stat.
+func FileIdentity(path string, info os.FileInfo) (inode, key string) {
+	stat := info.Sys().(*syscall.Stat_t) //nolint:forcetypeassert // os.File.Stat on Linux returns syscall.Stat_t.
+	inode = strconv.Itoa(int(stat.Ino))
+	return inode, path + "::" + inode
+}
 
 func FileKey(file string) string {
 	return file + "::" + Inode(file)

@@ -2,6 +2,22 @@
 
 <!-- cspell:ignore upgrader undercounted unsampled uninstallation tablespaces -->
 
+## 2.20.1(2026/12/02) {#cl-2.20.1}
+
+This release includes the following fixes and improvements.
+
+### Bug Fixes {#cl-2.20.1-fix}
+
+- HTTP/1.1 and HTTP/2 over TLS probes now use environment proxy settings, including `NO_PROXY`, when the task proxy is empty. An explicitly configured task proxy takes precedence (#3442)
+
+### Improvements {#cl-2.20.1-opt}
+
+- Improved log collection logic to fix cases where log content was overwritten or incorrectly combined (#3438, #3440, #3443, #3448, #3449, #3451, #3452, #3453)
+- The Oracle metrics reference now documents `process_limit` as the percentage of the configured process limit currently in use (#3435)
+- The Dameng integration documentation now links to its monitor templates (!4362)
+
+---
+
 ## 2.20.0(2026/11/27) {#cl-2.20.0}
 
 This release adds security log ingestion, slot-based EdgeFlow routing, and complete offline installation bundles. It also fixes container collection and leader election issues.

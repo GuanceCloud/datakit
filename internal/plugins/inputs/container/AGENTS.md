@@ -39,6 +39,7 @@
 - `not_synced`、`not_found` 和其他 cache error 都是暂时的元数据不可用，不等价于“Pod 没有 Annotation/CRD 配置”。已有日志任务遇到 `podMetadataUnavailable` 时必须保留上次成功的 `info`、有效配置和 tailer。
 - 新容器第一次 cache miss 时仍允许利用 runtime 元数据和 `DATAKIT_LOGS_CONFIG`；无其他有效配置时可先建立默认 stdout 任务，待后续 cache hit 再补充 Pod 元数据和 reconcile。
 - Pod 元数据缺失只影响 enrich/reconciliation，容器是否存活必须以成功的 runtime `ListContainers` 结果判断。runtime 列表失败时直接保留全部任务，绝不能用空 active set 清场。
+- Docker 列表成功后，单个容器的 HTTP inspect 错误或请求超时只影响该容器。保留其存活记录和现有 tailer，同时处理同轮其他容器。容器已消失的 404 沿用清理语义，取消或 runtime 连接失败仍结束扫描。
 - cache miss 日志应限速，metrics label 必须保持有限集合；不要把 namespace、Pod、container ID 等高基数字段加入内部 Prometheus metric label。
 
 ## Kubernetes 资源缓存生命周期
@@ -61,10 +62,10 @@
 
 1. `runLoggingDiscovery` 启动时立即执行一次 `gatherLogging("initial")`。
 2. 周期 ticker 执行 `gatherLogging("ticker")`。
-3. 本节点 Pod Add，以及 NodeName 改变或 phase 首次进入 Running 的 Update，分别安排 0、1、3 秒三次扫描请求。
+3. 本节点 Pod Add，以及 NodeName 改变、phase 首次进入 Running 或发现新的 Running 普通、init 或临时容器 ID 的 Update，分别安排 0、1、3 秒三次扫描请求。
 4. Pod 进入 Terminating 或收到 Delete 时，延迟 1 秒请求扫描。UID 只用于队列标识和日志；事件不会按 UID 直接关闭任务。
 5. CRD Add/Update/Delete 在处理后请求一次扫描。
-6. 扫描信号会合并；0、1、3 秒的 retry queue item 按 attempt 而不是 Pod 区分，因此 Pod 突发也会在队列层合并。每个 runtime collector 的连续 Pod-event 扫描至少间隔 1 秒。不要通过扩大 worker 数、取消合并或恢复逐事件 API 查询来追求即时性。
+6. 扫描信号会合并；0、1、3 秒的 retry queue item 按 attempt 而不是 Pod 区分，因此 Pod 突发也会在队列层合并。Docker runtime 订阅本 endpoint 的容器 start 事件，首次连接或断线重连成功后补扫一次。订阅失败时按 5 秒间隔重连，周期扫描继续运行。每个 runtime collector 的 Pod/CRD 与 Docker 事件扫描共享 1 秒最小间隔。不要通过扩大 worker 数、取消合并或恢复逐事件 API 查询来追求即时性。
 
 Pod Annotation-only Update 会先进入 informer cache，但当前 `UpdateFunc` 不会因此立即请求日志扫描；新配置在下一次周期扫描或其他全量扫描时生效。用户文档所称热更新是“一个扫描周期内生效”，不是同步更新。
 
@@ -130,7 +131,6 @@ path 是任务内 tailer 的身份键。只改 source、service、pipeline、tag
 
 - 删除路径后重新加入同一路径，仍有可能与此前异步 drain 重叠。保留路径的选项更新会先输出旧 multiline 缓存，再应用最新待处理选项。
 - Annotation-only Update 不触发即时扫描；亚秒级 Running 窗口可能完全避开 runtime 扫描。
-- 同一 Pod 内 container restart 时 Pod phase 可能一直是 Running，当前 Pod Update 条件不一定发出扫描请求，新 container ID 可能要等周期或其他事件扫描。
 - Pod metadata 按 namespace/name 查询，当前未核对 cache 中 Pod UID 与 runtime label 的 Pod UID；同名 Pod 快速重建时，旧容器理论上可能短暂关联到新 Pod 元数据。
 - 空数组 `[]` 和 `null` 等价于全部 disable，`[null]` 是无效配置。
 - 上述风险必须在变更说明和测试结论中如实区分。不得用提高 APIServer QPS、无限提高扫描频率、绕过 channel 上限或取消资源边界的方式掩盖日志完整性问题。
@@ -150,8 +150,9 @@ path 是任务内 tailer 的身份键。只改 source、service、pipeline、tag
 涉及日志发现或 Pod cache 的改动至少检查以下内部指标：
 
 - `datakit_kubernetes_apiserver_requests_total{component,verb,resource,code}`：普通节点日志/metadata watcher 使用 `component="container_runtime"`；用 counter 增量计算 QPS，不看累计值猜测速率。
-- `datakit_input_container_logging_discovery_cost_seconds{trigger}`：`trigger` 仅使用 `initial`、`ticker`、`pod-event` 等有限值。
+- `datakit_input_container_logging_discovery_cost_seconds{trigger}`：`trigger` 仅使用 `initial`、`ticker`、`pod-event` 和 `docker-event` 等有限值。
 - `datakit_input_container_logging_discovery_schedule_delay_seconds`：观察周期扫描排队/阻塞。
+- `datakit_input_container_logging_docker_inspect_failures_total`：统计列表成功后因容器详情不可用而跳过的发现次数。
 - `datakit_input_container_pod_cache_miss_total{usage,reason}`：`usage` 为 logging/metric/object，`reason` 为 not_synced/not_found/error。删除阶段的 not_found 可能是正常竞争，不能单凭此指标判定丢日志。
 - `datakit_input_container_collect_cost_seconds{category}` 与 `datakit_input_container_collect_pts_total{category}`：确认指标/对象采集没有回归。
 - `kubernetes/metrics.go` 中 legacy Pod Annotation Prometheus 的 active task、inflight scrape 和 result counter 必须维持 bounded labels，并在取消、超时和 panic 路径回收 gauge。

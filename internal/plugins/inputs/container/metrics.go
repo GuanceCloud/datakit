@@ -17,6 +17,7 @@ var (
 	collectPtsVec                    *prometheus.CounterVec
 	loggingDiscoveryCostVec          *prometheus.SummaryVec
 	loggingDiscoveryScheduleDelayVec prometheus.Summary
+	loggingInspectFailures           prometheus.Counter
 	podCacheMissVec                  *prometheus.CounterVec
 )
 
@@ -68,6 +69,13 @@ func setupMetrics() {
 		},
 	)
 
+	loggingInspectFailures = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: "datakit",
+		Subsystem: "input",
+		Name:      "container_logging_docker_inspect_failures_total",
+		Help:      "Docker containers skipped by log discovery because their details could not be inspected",
+	})
+
 	podCacheMissVec = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: "datakit",
@@ -83,6 +91,7 @@ func setupMetrics() {
 		collectPtsVec,
 		loggingDiscoveryCostVec,
 		loggingDiscoveryScheduleDelayVec,
+		loggingInspectFailures,
 		podCacheMissVec,
 	)
 }

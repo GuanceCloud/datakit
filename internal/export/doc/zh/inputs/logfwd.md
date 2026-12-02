@@ -86,9 +86,12 @@ monitor   :
 | `LOGFWD_GLOBAL_SERVICE`            | 全局 `service`，若单条配置中未指定 `service`，则使用全局值；若全局值也为空，则回退为 `source`。                                                                                         |
 | `LOGFWD_GLOBAL_STORAGE_INDEX`      | 全局 `storage_index`，优先级高于单条配置中的 `storage_index` 字段。                                                                                                                     |
 | `LOGFWD_GLOBAL_FROM_BEGINNING_THRESHOLD_SIZE` | 全局 `from_beginning_threshold_size`，单位字节，优先级高于单条配置中的 `from_beginning_threshold_size` 字段。                                                                           |
+| `LOGFWD_WRITE_TIMEOUT` | 单次 WebSocket 写入超时，默认 `5s`，必须为正时长。 |
 | `LOGFWD_POD_NAME`                  | 自动写入 `pod_name` tag，通常通过 Downward API 注入。                                                                                                                                   |
 | `LOGFWD_POD_NAMESPACE`             | 自动写入 `namespace` tag。                                                                                                                                                              |
 | `LOGFWD_POD_IP`                    | 自动写入 `pod_ip` tag，便于定位容器实例。                                                                                                                                               |
+
+下游阻塞时，日志采集可能延迟。写入失败后重发可能产生重复日志。停止 Pod 时先退出业务容器，给 sidecar 留出 10 秒发送剩余日志，以免尾部日志丢失。
 
 > 提示：如果需要附加更多 tag，可在 Pod 中挂载 `/etc/podinfo/labels` 文件（由 Datakit-Operator 注入 logfwd sidecar 时会自动添加），logfwd 会解析并和 CRD 中的 `podTargetLabels` 对齐。
 

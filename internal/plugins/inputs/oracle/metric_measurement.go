@@ -437,6 +437,12 @@ func (m *oracleMeasurement) getSystemFields() map[string]interface{} {
 		Unit:     inputs.NCount,
 		Desc:     "Physical writes per second",
 	}
+	fields["process_limit"] = &inputs.FieldInfo{
+		DataType: inputs.Float,
+		Type:     inputs.Gauge,
+		Unit:     inputs.Percent,
+		Desc:     "Percentage of the Oracle process limit currently in use (Process Limit % from V$SYSMETRIC)",
+	}
 	fields["redo_generated"] = &inputs.FieldInfo{
 		DataType: inputs.Float,
 		Type:     inputs.Gauge,

@@ -19,6 +19,10 @@ import (
 	"time"
 
 	"github.com/GuanceCloud/cliutils/point"
+	"golang.org/x/time/rate"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	gcpmonitoring "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/cloudprovider/gcp/monitoring"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/config"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/container/filter"
@@ -28,9 +32,6 @@ import (
 	dkio "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/io"
 	k8sclient "gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/kubernetes/client"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/plugins/inputs"
-	"golang.org/x/time/rate"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 type containerCollector struct {
@@ -264,7 +265,7 @@ func (c *containerCollector) StartCollect() {
 
 	if c.enableCollectLogging {
 		g.Go(func(_ context.Context) error {
-			c.runLoggingDiscovery()
+			c.runLoggingDiscovery(datakit.Exit.Wait())
 			return nil
 		})
 	}
@@ -359,35 +360,60 @@ func (c *containerCollector) startLeaderOnlyCollect() {
 	}
 }
 
-func (c *containerCollector) runLoggingDiscovery() {
+// containerStartWatcher is implemented by runtimes that can report container
+// starts (docker events). Kubernetes nodes get the same effect from pod events.
+type containerStartWatcher interface {
+	WatchContainerStarts(ctx context.Context) <-chan struct{}
+}
+
+func (c *containerCollector) runLoggingDiscovery(stop <-chan any) {
 	loggingTicker := time.NewTicker(c.ipt.LoggingSearchInterval)
 	defer loggingTicker.Stop()
 
-	c.gatherLogging("initial")
+	var starts <-chan struct{}
+	if w, ok := c.runtime.(containerStartWatcher); ok {
+		ctx, cancel := context.WithCancel(context.Background())
+		ch := w.WatchContainerStarts(ctx)
+		defer func() {
+			cancel()
+			for range ch { // Wait until the event stream releases its connection.
+			}
+		}()
+		starts = ch
+	}
 
-	var lastPodEventScan time.Time
+	c.gatherLogging("initial")
+	var lastEventScan time.Time
 	for {
+		var trigger string
 		select {
-		case <-datakit.Exit.Wait():
+		case <-stop:
 			return
 		case scheduledAt := <-loggingTicker.C:
 			loggingDiscoveryScheduleDelayVec.Observe(time.Since(scheduledAt).Seconds())
 			c.gatherLogging("ticker")
+			continue
 		case <-c.loggingScanCh:
-			if !lastPodEventScan.IsZero() {
-				if wait := time.Second - time.Since(lastPodEventScan); wait > 0 {
-					timer := time.NewTimer(wait)
-					select {
-					case <-datakit.Exit.Wait():
-						timer.Stop()
-						return
-					case <-timer.C:
-					}
-				}
+			trigger = "pod-event"
+		case _, ok := <-starts:
+			if !ok {
+				starts = nil
+				continue
 			}
-			c.gatherLogging("pod-event")
-			lastPodEventScan = time.Now()
+			trigger = "docker-event"
 		}
+
+		if wait := time.Until(lastEventScan.Add(time.Second)); wait > 0 {
+			timer := time.NewTimer(wait)
+			select {
+			case <-stop:
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
+		c.gatherLogging(trigger)
+		lastEventScan = time.Now()
 	}
 }
 

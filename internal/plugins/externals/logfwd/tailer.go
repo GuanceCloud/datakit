@@ -9,14 +9,14 @@
 package logfwd
 
 import (
-	"errors"
+	"context"
 	"time"
 
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/container/runtime"
 	"gitlab.jiagouyun.com/cloudcare-tools/datakit/internal/tailer"
 )
 
-func buildTailerOptions(cfg *logConfig, fn tailer.ForwardFunc) []tailer.Option {
+func buildTailerOptions(ctx context.Context, cfg *logConfig, fn tailer.ForwardFunc) []tailer.Option {
 	opts := []tailer.Option{
 		tailer.WithSource(cfg.Source),
 		tailer.WithService(cfg.Service),
@@ -30,6 +30,7 @@ func buildTailerOptions(cfg *logConfig, fn tailer.ForwardFunc) []tailer.Option {
 		tailer.WithRemoveAnsiEscapeCodes(cfg.RemoveAnsiEscapeCodes),
 		tailer.WithIgnoreDeadLog(time.Hour * 12),
 		tailer.WithExtraTags(cfg.Tags),
+		tailer.WithLogfwdSidecar(ctx),
 		tailer.WithForwardFunc(fn),
 	}
 	if cfg.autoMultiline {
@@ -50,9 +51,7 @@ func buildTailerOptions(cfg *logConfig, fn tailer.ForwardFunc) []tailer.Option {
 	return opts
 }
 
-type writeMessageFunc func([]byte) error
-
-func forwardFunc(cfg *logConfig, fn writeMessageFunc) tailer.ForwardFunc {
+func forwardFunc(cfg *logConfig, send func([]byte) error) tailer.ForwardFunc {
 	return func(_, text string, fields map[string]interface{}) error {
 		msg := message{
 			Type:             "1",
@@ -62,29 +61,13 @@ func forwardFunc(cfg *logConfig, fn writeMessageFunc) tailer.ForwardFunc {
 			JSONAsFields:     cfg.JSONAsFields,
 			Pipeline:         cfg.Pipeline,
 			Log:              text,
-			Tags:             make(map[string]string),
+			Tags:             cfg.Tags,
 			Fields:           fields,
 		}
-
-		for k, v := range cfg.Tags {
-			msg.Tags[k] = v
-		}
-
 		data, err := msg.json()
 		if err != nil {
-			log.Errorf("failed to marshal message: %v", err)
 			return err
 		}
-
-		if err := fn(data); err != nil {
-			if errors.Is(err, errWebsocketQueueFull) || errors.Is(err, errWebsocketClientClosed) {
-				log.Debugf("drop log message: %v", err)
-				return err
-			}
-			log.Errorf("failed to send message: %v", err)
-			return err
-		}
-
-		return nil
+		return send(data)
 	}
 }

@@ -366,6 +366,11 @@ func TestLoggingDiscoveryKeepsTasksFromOtherEndpoints(t *testing.T) {
 	require.Same(t, original, coordinator.containerTasks[item.ID].tailers[item.LogPath].tailer)
 
 	rtB.err = nil
+	rtB.list = []*runtime.Container{{ID: item.ID, InspectFailed: true}}
+	b.gatherLogging("ticker")
+	require.Same(t, original, coordinator.containerTasks[item.ID].tailers[item.LogPath].tailer)
+
+	rtB.list = nil
 	b.gatherLogging("ticker")
 	require.Empty(t, coordinator.containerTasks)
 }

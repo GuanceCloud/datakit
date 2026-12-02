@@ -11,7 +11,7 @@ import (
 )
 
 func DidRotate(file *os.File, lastReadOffset int64) (bool, error) {
-	current, err := OpenFile(file.Name())
+	current, err := OpenFile(file.Name(), false)
 	if err != nil {
 		return false, err
 	}

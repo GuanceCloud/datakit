@@ -54,6 +54,7 @@ type Tailer struct {
 
 	source        string
 	fromBeginning bool
+	sidecarCtx    context.Context
 	ignoreDeadLog time.Duration
 	maxOpenFiles  int
 
@@ -99,6 +100,7 @@ func NewTailer(patterns []string, opts ...Option) (*Tailer, error) {
 		source:            cfg.source,
 		maxOpenFiles:      cfg.maxOpenFiles,
 		fromBeginning:     cfg.fromBeginning,
+		sidecarCtx:        cfg.sidecarCtx,
 		ignoreDeadLog:     cfg.ignoreDeadLog,
 		monitoredFiles:    make(map[string]*Single),
 
@@ -189,7 +191,7 @@ func (t *Tailer) performInitialScan() error {
 	}
 
 	t.log.Debugf("initial scan found %d files", len(files))
-	t.processFiles(ctx, files)
+	t.processFiles(ctx, files, false)
 	return nil
 }
 
@@ -202,6 +204,9 @@ func (t *Tailer) runEventLoop(shortTicker, longTicker *time.Ticker) {
 			t.log.Info("received exit signal, stopping tailer")
 			return
 		case <-t.shutdownChan:
+			if t.sidecarCtx != nil && t.sidecarCtx.Err() == nil {
+				t.scanFiles(t.sidecarCtx, true)
+			}
 			t.log.Info("received shutdown signal, stopping tailer")
 			return
 		case newOpts := <-t.updates.pending:
@@ -218,7 +223,7 @@ func (t *Tailer) runEventLoop(shortTicker, longTicker *time.Ticker) {
 			if t.shortScanEnabled {
 				t.handleLongIntervalScan(ctx, shortTicker)
 			} else {
-				t.scanFiles(ctx)
+				t.scanFiles(ctx, false)
 			}
 		}
 	}
@@ -261,17 +266,17 @@ func (t *Tailer) handleFileEvent(ctx context.Context, event fsnotify.Event, ok b
 	file := filepath.Clean(event.Name)
 	t.log.Debugf("processing file event: %s", file)
 
-	t.processFiles(ctx, []string{file})
+	t.processFiles(ctx, []string{file}, false)
 	shortTicker.Reset(defaultScanIntervalShort)
 }
 
 func (t *Tailer) handleShortIntervalScan(ctx context.Context, longTicker *time.Ticker) {
-	t.scanFiles(ctx)
+	t.scanFiles(ctx, false)
 	longTicker.Reset(defaultScanIntervalLong)
 }
 
 func (t *Tailer) handleLongIntervalScan(ctx context.Context, shortTicker *time.Ticker) {
-	t.scanFiles(ctx)
+	t.scanFiles(ctx, false)
 	shortTicker.Reset(defaultScanIntervalShort)
 }
 
@@ -297,33 +302,35 @@ func (t *Tailer) updateAllSingles(newOpts []Option) {
 	t.log.Debug("all single tailers options updated")
 }
 
-func (t *Tailer) scanFiles(ctx context.Context) {
+func (t *Tailer) scanFiles(ctx context.Context, finalScan bool) {
 	files, err := t.fileScanner.ScanFiles()
 	if err != nil {
 		t.log.RLWarnf(t.lrate, "scan files failed: %v", err)
 		return
 	}
 	t.log.Debugf("scan found %d files", len(files))
-	t.processFiles(ctx, files)
+	t.processFiles(ctx, files, finalScan)
 }
 
-func (t *Tailer) processFiles(ctx context.Context, files []string) {
+func (t *Tailer) processFiles(ctx context.Context, files []string, finalScan bool) {
 	files = t.fileFilter.IncludeFilterFiles(files)
 	files = t.fileFilter.ExcludeFilterFiles(files)
 
 	t.log.Debugf("processing %d filtered files", len(files))
 
 	for _, file := range files {
+		if ctx.Err() != nil {
+			return
+		}
 		if !t.shouldOpenFile(file) {
 			continue
 		}
 
-		t.log.Infof("creating new tailer for file %s with source %s", file, t.source)
-		t.createFileTailer(ctx, file)
+		t.createFileTailer(ctx, file, finalScan)
 	}
 }
 
-func (t *Tailer) createFileTailer(ctx context.Context, file string) {
+func (t *Tailer) createFileTailer(ctx context.Context, file string, finalScan bool) {
 	// 合并初始配置和补充配置
 	allOptions := make([]Option, 0, len(t.initialOptions)+len(t.additionalOptions))
 	allOptions = append(allOptions, t.initialOptions...)
@@ -333,7 +340,12 @@ func (t *Tailer) createFileTailer(ctx context.Context, file string) {
 		t.log.Warnf("failed to create tailer for file %s: %v", file, err)
 		return
 	}
+	if finalScan && t.coveredByReader(single.fileInfo) {
+		single.closeFile()
+		return
+	}
 
+	t.log.Infof("creating new tailer for file %s with source %s", file, t.source)
 	t.addToMonitoredFiles(file, single)
 	openFilesGauge.WithLabelValues(t.source, strconv.Itoa(t.maxOpenFiles)).Inc()
 
@@ -349,6 +361,27 @@ func (t *Tailer) createFileTailer(ctx context.Context, file string) {
 		openFilesGauge.WithLabelValues(t.source, strconv.Itoa(t.maxOpenFiles)).Dec()
 		return nil
 	})
+}
+
+func (t *Tailer) coveredByReader(info os.FileInfo) bool {
+	t.fileMutex.RLock()
+	defer t.fileMutex.RUnlock()
+
+	for _, single := range t.monitoredFiles {
+		files := single.sidecarFiles.Load()
+		if files == nil {
+			continue
+		}
+		if os.SameFile(files.current, info) {
+			return true
+		}
+		// A closed file's inode may have been reused by a new file.
+		drained := files.drained
+		if os.SameFile(drained, info) && drained.Size() == info.Size() && drained.ModTime().Equal(info.ModTime()) {
+			return true
+		}
+	}
+	return false
 }
 
 func (t *Tailer) Close() {

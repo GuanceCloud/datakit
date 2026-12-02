@@ -84,9 +84,12 @@ You still need to prepare shared `volume`/`volumeMount` for log files as in the 
 | `LOGFWD_GLOBAL_SERVICE`            | Global `service`, if not specified in individual configuration, use global value; if global value is also empty, fall back to `source`.                                                                                              |
 | `LOGFWD_GLOBAL_STORAGE_INDEX`      | Global `storage_index`, priority higher than the `storage_index` field in individual configurations.                                                                                                                                 |
 | `LOGFWD_GLOBAL_FROM_BEGINNING_THRESHOLD_SIZE` | Global `from_beginning_threshold_size`, in bytes, priority higher than the `from_beginning_threshold_size` field in individual configurations.                                                                                       |
+| `LOGFWD_WRITE_TIMEOUT` | Timeout for a single WebSocket write. Defaults to `5s` and must be positive. |
 | `LOGFWD_POD_NAME`                  | Automatically writes `pod_name` tag, usually injected via Downward API.                                                                                                                                                              |
 | `LOGFWD_POD_NAMESPACE`             | Automatically writes `namespace` tag.                                                                                                                                                                                                |
 | `LOGFWD_POD_IP`                    | Automatically writes `pod_ip` tag for locating container instances.                                                                                                                                                                  |
+
+Log collection can lag when the receiver cannot keep up. Retrying a failed write can produce duplicate logs. When stopping a Pod, stop the application container first and allow the sidecar 10 seconds to send the remaining logs to avoid losing the last records.
 
 > Tip: If you need to attach more tags, you can mount the `/etc/podinfo/labels` file in the Pod (automatically added when DataKit-Operator injects logfwd sidecar), and logfwd will parse and align with `podTargetLabels` in the CRD.
 

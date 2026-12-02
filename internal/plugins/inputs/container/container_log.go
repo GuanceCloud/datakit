@@ -50,11 +50,17 @@ func (c *containerCollector) gatherLogging(trigger string) {
 	}
 
 	activeContainers := make(map[string]struct{}, len(list))
+	inspectFailures := 0
 	for _, item := range list {
 		if ctx.Err() != nil {
 			return
 		}
 		if isPauseContainer(item) {
+			continue
+		}
+		activeContainers[item.ID] = struct{}{}
+		if item.InspectFailed {
+			inspectFailures++
 			continue
 		}
 
@@ -70,9 +76,11 @@ func (c *containerCollector) gatherLogging(trigger string) {
 		shouldFilter := !(imageMatch && nsMatch)
 
 		coordinator.addTask(item.ID, info, configStr, shouldFilter)
-		activeContainers[item.ID] = struct{}{}
 	}
 
+	if inspectFailures > 0 {
+		loggingInspectFailures.Add(float64(inspectFailures))
+	}
 	coordinator.cleanMissingContainerLog(c.logEndpoint, activeContainers)
 }
 

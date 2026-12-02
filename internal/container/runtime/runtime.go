@@ -50,6 +50,9 @@ type Container struct {
 	MergedDir string
 	Mounts    Mounts
 
+	// InspectFailed marks a Docker list entry whose container details could not be read.
+	InspectFailed bool
+
 	// Shared by containers from one metric or object collection.
 	host *hostCapacity
 }

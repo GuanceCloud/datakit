@@ -77,6 +77,8 @@ monitor   :
 
     更多 Java/Go/Python 主流日志组件的配置及代码示例，请参阅 [Socket 日志采集](logging_socket.md)。
 
+    TCP 对端正常关闭写入时，无换行符的尾行也会被采集。UDP 多行采集在来源 IP 改变时结束上一条记录。
+
 <!-- markdownlint-enable MD046 -->
 
 ### JSON 字段模式 {#json-as-fields}

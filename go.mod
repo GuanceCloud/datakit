@@ -366,7 +366,7 @@ require (
 )
 
 require (
-	github.com/GuanceCloud/cliutils v1.1.22-0.20261120023225-caca8ad97b12
+	github.com/GuanceCloud/cliutils v1.1.22-0.20261202063234-e3cdd8a70a91
 	github.com/VictoriaMetrics/easyproto v0.1.4 // indirect
 	github.com/andybalholm/brotli v1.0.4
 	github.com/avvmoto/buf-readerat v0.0.0-20171115124131-a17c8cb89270 // indirect

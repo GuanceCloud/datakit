@@ -78,6 +78,8 @@ For files and sockets, `output_categories` defaults to `["logging"]`. Use `["sec
     ```
     
     More: For configuration and code examples of Java Go Python mainstream logging components, see: [socket client configuration](logging_socket.md)
+
+    When a TCP peer closes its write side normally, DataKit collects the final line even without a newline. UDP multiline collection ends the current record when the source IP changes.
 <!-- markdownlint-enable MD046 -->
 
 ### JSON Fields Mode {#json-as-fields}

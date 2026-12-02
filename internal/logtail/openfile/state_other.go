@@ -8,6 +8,12 @@
 
 package openfile
 
+import "os"
+
+func FileIdentity(path string, _ os.FileInfo) (inode, key string) {
+	return Inode(path), FileKey(path)
+}
+
 func FileKey(file string) string  { return file }
 func UniqueID(file string) string { return file }
 func Inode(_ string) string       { return "not-supported" }

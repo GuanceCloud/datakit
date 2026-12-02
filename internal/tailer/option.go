@@ -6,6 +6,7 @@
 package tailer
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -56,6 +57,7 @@ type config struct {
 
 	// 自定义日志转发函数（与 Feed 冲突）
 	forwardFunc ForwardFunc
+	sidecarCtx  context.Context
 	// 内部文件路径处理函数
 	insideFilepathFunc func(string) string
 
@@ -283,6 +285,12 @@ func WithInsideFilepathFunc(fn func(path string) string) Option {
 
 func WithForwardFunc(fn ForwardFunc) Option {
 	return func(cfg *config) { cfg.forwardFunc = fn }
+}
+
+// WithLogfwdSidecar uses ctx for file drains and performs a final scan on close.
+// The caller keeps ctx live while queued messages can still be sent.
+func WithLogfwdSidecar(ctx context.Context) Option {
+	return func(cfg *config) { cfg.sidecarCtx = ctx }
 }
 
 func WithFeeder(feeder dkio.Feeder) Option {

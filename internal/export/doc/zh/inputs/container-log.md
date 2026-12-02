@@ -21,6 +21,10 @@ DataKit 支持采集 Kubernetes 和主机容器日志，从数据来源上，可
 
 控制台输出（即 stdout/stderr）通过容器 runtime 落盘到文件，DataKit 会自动获取到该容器的 LogPath 进行采集。
 
+CRI 或 Docker JSON 日志的分片合计超过 512 KiB（或更小的多行日志字节上限）时会分段上报。可查看 `datakit_tailer_container_fragment_splits_total` 是否增长来确认。
+
+短生命周期容器若在被发现前退出，日志可能漏采。`logging_search_interval` 控制定期扫描间隔，默认 60 秒。
+
 如果要自定义采集的配置，可以通过添加容器环境变量或 Kubernetes Pod Annotation 的方式。
 
 - 自定义配置的 Key 有以下几种情况：

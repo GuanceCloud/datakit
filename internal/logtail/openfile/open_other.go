@@ -11,10 +11,15 @@ package openfile
 
 import (
 	"os"
+	"syscall"
 )
 
-func OpenFile(path string) (*os.File, error) {
+func OpenFile(path string, nonblocking bool) (*os.File, error) {
 	flag := os.O_RDONLY
+	if nonblocking {
+		// A sidecar glob can match a FIFO with no writer.
+		flag |= syscall.O_NONBLOCK
+	}
 	perm := os.FileMode(0)
 	return os.OpenFile(path, flag, perm) //nolint:gosec
 }

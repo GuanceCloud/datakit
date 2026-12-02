@@ -9,10 +9,10 @@
 package logfwd
 
 import (
+	"context"
 	"encoding/json"
-	"errors"
+	"net"
 	"net/url"
-	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -32,113 +32,107 @@ type message struct {
 	Log              string                 `json:"log"`
 }
 
-var (
-	errWebsocketClientClosed = errors.New("websocket client closed")
-	errWebsocketQueueFull    = errors.New("websocket message queue full")
-)
-
 func (m *message) json() ([]byte, error) {
 	return json.Marshal(m)
 }
 
 type websocketClient struct {
-	u       *url.URL
-	conn    *websocket.Conn
-	dataCh  chan []byte
-	closeCh chan struct{}
-
-	mu     sync.RWMutex
-	closed bool
+	u            *url.URL
+	dataCh       chan []byte
+	writeTimeout time.Duration
 }
 
-func newWebsocketClient(u *url.URL) *websocketClient {
-	return &websocketClient{
-		u:       u,
-		dataCh:  make(chan []byte, 64),
-		closeCh: make(chan struct{}),
-	}
+func newWebsocketClient(u *url.URL, timeout time.Duration) *websocketClient {
+	return &websocketClient{u: u, writeTimeout: timeout, dataCh: make(chan []byte, 64)}
 }
 
-func (w *websocketClient) start() {
-	for {
-		select {
-		case <-w.closeCh:
-			return
-		case data := <-w.dataCh:
-			if err := w.conn.WriteMessage(websocket.TextMessage, data); err != nil {
-				log.Errorf("client write failed: %s", err.Error())
-				if err := w.tryConnectWebsocketServer(); err != nil {
-					return
-				}
-			}
-		}
-	}
-}
-
-func (w *websocketClient) close() error {
-	w.mu.Lock()
-	if w.closed {
-		w.mu.Unlock()
-		return nil
-	}
-	w.closed = true
-	close(w.closeCh)
-	conn := w.conn
-	w.mu.Unlock()
-
-	if conn == nil {
-		return nil
-	}
-	return conn.Close()
-}
-
-func (w *websocketClient) tryConnectWebsocketServer() error {
-	for {
-		select {
-		case <-w.closeCh:
-			return errWebsocketClientClosed
-		default:
-		}
-
-		wscli, _, err := websocket.DefaultDialer.Dial(w.u.String(), nil)
-		if err != nil {
-			log.Errorf("websocket connection failed: %s", err.Error())
-			select {
-			case <-w.closeCh:
-				return errWebsocketClientClosed
-			case <-time.After(time.Second):
-			}
-			continue
-		}
-
-		w.mu.Lock()
-		if w.closed {
-			w.mu.Unlock()
-			_ = wscli.Close()
-			return errWebsocketClientClosed
-		}
-		w.conn = wscli
-		w.mu.Unlock()
-
-		log.Info("websocket connected")
-		return nil
-	}
-}
-
-func (w *websocketClient) writeMessage(data []byte) error {
-	w.mu.RLock()
-	closed := w.closed
-	w.mu.RUnlock()
-	if closed {
-		return errWebsocketClientClosed
-	}
-
+func (w *websocketClient) enqueue(ctx context.Context, data []byte) error {
 	select {
-	case <-w.closeCh:
-		return errWebsocketClientClosed
+	case <-ctx.Done():
+		return ctx.Err()
 	case w.dataCh <- data:
 		return nil
-	default:
-		return errWebsocketQueueFull
+	}
+}
+
+// Gorilla applies the handshake deadline after TCP connect, but cancellation must
+// also interrupt a peer that accepts TCP and never sends the HTTP upgrade.
+func (w *websocketClient) dial(ctx context.Context) (*websocket.Conn, error) {
+	dialer := *websocket.DefaultDialer
+	var stop func() bool
+	dialer.NetDialContext = func(dialCtx context.Context, network, address string) (net.Conn, error) {
+		var tcp net.Dialer
+		c, err := tcp.DialContext(dialCtx, network, address)
+		if err == nil {
+			stop = context.AfterFunc(ctx, func() { _ = c.Close() })
+		}
+		return c, err
+	}
+	conn, _, err := dialer.DialContext(ctx, w.u.String(), nil)
+	if stop != nil {
+		stop()
+	}
+	return conn, err
+}
+
+// The writer owns the connection. A failed frame stays current through reconnects.
+func (w *websocketClient) start(ctx context.Context) {
+	var conn *websocket.Conn
+	var interrupt func() bool
+	closeConn := func() {
+		if conn != nil {
+			interrupt()
+			_ = conn.Close()
+			conn = nil
+		}
+	}
+	defer closeConn()
+	var failures int
+	var paused time.Time
+	for {
+		var data []byte
+		select {
+		case <-ctx.Done():
+			return
+		case msg, ok := <-w.dataCh:
+			if !ok {
+				return
+			}
+			data = msg
+		}
+		for ctx.Err() == nil {
+			var err error
+			if conn == nil {
+				conn, err = w.dial(ctx)
+				if err == nil {
+					wire := conn.UnderlyingConn()
+					interrupt = context.AfterFunc(ctx, func() { _ = wire.Close() })
+				}
+			}
+			if err == nil {
+				err = conn.SetWriteDeadline(time.Now().Add(w.writeTimeout))
+				if err == nil {
+					err = conn.WriteMessage(websocket.TextMessage, data)
+				}
+			}
+			if err == nil {
+				if failures > 0 {
+					log.Infof("websocket forwarding resumed after %s and %d failed attempts", time.Since(paused), failures)
+					failures = 0
+				}
+				break
+			}
+			closeConn()
+			failures++
+			if failures == 1 {
+				paused = time.Now()
+				log.Warnf("websocket forwarding paused, retrying current message: %v", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Second):
+			}
+		}
 	}
 }
